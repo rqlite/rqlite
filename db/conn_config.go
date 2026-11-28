@@ -47,9 +47,13 @@ type ConnConfig struct {
 	// connection.
 	ForeignKeys bool
 
-	// DisableAttach, if true, stops the connection attaching other database
-	// files. SQLite treats ATTACH as a read-only statement, so a read-only
-	// connection is not stopped by its mode alone.
+	// DisableAttach, if true, stops the connection attaching any database at
+	// all, a temporary one included. SQLite treats ATTACH as a read-only
+	// statement, so a read-only connection is not stopped by its mode alone.
+	//
+	// Every connection already refuses to attach a database file, so this is
+	// a second line of defense. It cannot be set on a connection which must
+	// VACUUM, as VACUUM would then fail.
 	DisableAttach bool
 
 	// Hooks, installed on every new connection. A nil hook is not installed.
@@ -109,10 +113,11 @@ func (c *connector) Driver() driver.Driver {
 }
 
 // buildConnectHook composes a ConnectHook from cfg, chaining all requested
-// connection-level behaviors in order: checkpoint config, attach limit,
-// busy timeout, foreign keys, query tracing, then hooks.
+// connection-level behaviors in order: checkpoint config, attach authorizer,
+// attach limit, busy timeout, foreign keys, query tracing, then hooks.
 //
-// This driver unconditionally disables automatic checkpointing.
+// This driver unconditionally disables automatic checkpointing, and
+// unconditionally stops a connection attaching a database file.
 func buildConnectHook(cfg *ConnConfig) func(conn *sqlite3.SQLiteConn) error {
 	return func(conn *sqlite3.SQLiteConn) error {
 		// Checkpoint-on-close configuration.
@@ -129,9 +134,22 @@ func buildConnectHook(cfg *ConnConfig) func(conn *sqlite3.SQLiteConn) error {
 			return fmt.Errorf("failed to disable automatic checkpointing: %s", err)
 		}
 
+		// No statement may attach a database file, however the filename is
+		// supplied. This stops ATTACH itself, and also VACUUM INTO, which
+		// attaches the file it writes to. The one ATTACH still allowed is of
+		// the empty filename, which names a private temporary database, as a
+		// plain VACUUM depends on it.
+		if err := conn.RegisterAttachAuthorizer(); err != nil {
+			return fmt.Errorf("cannot register ATTACH authorizer: %w", err)
+		}
+
 		// With the limit on attached databases set to zero SQLite refuses
 		// every ATTACH before it opens anything, at no cost to other
 		// statements. DETACH then fails on its own, as nothing is attached.
+		//
+		// This is defense in depth, since the attach authorizer blocks the
+		// ATTACH of any file anyway. It also stops a temporary database being
+		// attached, and with it VACUUM, so it is not for the writer.
 		if cfg.DisableAttach {
 			conn.SetLimit(sqlite3.SQLITE_LIMIT_ATTACHED, 0)
 		}
