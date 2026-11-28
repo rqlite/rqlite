@@ -6,7 +6,7 @@ import (
 
 	"github.com/rqlite/rqlite/v10/internal/fsutil"
 
-	"github.com/mattn/go-sqlite3"
+	"github.com/rqlite/go-sqlite3"
 )
 
 func Test_CommitHook(t *testing.T) {
