@@ -15,7 +15,7 @@ import (
 	"github.com/rqlite/rqlite/v10/internal/fsutil"
 	"github.com/rqlite/rqlite/v10/internal/random"
 
-	"github.com/mattn/go-sqlite3"
+	"github.com/rqlite/go-sqlite3"
 )
 
 // Test_OpenNonExistentDatabase tests that opening a nonexistent database

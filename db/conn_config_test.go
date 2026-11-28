@@ -11,7 +11,7 @@ import (
 	"github.com/rqlite/rqlite/v10/db/querylog"
 	"github.com/rqlite/rqlite/v10/internal/fsutil"
 
-	"github.com/mattn/go-sqlite3"
+	"github.com/rqlite/go-sqlite3"
 )
 
 // Test_Open_WALRetainedOnClose tests that with the default connection
