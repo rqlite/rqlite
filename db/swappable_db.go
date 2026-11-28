@@ -147,13 +147,6 @@ func (s *SwappableDB) QueryStringStmt(query string) ([]*command.QueryRows, error
 	return s.db.QueryStringStmt(query)
 }
 
-// VacuumInto calls VacuumInto on the underlying database.
-func (s *SwappableDB) VacuumInto(path string) error {
-	s.dbMu.RLock()
-	defer s.dbMu.RUnlock()
-	return s.db.VacuumInto(path)
-}
-
 // Backup calls Backup on the underlying database.
 func (s *SwappableDB) Backup(path string, vacuum bool) (sz int64, retErr error) {
 	s.dbMu.RLock()
