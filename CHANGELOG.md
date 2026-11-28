@@ -1,9 +1,11 @@
-## v10.8.1 (unreleased)
+## v10.8.1 (November 28th 2026)
+This release further restricts the use of `ATTACH` and `VACUUM INTO` so that users with _execute_ permission cannot use those commands to access files outside the database. This change represents important security-related hardening and upgrading is recommended.
+
 ### Implementation changes and bug fixes
 - [PR #3088](https://github.com/rqlite/rqlite/pull/3088): Remove unused `VacuumInto()` from the database layer.
 - [PR #3089](https://github.com/rqlite/rqlite/pull/3089): Use rqlite gosqlite3 fork directly.
 - [PR #3090](https://github.com/rqlite/rqlite/pull/3090): Upgrade rqlite sqlite3 driver to 1.56.
-- [PR #3091](https://github.com/rqlite/rqlite/pull/3091): Block `ATTACH DATABASE` and `VACUUM INTO` on every database connection, so that no statement can read or create a file outside the database. `VACUUM` is unaffected.
+- [PR #3091](https://github.com/rqlite/rqlite/pull/3091): Block `ATTACH DATABASE` and `VACUUM INTO` so that no statement can read or create a file outside the database.
 
 ## v10.8.0 (November 26th 2026)
 _If you access rqlite pprof data you should read these release notes._
