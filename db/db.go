@@ -677,11 +677,6 @@ func (db *DB) Vacuum() error {
 	return db.execOnWriter("VACUUM")
 }
 
-// VacuumInto VACUUMs the database into the file at path.
-func (db *DB) VacuumInto(path string) error {
-	return db.execOnWriter(fmt.Sprintf("VACUUM INTO '%s'", strings.ReplaceAll(path, "'", "''")))
-}
-
 // execOnWriter runs a statement that returns no rows on the read-write
 // connection.
 func (db *DB) execOnWriter(query string) error {

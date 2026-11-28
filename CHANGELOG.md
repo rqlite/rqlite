@@ -1,3 +1,7 @@
+## v10.8.1 (unreleased)
+### Implementation changes and bug fixes
+- [PR #3088](https://github.com/rqlite/rqlite/pull/3088): Remove unused `VacuumInto()` from the database layer.
+
 ## v10.8.0 (November 26th 2026)
 _If you access rqlite pprof data you should read these release notes._
 
