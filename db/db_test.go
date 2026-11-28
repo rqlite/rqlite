@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -1736,36 +1737,257 @@ func Test_TransactionTimeout_HooksRetained(t *testing.T) {
 	}
 }
 
-// Test_Readers_CannotAttach checks that a query cannot attach another
-// database file and read from it. SQLite considers ATTACH a read-only
-// statement, so it runs on a reader connection.
-func Test_Readers_CannotAttach(t *testing.T) {
-	other, otherPath := mustCreateOnDiskDatabaseWAL()
-	defer fsutil.Remove(otherPath)
+// Test_AttachAndVacuumInto checks that no connection can attach a database
+// file, nor write the database out to one with VACUUM INTO, however the
+// filename is supplied, and that a plain VACUUM still works.
+//
+// Each statement is run against the writer, as an execute and as a unified
+// request, and against a reader, as a query. SQLite considers ATTACH a
+// read-only statement, so a reader's mode alone does not stop it.
+func Test_AttachAndVacuumInto(t *testing.T) {
+	const (
+		// ATTACH of a file is refused when the statement is prepared.
+		notAuthorized = "not authorized"
+
+		// VACUUM INTO is refused when it runs and goes to attach its
+		// output file.
+		authDenied = "authorization denied"
+
+		// A reader cannot attach anything at all, not even the temporary
+		// database a VACUUM needs.
+		attachLimit = "too many attached databases - max 0"
+	)
+
+	// existing is a database a statement might try to read from, and
+	// target is a path a statement might try to create a database at.
+	other, existing := mustCreateOnDiskDatabaseWAL()
+	defer fsutil.Remove(existing)
 	mustExecute(other, "CREATE TABLE foo (id INTEGER PRIMARY KEY)")
 	mustExecute(other, "INSERT INTO foo VALUES (1)")
 	if err := other.Close(); err != nil {
 		t.Fatal(err)
 	}
+	target := filepath.Join(t.TempDir(), "target.db")
 
-	db, path := mustCreateOnDiskDatabaseWAL()
-	defer db.Close()
-	defer fsutil.Remove(path)
+	text := func(s string) []*command.Parameter {
+		return []*command.Parameter{{Value: &command.Parameter_S{S: s}}}
+	}
 
-	// Attempt to ATTACH.
-	rows, err := db.Query(&command.Request{
-		Statements: []*command.Statement{
-			{Sql: fmt.Sprintf("ATTACH DATABASE '%s' AS other", otherPath)},
+	tests := []struct {
+		name   string
+		sql    string
+		params []*command.Parameter
+		writer string // Expected error from the writer, empty for none.
+		reader string // Expected error from a reader, empty for none.
+	}{
+		{
+			name:   "attach existing file",
+			sql:    fmt.Sprintf("ATTACH DATABASE '%s' AS other", existing),
+			writer: notAuthorized,
+			reader: notAuthorized,
 		},
-	}, false)
-	if err != nil {
-		t.Fatal(err)
+		{
+			name:   "attach existing file without DATABASE keyword",
+			sql:    fmt.Sprintf("ATTACH '%s' AS other", existing),
+			writer: notAuthorized,
+			reader: notAuthorized,
+		},
+		{
+			name:   "attach existing file read-only by URI",
+			sql:    fmt.Sprintf("ATTACH DATABASE 'file:%s?mode=ro' AS other", existing),
+			writer: notAuthorized,
+			reader: notAuthorized,
+		},
+		{
+			name:   "attach new file",
+			sql:    fmt.Sprintf("ATTACH DATABASE '%s' AS other", target),
+			writer: notAuthorized,
+			reader: notAuthorized,
+		},
+		{
+			name:   "attach new file with double-quoted name",
+			sql:    fmt.Sprintf(`ATTACH DATABASE "%s" AS other`, target),
+			writer: notAuthorized,
+			reader: notAuthorized,
+		},
+		{
+			name:   "attach in-memory database",
+			sql:    "ATTACH DATABASE ':memory:' AS other",
+			writer: notAuthorized,
+			reader: notAuthorized,
+		},
+		{
+			name:   "attach file named by parameter",
+			sql:    "ATTACH DATABASE ? AS other",
+			params: text(existing),
+			writer: notAuthorized,
+			reader: notAuthorized,
+		},
+		{
+			// The value of a parameter is not known when the statement
+			// is prepared, so even an empty one is refused.
+			name:   "attach empty filename by parameter",
+			sql:    "ATTACH DATABASE ? AS other",
+			params: text(""),
+			writer: notAuthorized,
+			reader: notAuthorized,
+		},
+		{
+			name:   "attach file named by expression",
+			sql:    fmt.Sprintf("ATTACH DATABASE '%s' || '' AS other", existing),
+			writer: notAuthorized,
+			reader: notAuthorized,
+		},
+		{
+			name:   "attach NULL filename",
+			sql:    "ATTACH DATABASE NULL AS other",
+			writer: notAuthorized,
+			reader: notAuthorized,
+		},
+		{
+			// The empty filename names a private temporary database,
+			// not a file a statement can choose. It is what a VACUUM
+			// attaches, so it cannot be refused on the writer.
+			name:   "attach temporary database",
+			sql:    "ATTACH DATABASE '' AS other",
+			reader: attachLimit,
+		},
+		{
+			name:   "vacuum",
+			sql:    "VACUUM",
+			reader: attachLimit,
+		},
+		{
+			name:   "vacuum main",
+			sql:    "VACUUM main",
+			reader: attachLimit,
+		},
+		{
+			name:   "vacuum into new file",
+			sql:    fmt.Sprintf("VACUUM INTO '%s'", target),
+			writer: authDenied,
+			reader: authDenied,
+		},
+		{
+			name:   "vacuum main into new file",
+			sql:    fmt.Sprintf("VACUUM main INTO '%s'", target),
+			writer: authDenied,
+			reader: authDenied,
+		},
+		{
+			name:   "vacuum into new file by URI",
+			sql:    fmt.Sprintf("VACUUM INTO 'file:%s'", target),
+			writer: authDenied,
+			reader: authDenied,
+		},
+		{
+			name:   "vacuum into file named by parameter",
+			sql:    "VACUUM INTO ?",
+			params: text(target),
+			writer: authDenied,
+			reader: authDenied,
+		},
+		{
+			name:   "vacuum into file named by expression",
+			sql:    fmt.Sprintf("VACUUM INTO '%s' || ''", target),
+			writer: authDenied,
+			reader: authDenied,
+		},
+		{
+			name:   "vacuum into in-memory database",
+			sql:    "VACUUM INTO ':memory:'",
+			writer: authDenied,
+			reader: authDenied,
+		},
+		{
+			// The copy goes to a private temporary database, which is
+			// then discarded, so nothing is written anywhere.
+			name:   "vacuum into temporary database",
+			sql:    "VACUUM INTO ''",
+			reader: attachLimit,
+		},
 	}
-	if len(rows) != 1 {
-		t.Fatalf("expected 1 results, got %d", len(rows))
+
+	// Each way of running a statement returns the statement's error, if any.
+	type runFn func(db *DB, req *command.Request) (string, error)
+	execute := func(db *DB, req *command.Request) (string, error) {
+		r, err := db.Execute(req, false)
+		if err != nil {
+			return "", err
+		}
+		if len(r) != 1 {
+			return "", fmt.Errorf("expected 1 result, got %d", len(r))
+		}
+		return r[0].GetE().GetError(), nil
 	}
-	if exp, got := "too many attached databases - max 0", rows[0].Error; exp != got {
-		t.Fatalf("attach on a reader: expected error %q, got %q", exp, got)
+	request := func(db *DB, req *command.Request) (string, error) {
+		r, err := db.Request(req, false)
+		if err != nil {
+			return "", err
+		}
+		if len(r) != 1 {
+			return "", fmt.Errorf("expected 1 result, got %d", len(r))
+		}
+		if e := r[0].GetE(); e != nil {
+			return e.GetError(), nil
+		}
+		return r[0].GetQ().GetError(), nil
+	}
+	query := func(db *DB, req *command.Request) (string, error) {
+		r, err := db.Query(req, false)
+		if err != nil {
+			return "", err
+		}
+		if len(r) != 1 {
+			return "", fmt.Errorf("expected 1 result, got %d", len(r))
+		}
+		return r[0].GetError(), nil
+	}
+
+	for _, tt := range tests {
+		for _, via := range []struct {
+			name string
+			run  runFn
+			exp  string
+		}{
+			{"execute", execute, tt.writer},
+			{"request", request, tt.writer},
+			{"query", query, tt.reader},
+		} {
+			t.Run(tt.name+"/"+via.name, func(t *testing.T) {
+				db, path := mustCreateOnDiskDatabaseWAL()
+				defer db.Close()
+				defer fsutil.Remove(path)
+				mustExecute(db, "CREATE TABLE foo (id INTEGER PRIMARY KEY)")
+				mustExecute(db, "INSERT INTO foo VALUES (1)")
+
+				// A statement which gets through must not fail the
+				// cases which follow it.
+				defer fsutil.Remove(target)
+
+				got, err := via.run(db, &command.Request{
+					Statements: []*command.Statement{
+						{Sql: tt.sql, Parameters: tt.params},
+					},
+				})
+				if err != nil {
+					t.Fatalf("%s: %s", tt.sql, err)
+				}
+				if got != via.exp {
+					t.Fatalf("%s: expected error %q, got %q", tt.sql, via.exp, got)
+				}
+
+				// Whatever the outcome, no file was created and the
+				// database is still there to be read.
+				if fsutil.PathExists(target) {
+					t.Fatalf("%s: file created at %s", tt.sql, target)
+				}
+				rows := mustQuery(db, "SELECT COUNT(*) FROM foo")
+				if exp, got := `[{"columns":["COUNT(*)"],"types":["integer"],"values":[[1]]}]`, asJSON(rows); exp != got {
+					t.Fatalf("%s: expected %s, got %s", tt.sql, exp, got)
+				}
+			})
+		}
 	}
 }
 

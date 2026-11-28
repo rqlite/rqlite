@@ -3,6 +3,7 @@
 - [PR #3088](https://github.com/rqlite/rqlite/pull/3088): Remove unused `VacuumInto()` from the database layer.
 - [PR #3089](https://github.com/rqlite/rqlite/pull/3089): Use rqlite gosqlite3 fork directly.
 - [PR #3090](https://github.com/rqlite/rqlite/pull/3090): Upgrade rqlite sqlite3 driver to 1.56.
+- [PR #3091](https://github.com/rqlite/rqlite/pull/3091): Block `ATTACH DATABASE` and `VACUUM INTO` on every database connection, so that no statement can read or create a file outside the database. `VACUUM` is unaffected.
 
 ## v10.8.0 (November 26th 2026)
 _If you access rqlite pprof data you should read these release notes._
