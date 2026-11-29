@@ -1,3 +1,4 @@
+2
 ## v10.8.1 (November 28th 2026)
 This release further restricts the use of `ATTACH` and `VACUUM INTO` so that users with _execute_ permission cannot use those commands to access files outside the database. This change represents important security-related hardening and upgrading is recommended.
 
