@@ -2,13 +2,10 @@ package db
 
 import (
 	"testing"
-
-	"github.com/rqlite/rqlite/v10/internal/fsutil"
 )
 
 func Test_DBVacuum(t *testing.T) {
-	db, path := mustCreateOnDiskDatabaseWAL()
-	defer fsutil.Remove(path)
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
 	defer db.Close()
 
 	r, err := db.ExecuteStringStmt("CREATE TABLE foo (id INTEGER NOT NULL PRIMARY KEY, name TEXT)")

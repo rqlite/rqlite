@@ -6,16 +6,13 @@ import (
 	"testing"
 
 	command "github.com/rqlite/rqlite/v10/command/proto"
-
-	"github.com/rqlite/rqlite/v10/internal/fsutil"
 )
 
 // Test_UpdateHook_Basic tests the basic functionality of the update hook, ensuring
 // it is triggered for inserts, updates, and deletes, and not triggered for selects,
 // executes that don't change anything, and when unregistered.
 func Test_UpdateHook_Basic(t *testing.T) {
-	path := mustTempPath()
-	defer fsutil.Remove(path)
+	path := mustTempPath(t)
 	db, err := Open(path, false, false)
 	if err != nil {
 		t.Fatalf("error opening database")
@@ -88,8 +85,7 @@ func Test_UpdateHook_Basic(t *testing.T) {
 // Test_UpdateHook_Tx demonstrates that the Update hook is called for a
 // transaction which is rolled back.
 func Test_UpdateHook_Tx(t *testing.T) {
-	path := mustTempPath()
-	defer fsutil.Remove(path)
+	path := mustTempPath(t)
 	db, err := Open(path, false, false)
 	if err != nil {
 		t.Fatalf("error opening database")

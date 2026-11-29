@@ -15,8 +15,7 @@ import (
 )
 
 func Test_CheckpointManager_Create(t *testing.T) {
-	path := mustTempFile()
-	defer RemoveFiles(path)
+	path := mustTempFile(t)
 
 	db, err := Open(path, false, true)
 	if err != nil {
@@ -37,8 +36,7 @@ func Test_CheckpointManager_Create(t *testing.T) {
 }
 
 func Test_CheckpointManager_Checkpoint_OK(t *testing.T) {
-	path := mustTempFile()
-	defer RemoveFiles(path)
+	path := mustTempFile(t)
 
 	db, err := Open(path, false, true)
 	if err != nil {
@@ -143,8 +141,7 @@ func Test_CheckpointManager_Checkpoint_OK(t *testing.T) {
 }
 
 func Test_CheckpointManager_Checkpoint_NoWriter_OK(t *testing.T) {
-	path := mustTempFile()
-	defer RemoveFiles(path)
+	path := mustTempFile(t)
 
 	db, err := Open(path, false, true)
 	if err != nil {
@@ -203,8 +200,7 @@ func Test_CheckpointManager_Checkpoint_NoWriter_OK(t *testing.T) {
 // blocked by a long-running read of the WAL file which holds WAL frames other
 // than the last page, the checkpoint fails with ErrDatabaseCheckpointBusy.
 func Test_CheckpointManager_Checkpoint_Blocked_Read(t *testing.T) {
-	path := mustTempFile()
-	defer RemoveFiles(path)
+	path := mustTempFile(t)
 
 	db, err := Open(path, false, true)
 	if err != nil {
@@ -235,9 +231,15 @@ func Test_CheckpointManager_Checkpoint_Blocked_Read(t *testing.T) {
 		},
 	}
 	ctx, cancelFunc := context.WithCancel(context.Background())
-	defer cancelFunc()
+	readerDone := make(chan struct{})
 	go func() {
+		defer close(readerDone)
 		db.QueryWithContext(ctx, qr, false)
+	}()
+	// End the read, and wait for it to finish, before the database is closed.
+	defer func() {
+		cancelFunc()
+		<-readerDone
 	}()
 	// Wait for read to kick in.
 	time.Sleep(2 * time.Second)
@@ -282,8 +284,7 @@ func Test_CheckpointManager_Checkpoint_Blocked_Read(t *testing.T) {
 // nextFrameIdx or salt and cause subsequent compacted WAL snapshots to silently
 // omit frames.
 func Test_CheckpointManager_Checkpoint_Blocked_Read_Twice(t *testing.T) {
-	path := mustTempFile()
-	defer RemoveFiles(path)
+	path := mustTempFile(t)
 
 	db, err := Open(path, false, true)
 	if err != nil {
@@ -398,8 +399,7 @@ func Test_CheckpointManager_Checkpoint_Blocked_Read_Twice(t *testing.T) {
 // blocked by a long-running read of the last page of the WAL file, the checkpoint
 // still succeeds.
 func Test_CheckpointManager_Checkpoint_Blocked_ReadLastPage(t *testing.T) {
-	path := mustTempFile()
-	defer RemoveFiles(path)
+	path := mustTempFile(t)
 
 	db, err := Open(path, false, true)
 	if err != nil {
@@ -426,9 +426,15 @@ func Test_CheckpointManager_Checkpoint_Blocked_ReadLastPage(t *testing.T) {
 		},
 	}
 	ctx, cancelFunc := context.WithCancel(context.Background())
-	defer cancelFunc()
+	readerDone := make(chan struct{})
 	go func() {
+		defer close(readerDone)
 		db.QueryWithContext(ctx, qr, false)
+	}()
+	// End the read, and wait for it to finish, before the database is closed.
+	defer func() {
+		cancelFunc()
+		<-readerDone
 	}()
 	time.Sleep(2 * time.Second)
 
@@ -464,8 +470,7 @@ func Test_CheckpointManager_Checkpoint_Blocked_ReadLastPage(t *testing.T) {
 // the next checkpoint detects the reset via the salt comparison and surfaces
 // WALReset=true on the returned CheckpointManagerMeta.
 func Test_CheckpointManager_Checkpoint_WALReset_Detected(t *testing.T) {
-	path := mustTempFile()
-	defer RemoveFiles(path)
+	path := mustTempFile(t)
 
 	db, err := Open(path, false, true)
 	if err != nil {
@@ -557,8 +562,7 @@ func Test_CheckpointManager_Checkpoint_WALReset_Detected(t *testing.T) {
 }
 
 func Test_CheckpointManager_Close(t *testing.T) {
-	path := mustTempFile()
-	defer RemoveFiles(path)
+	path := mustTempFile(t)
 
 	db, err := Open(path, false, true)
 	if err != nil {
@@ -583,8 +587,7 @@ func Test_CheckpointManager_Close(t *testing.T) {
 // commit frame. A smaller committed transaction that follows overwrites only
 // some of them. The compacted WAL must carry just the committed change.
 func Test_CheckpointManager_Checkpoint_RolledBackFrames(t *testing.T) {
-	path := mustTempFile()
-	defer RemoveFiles(path)
+	path := mustTempFile(t)
 
 	db, err := Open(path, false, true)
 	if err != nil {
@@ -603,8 +606,7 @@ func Test_CheckpointManager_Checkpoint_RolledBackFrames(t *testing.T) {
 	if _, _, err := cm.Checkpoint(nil, 5*time.Second); err != nil {
 		t.Fatalf("failed to checkpoint: %s", err.Error())
 	}
-	base := mustTempFile()
-	defer RemoveFiles(base)
+	base := mustTempFile(t)
 	mustCopyFile(base, path)
 
 	// Put frames into the WAL that belong to no committed transaction. A
@@ -675,8 +677,7 @@ func Test_CheckpointManager_Checkpoint_RolledBackFrames(t *testing.T) {
 // commit overwrites the first of them, the checkpoint must carry that commit
 // and ignore the rest.
 func Test_CheckpointManager_Checkpoint_RolledBackFrames_Resume(t *testing.T) {
-	path := mustTempFile()
-	defer RemoveFiles(path)
+	path := mustTempFile(t)
 
 	db, err := Open(path, false, true)
 	if err != nil {
@@ -695,8 +696,7 @@ func Test_CheckpointManager_Checkpoint_RolledBackFrames_Resume(t *testing.T) {
 
 	// Keep a copy of the database as it is before the writes, to replay the
 	// compacted WALs against later.
-	base := mustTempFile()
-	defer RemoveFiles(base)
+	base := mustTempFile(t)
 	mustCopyFile(base, path)
 	mustExecute(db, `INSERT INTO foo(name) VALUES('fiona')`)
 

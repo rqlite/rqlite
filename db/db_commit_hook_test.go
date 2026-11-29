@@ -4,14 +4,11 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/rqlite/rqlite/v10/internal/fsutil"
-
 	"github.com/rqlite/go-sqlite3"
 )
 
 func Test_CommitHook(t *testing.T) {
-	path := mustTempPath()
-	defer fsutil.Remove(path)
+	path := mustTempPath(t)
 	db, err := Open(path, false, false)
 	if err != nil {
 		t.Fatalf("error opening database")
@@ -37,8 +34,7 @@ func Test_CommitHook(t *testing.T) {
 // Test_CommitHook_Rollback demonstrates that the Commit hook is not called for a
 // transaction which is rolled back.
 func Test_CommitHook_Rollback(t *testing.T) {
-	path := mustTempPath()
-	defer fsutil.Remove(path)
+	path := mustTempPath(t)
 	db, err := Open(path, false, false)
 	if err != nil {
 		t.Fatalf("error opening database")
@@ -77,8 +73,7 @@ func Test_CommitHook_Rollback(t *testing.T) {
 // Test_CommitHook_Tx demonstrates that the Commit hook is not called for a
 // transaction which is rolled back.
 func Test_CommitHook_Tx(t *testing.T) {
-	path := mustTempPath()
-	defer fsutil.Remove(path)
+	path := mustTempPath(t)
 	db, err := Open(path, false, false)
 	if err != nil {
 		t.Fatalf("error opening database")
