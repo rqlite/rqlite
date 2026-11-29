@@ -24,10 +24,11 @@ import (
 func Test_OpenNonExistentDatabase(t *testing.T) {
 	path := mustTempPath()
 	defer fsutil.Remove(path)
-	_, err := Open(path, false, false)
+	db, err := Open(path, false, false)
 	if err != nil {
 		t.Fatalf("error opening nonexistent database: %s", err.Error())
 	}
+	defer db.Close()
 	// Confirm a file was created.
 	if !fsutil.FileExists(path) {
 		t.Fatalf("database file not created at %s", path)
@@ -264,8 +265,8 @@ func Test_SetMaxReadOnlyConns(t *testing.T) {
 
 func Test_DBPaths(t *testing.T) {
 	dbWAL, pathWAL := mustCreateOnDiskDatabaseWAL()
-	defer dbWAL.Close()
 	defer fsutil.Remove(pathWAL)
+	defer dbWAL.Close()
 	if exp, got := pathWAL, dbWAL.Path(); exp != got {
 		t.Fatalf("expected path %s, got %s", exp, got)
 	}
@@ -277,8 +278,8 @@ func Test_DBPaths(t *testing.T) {
 	}
 
 	db, path := mustCreateOnDiskDatabase()
-	defer db.Close()
 	defer fsutil.Remove(path)
+	defer db.Close()
 	if exp, got := path, db.Path(); exp != got {
 		t.Fatalf("expected path %s, got %s", exp, got)
 	}
@@ -290,8 +291,8 @@ func Test_DBPaths(t *testing.T) {
 // Test_TableCreation tests basic operation of a database
 func Test_TableCreation(t *testing.T) {
 	db, path := mustCreateOnDiskDatabaseWAL()
-	defer db.Close()
 	defer fsutil.Remove(path)
+	defer db.Close()
 
 	r, err := db.ExecuteStringStmt("CREATE TABLE foo (id INTEGER NOT NULL PRIMARY KEY, name TEXT)")
 	if err != nil {
@@ -327,8 +328,8 @@ func Test_TableCreation(t *testing.T) {
 
 func Test_Query_PragmaJournal_ReadOnly(t *testing.T) {
 	db, path := mustCreateOnDiskDatabaseWAL()
-	defer db.Close()
 	defer fsutil.Remove(path)
+	defer db.Close()
 
 	r, err := db.QueryStringStmt("CREATE TABLE foo (id INTEGER NOT NULL PRIMARY KEY, name TEXT)")
 	if err != nil {
@@ -364,8 +365,8 @@ func Test_Query_PragmaJournal_ReadOnly(t *testing.T) {
 // by default.
 func Test_LoadExtensionDisabled(t *testing.T) {
 	db, path := mustCreateOnDiskDatabaseWAL()
-	defer db.Close()
 	defer fsutil.Remove(path)
+	defer db.Close()
 
 	r, err := db.ExecuteStringStmt(`load_extension("foo")`)
 	if err != nil {
@@ -378,8 +379,8 @@ func Test_LoadExtensionDisabled(t *testing.T) {
 
 func Test_DBSums(t *testing.T) {
 	db, path := mustCreateOnDiskDatabaseWAL()
-	defer db.Close()
 	defer fsutil.Remove(path)
+	defer db.Close()
 
 	getSums := func() (string, string) {
 		sumDB, err := db.DBSum()
@@ -502,8 +503,8 @@ func Test_DBLastModified(t *testing.T) {
 
 func Test_DBOptimize(t *testing.T) {
 	db, path := mustCreateOnDiskDatabaseWAL()
-	defer db.Close()
 	defer fsutil.Remove(path)
+	defer db.Close()
 
 	// Create the table, index, and write a bunch of records.
 	r, err := db.ExecuteStringStmt("CREATE TABLE foo (id INTEGER NOT NULL PRIMARY KEY, first TEXT, last TEXT)")
@@ -608,8 +609,8 @@ func Test_TableCreationFK(t *testing.T) {
 	insertIntoBar := "INSERT INTO bar(fooid) VALUES(1)"
 
 	db, path := mustCreateOnDiskDatabaseWAL()
-	defer db.Close()
 	defer fsutil.Remove(path)
+	defer db.Close()
 
 	r, err := db.ExecuteStringStmt(createTableFoo)
 	if err != nil {
@@ -637,8 +638,8 @@ func Test_TableCreationFK(t *testing.T) {
 
 	// Do same test, but this time explicitly enable FK constraints after open.
 	dbFKPragma, path := mustCreateOnDiskDatabaseWAL()
-	defer dbFKPragma.Close()
 	defer fsutil.Remove(path)
+	defer dbFKPragma.Close()
 
 	_, err = dbFKPragma.ExecuteStringStmt("PRAGMA foreign_keys = ON")
 	if err != nil {
@@ -671,8 +672,8 @@ func Test_TableCreationFK(t *testing.T) {
 
 	// Do same testing with FK constraints enabled at open time.
 	dbFK, path := mustCreateOnDiskDatabaseWALFK()
-	defer dbFK.Close()
 	defer fsutil.Remove(path)
+	defer dbFK.Close()
 
 	if !dbFK.FKEnabled() {
 		t.Fatal("FK constraints not marked as enabled")
@@ -705,8 +706,8 @@ func Test_TableCreationFK(t *testing.T) {
 
 func Test_ConcurrentQueries(t *testing.T) {
 	db, path := mustCreateOnDiskDatabaseWAL()
-	defer db.Close()
 	defer fsutil.Remove(path)
+	defer db.Close()
 
 	r, err := db.ExecuteStringStmt(`CREATE TABLE foo (id INTEGER NOT NULL PRIMARY KEY, name TEXT)`)
 	if err != nil {
@@ -743,8 +744,8 @@ func Test_ConcurrentQueries(t *testing.T) {
 
 func Test_SQLForceQuery(t *testing.T) {
 	db, path := mustCreateOnDiskDatabaseWAL()
-	defer db.Close()
 	defer fsutil.Remove(path)
+	defer db.Close()
 
 	_, err := db.ExecuteStringStmt("CREATE TABLE foo (id INTEGER NOT NULL PRIMARY KEY, name TEXT)")
 	if err != nil {
@@ -800,8 +801,8 @@ func Test_SQLForceQuery(t *testing.T) {
 
 func Test_SQLForceQuery_Error(t *testing.T) {
 	db, path := mustCreateOnDiskDatabaseWAL()
-	defer db.Close()
 	defer fsutil.Remove(path)
+	defer db.Close()
 
 	_, err := db.ExecuteStringStmt("CREATE TABLE foo (id INTEGER NOT NULL PRIMARY KEY, name TEXT)")
 	if err != nil {
@@ -855,8 +856,8 @@ func Test_SQLForceQuery_Error(t *testing.T) {
 
 func Test_SimpleTransaction(t *testing.T) {
 	db, path := mustCreateOnDiskDatabaseWAL()
-	defer db.Close()
 	defer fsutil.Remove(path)
+	defer db.Close()
 
 	_, err := db.ExecuteStringStmt("CREATE TABLE foo (id INTEGER NOT NULL PRIMARY KEY, name TEXT)")
 	if err != nil {
@@ -898,8 +899,8 @@ func Test_SimpleTransaction(t *testing.T) {
 
 func Test_PartialFailTransaction(t *testing.T) {
 	db, path := mustCreateOnDiskDatabaseWAL()
-	defer db.Close()
 	defer fsutil.Remove(path)
+	defer db.Close()
 
 	_, err := db.ExecuteStringStmt("CREATE TABLE foo (id INTEGER NOT NULL PRIMARY KEY, name TEXT)")
 	if err != nil {
@@ -943,8 +944,8 @@ func Test_PartialFailTransaction(t *testing.T) {
 // when a statement with a RETURNING clause fails.
 func Test_PartialFailTransactionReturning(t *testing.T) {
 	db, path := mustCreateOnDiskDatabaseWAL()
-	defer db.Close()
 	defer fsutil.Remove(path)
+	defer db.Close()
 
 	_, err := db.ExecuteStringStmt("CREATE TABLE foo (id INTEGER NOT NULL PRIMARY KEY, name TEXT UNIQUE)")
 	if err != nil {
@@ -1201,15 +1202,15 @@ func Test_DatabaseCommonOnDiskOperations(t *testing.T) {
 
 	for _, tc := range testCases {
 		db, path := mustCreateOnDiskDatabase()
-		defer db.Close()
 		defer fsutil.Remove(path)
+		defer db.Close()
 		t.Run(tc.name+":disk", func(t *testing.T) {
 			tc.testFunc(t, db)
 		})
 
 		db, path = mustCreateOnDiskDatabaseWAL()
-		defer db.Close()
 		defer fsutil.Remove(path)
+		defer db.Close()
 		t.Run(tc.name+":wal", func(t *testing.T) {
 			tc.testFunc(t, db)
 		})
@@ -1223,8 +1224,8 @@ func Test_DatabaseCommonOnDiskOperations(t *testing.T) {
 // See https://github.com/mattn/go-sqlite3/issues/959#issuecomment-890283264
 func Test_ParallelOperationsInMemory(t *testing.T) {
 	db, path := mustCreateOnDiskDatabaseWAL()
-	defer db.Close()
 	defer fsutil.Remove(path)
+	defer db.Close()
 
 	if _, err := db.ExecuteStringStmt("CREATE TABLE foo (id INTEGER NOT NULL PRIMARY KEY, name TEXT)"); err != nil {
 		t.Fatalf("failed to create table: %s", err.Error())
@@ -1384,8 +1385,8 @@ func Test_ExecShouldTimeout(t *testing.T) {
 		t.Skip("skipping test on Appveyor")
 	}
 	db, path := mustSetupDBForTimeoutTests(t, 7500)
-	defer db.Close()
 	defer fsutil.Remove(path)
+	defer db.Close()
 
 	// Execute a query, using a timeout that is enough to get the timeout error
 	// the test wants.
@@ -1429,8 +1430,8 @@ FROM test_table t1 LEFT OUTER JOIN test_table t2`
 
 func Test_QueryShouldTimeout(t *testing.T) {
 	db, path := mustSetupDBForTimeoutTests(t, 5000)
-	defer db.Close()
 	defer fsutil.Remove(path)
+	defer db.Close()
 
 	q := `SELECT key1, key_id, key2, key3, key4, key5, key6, data
 	FROM test_table
@@ -1469,8 +1470,8 @@ func Test_QueryShouldTimeout(t *testing.T) {
 
 func Test_RequestShouldTimeout(t *testing.T) {
 	db, path := mustSetupDBForTimeoutTests(t, 5000)
-	defer db.Close()
 	defer fsutil.Remove(path)
+	defer db.Close()
 
 	q := `SELECT key1, key_id, key2, key3, key4, key5, key6, data
 	FROM test_table
@@ -1630,8 +1631,8 @@ func isAppveyor() bool {
 // a loop, keeping all connections alive until the function returned.
 func Test_DBStats_NoPragmaConnectionLeak(t *testing.T) {
 	db, path := mustCreateOnDiskDatabaseWAL()
-	defer db.Close()
 	defer fsutil.Remove(path)
+	defer db.Close()
 
 	// Baseline: how many connections are in use before Stats() is called.
 	beforeRW := db.writer.poolStats().InUse
@@ -1655,8 +1656,8 @@ func Test_DBStats_NoPragmaConnectionLeak(t *testing.T) {
 // contains the expected keys for both the rw and ro pools.
 func Test_DBStats_PragmaFields(t *testing.T) {
 	db, path := mustCreateOnDiskDatabaseWAL()
-	defer db.Close()
 	defer fsutil.Remove(path)
+	defer db.Close()
 
 	stats, err := db.Stats()
 	if err != nil {
@@ -1691,8 +1692,8 @@ func Test_DBStats_PragmaFields(t *testing.T) {
 // test repeatedly times out transactions to make that happen.
 func Test_TransactionTimeout_AutoCheckpointDisabled(t *testing.T) {
 	db, path := mustCreateOnDiskDatabaseWAL()
-	defer db.Close()
 	defer fsutil.Remove(path)
+	defer db.Close()
 	mustExecute(db, "CREATE TABLE foo (id INTEGER PRIMARY KEY)")
 
 	req := timeoutTransactionRequest()
@@ -1955,15 +1956,18 @@ func Test_AttachAndVacuumInto(t *testing.T) {
 			{"query", query, tt.reader},
 		} {
 			t.Run(tt.name+"/"+via.name, func(t *testing.T) {
+				// Deferred calls run last-in first-out, so the database is
+				// closed before any file is removed. Windows will not
+				// remove a file which is still open.
+				//
+				// The target is removed so that a statement which gets
+				// through does not fail the cases which follow it.
 				db, path := mustCreateOnDiskDatabaseWAL()
-				defer db.Close()
 				defer fsutil.Remove(path)
+				defer fsutil.Remove(target)
+				defer db.Close()
 				mustExecute(db, "CREATE TABLE foo (id INTEGER PRIMARY KEY)")
 				mustExecute(db, "INSERT INTO foo VALUES (1)")
-
-				// A statement which gets through must not fail the
-				// cases which follow it.
-				defer fsutil.Remove(target)
 
 				got, err := via.run(db, &command.Request{
 					Statements: []*command.Statement{
@@ -1996,8 +2000,8 @@ func Test_AttachAndVacuumInto(t *testing.T) {
 // refuses to detach main and temp, and nothing else is ever attached.
 func Test_Readers_CannotDetach(t *testing.T) {
 	db, path := mustCreateOnDiskDatabaseWAL()
-	defer db.Close()
 	defer fsutil.Remove(path)
+	defer db.Close()
 	mustExecute(db, "CREATE TABLE foo (id INTEGER PRIMARY KEY)")
 
 	for _, tt := range []struct {

@@ -2543,7 +2543,6 @@ func Test_DB_Serialize(t *testing.T) {
 		t.Fatalf("failed to open on-disk serialized database: %s", err.Error())
 	}
 	defer newDB.Close()
-	defer fsutil.Remove(dstDB.Name())
 	ro, err := newDB.QueryStringStmt(`SELECT * FROM foo`)
 	if err != nil {
 		t.Fatalf("failed to query table: %s", err.Error())
@@ -2595,8 +2594,8 @@ func Test_DB_Dump(t *testing.T) {
 
 			// load dump into new DB
 			newDB, path := mustCreateOnDiskDatabase()
-			defer newDB.Close()
 			defer fsutil.Remove(path)
+			defer newDB.Close()
 
 			if _, err := newDB.ExecuteStringStmt(buf.String()); err != nil {
 				t.Fatalf("load %s: %v", tc.name, err)
@@ -3280,7 +3279,6 @@ func Test_DB_Backup(t *testing.T) {
 			t.Fatalf("failed to open backup database: %s", err.Error())
 		}
 		defer newDB.Close()
-		defer fsutil.Remove(dstDB)
 		ro, err := newDB.QueryStringStmt(`SELECT * FROM foo`)
 		if err != nil {
 			t.Fatalf("failed to query table: %s", err.Error())

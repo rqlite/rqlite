@@ -8,8 +8,8 @@ import (
 
 func Test_DBVacuum(t *testing.T) {
 	db, path := mustCreateOnDiskDatabaseWAL()
-	defer db.Close()
 	defer fsutil.Remove(path)
+	defer db.Close()
 
 	r, err := db.ExecuteStringStmt("CREATE TABLE foo (id INTEGER NOT NULL PRIMARY KEY, name TEXT)")
 	if err != nil {
