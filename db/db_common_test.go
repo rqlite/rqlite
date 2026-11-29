@@ -17,14 +17,11 @@ import (
 	"time"
 
 	command "github.com/rqlite/rqlite/v10/command/proto"
-
-	"github.com/rqlite/rqlite/v10/internal/fsutil"
 )
 
 func Test_DB_BusyTimeout(t *testing.T) {
 	// The driver default applies when no busy timeout is configured.
-	db, path := mustCreateOnDiskDatabaseWAL()
-	defer fsutil.Remove(path)
+	db, path := mustCreateOnDiskDatabaseWAL(t)
 	rw, ro, err := db.BusyTimeout()
 	if err != nil {
 		t.Fatalf("failed to get busy_timeout: %s", err.Error())
@@ -77,8 +74,7 @@ func Test_DB_BusyTimeout_AllReaders(t *testing.T) {
 	const wantRo = 5678
 	cfg := NewConfig(ConnConfig{}, true)
 	cfg.Readers.BusyTimeout = wantRo * time.Millisecond
-	path := mustTempFile()
-	defer fsutil.Remove(path)
+	path := mustTempFile(t)
 	db, err := OpenWithConfig(path, cfg)
 	if err != nil {
 		t.Fatalf("failed to open database: %s", err.Error())
@@ -111,8 +107,7 @@ func Test_DB_BusyTimeout_AllReaders(t *testing.T) {
 // Test_DB_CompileOptions tests that we can fetch the compile options, and that the
 // underlying SQLite library is compiled as expected.
 func Test_DB_CompileOptions(t *testing.T) {
-	db, path := mustCreateOnDiskDatabaseWAL()
-	defer fsutil.Remove(path)
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
 	defer db.Close()
 
 	opts, err := db.CompileOptions()
@@ -135,8 +130,7 @@ func Test_DB_CompileOptions(t *testing.T) {
 // fetched by concurrent callers, as they are when the status of a node is
 // requested more than once at a time.
 func Test_DB_CompileOptions_Concurrent(t *testing.T) {
-	db, path := mustCreateOnDiskDatabaseWAL()
-	defer fsutil.Remove(path)
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
 	defer db.Close()
 
 	// Make every caller read the options from the database.
@@ -159,8 +153,7 @@ func Test_DB_CompileOptions_Concurrent(t *testing.T) {
 }
 
 func Test_DB_SetSynchronousMode(t *testing.T) {
-	db, path := mustCreateOnDiskDatabaseWAL()
-	defer fsutil.Remove(path)
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
 	defer db.Close()
 
 	modes := []SynchronousMode{
@@ -184,8 +177,7 @@ func Test_DB_SetSynchronousMode(t *testing.T) {
 }
 
 func Test_DB_TableNotExist(t *testing.T) {
-	db, path := mustCreateOnDiskDatabaseWAL()
-	defer fsutil.Remove(path)
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
 	defer db.Close()
 
 	q, err := db.QueryStringStmt("SELECT * FROM foo")
@@ -198,8 +190,7 @@ func Test_DB_TableNotExist(t *testing.T) {
 }
 
 func Test_DB_TableCreation(t *testing.T) {
-	db, path := mustCreateOnDiskDatabaseWAL()
-	defer fsutil.Remove(path)
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
 	defer db.Close()
 
 	r, err := db.ExecuteStringStmt("CREATE TABLE foo (id INTEGER NOT NULL PRIMARY KEY, name TEXT)")
@@ -220,8 +211,7 @@ func Test_DB_TableCreation(t *testing.T) {
 }
 
 func Test_SQL_Comments(t *testing.T) {
-	db, path := mustCreateOnDiskDatabaseWAL()
-	defer fsutil.Remove(path)
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
 	defer db.Close()
 
 	for _, tt := range []struct {
@@ -284,8 +274,7 @@ func Test_SQL_Comments(t *testing.T) {
 }
 
 func Test_DB_ExplainSelect(t *testing.T) {
-	db, path := mustCreateOnDiskDatabaseWAL()
-	defer fsutil.Remove(path)
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
 	defer db.Close()
 
 	// Create a table
@@ -342,8 +331,7 @@ func Test_DB_ExplainSelect(t *testing.T) {
 }
 
 func Test_DB_TableCreationFTS(t *testing.T) {
-	db, path := mustCreateOnDiskDatabaseWAL()
-	defer fsutil.Remove(path)
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
 	defer db.Close()
 
 	r, err := db.ExecuteStringStmt("CREATE VIRTUAL TABLE foo3 USING fts3(id INTEGER NOT NULL PRIMARY KEY, name TEXT)")
@@ -371,8 +359,7 @@ func Test_DB_TableCreationFTS(t *testing.T) {
 }
 
 func Test_DB_ColumnNames(t *testing.T) {
-	db, path := mustCreateOnDiskDatabaseWAL()
-	defer fsutil.Remove(path)
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
 	defer db.Close()
 
 	names, err := db.ColumnNames("foo")
@@ -402,8 +389,7 @@ func Test_DB_ColumnNames(t *testing.T) {
 }
 
 func Test_DB_ColumnNames_QuotedTableName(t *testing.T) {
-	db, path := mustCreateOnDiskDatabaseWAL()
-	defer fsutil.Remove(path)
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
 	defer db.Close()
 
 	_, err := db.ExecuteStringStmt(`CREATE TABLE "my ""q"" table" (id INTEGER NOT NULL PRIMARY KEY)`)
@@ -423,8 +409,7 @@ func Test_DB_ColumnNames_QuotedTableName(t *testing.T) {
 }
 
 func Test_DB_TableColumnTypes(t *testing.T) {
-	db, path := mustCreateOnDiskDatabaseWAL()
-	defer fsutil.Remove(path)
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
 	defer db.Close()
 
 	types, err := db.TableColumnTypes("foo")
@@ -465,8 +450,7 @@ func Test_DB_TableColumnTypes(t *testing.T) {
 }
 
 func Test_DB_TableColumnTypes_QuotedTableName(t *testing.T) {
-	db, path := mustCreateOnDiskDatabaseWAL()
-	defer fsutil.Remove(path)
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
 	defer db.Close()
 
 	if _, err := db.ExecuteStringStmt(`CREATE TABLE "my ""quoted"" table name" (id INTEGER NOT NULL PRIMARY KEY)`); err != nil {
@@ -492,8 +476,7 @@ func Test_DB_TableColumnTypes_QuotedTableName(t *testing.T) {
 }
 
 func Test_QualifyColumns_Join(t *testing.T) {
-	db, path := mustCreateOnDiskDatabaseWAL()
-	defer fsutil.Remove(path)
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
 	defer db.Close()
 
 	_, err := db.Execute(&command.Request{
@@ -539,8 +522,7 @@ func Test_QualifyColumns_Join(t *testing.T) {
 }
 
 func Test_QualifyColumns_SingleTable(t *testing.T) {
-	db, path := mustCreateOnDiskDatabaseWAL()
-	defer fsutil.Remove(path)
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
 	defer db.Close()
 
 	_, err := db.Execute(&command.Request{
@@ -568,8 +550,7 @@ func Test_QualifyColumns_SingleTable(t *testing.T) {
 }
 
 func Test_QualifyColumns_ExplicitColumns(t *testing.T) {
-	db, path := mustCreateOnDiskDatabaseWAL()
-	defer fsutil.Remove(path)
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
 	defer db.Close()
 
 	_, err := db.Execute(&command.Request{
@@ -599,8 +580,7 @@ func Test_QualifyColumns_ExplicitColumns(t *testing.T) {
 }
 
 func Test_QualifyColumns_LeftJoin(t *testing.T) {
-	db, path := mustCreateOnDiskDatabaseWAL()
-	defer fsutil.Remove(path)
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
 	defer db.Close()
 
 	_, err := db.Execute(&command.Request{
@@ -629,8 +609,7 @@ func Test_QualifyColumns_LeftJoin(t *testing.T) {
 }
 
 func Test_QualifyColumns_Request(t *testing.T) {
-	db, path := mustCreateOnDiskDatabaseWAL()
-	defer fsutil.Remove(path)
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
 	defer db.Close()
 
 	_, err := db.Execute(&command.Request{
@@ -660,8 +639,7 @@ func Test_QualifyColumns_Request(t *testing.T) {
 }
 
 func Test_DB_SQLiteMasterTable(t *testing.T) {
-	db, path := mustCreateOnDiskDatabaseWAL()
-	defer fsutil.Remove(path)
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
 	defer db.Close()
 
 	_, err := db.ExecuteStringStmt("CREATE TABLE foo (id INTEGER NOT NULL PRIMARY KEY, name TEXT)")
@@ -679,8 +657,7 @@ func Test_DB_SQLiteMasterTable(t *testing.T) {
 }
 
 func Test_DB_SQLiteTimeTypes(t *testing.T) {
-	db, path := mustCreateOnDiskDatabaseWAL()
-	defer fsutil.Remove(path)
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
 	defer db.Close()
 
 	_, err := db.ExecuteStringStmt("CREATE TABLE foo(d DATE, ts TIMESTAMP, dt DATETIME)")
@@ -703,8 +680,7 @@ func Test_DB_SQLiteTimeTypes(t *testing.T) {
 }
 
 func Test_DB_SQLiteRandomBlob(t *testing.T) {
-	db, path := mustCreateOnDiskDatabaseWAL()
-	defer fsutil.Remove(path)
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
 	defer db.Close()
 
 	_, err := db.ExecuteStringStmt("CREATE TABLE large_data (id INTEGER PRIMARY KEY, large_text TEXT)")
@@ -736,8 +712,7 @@ func Test_DB_SQLiteRandomBlob(t *testing.T) {
 }
 
 func Test_DB_NotNULLField(t *testing.T) {
-	db, path := mustCreateOnDiskDatabaseWAL()
-	defer fsutil.Remove(path)
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
 	defer db.Close()
 
 	_, err := db.ExecuteStringStmt("CREATE TABLE foo (id INTEGER NOT NULL PRIMARY KEY, name TEXT)")
@@ -754,8 +729,7 @@ func Test_DB_NotNULLField(t *testing.T) {
 }
 
 func Test_DB_BLOB(t *testing.T) {
-	db, path := mustCreateOnDiskDatabaseWAL()
-	defer fsutil.Remove(path)
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
 	defer db.Close()
 
 	_, err := db.ExecuteStringStmt("CREATE TABLE foo (name TEXT, data BLOB)")
@@ -782,8 +756,7 @@ func Test_DB_BLOB(t *testing.T) {
 }
 
 func Test_DB_HexQuery(t *testing.T) {
-	db, path := mustCreateOnDiskDatabaseWAL()
-	defer fsutil.Remove(path)
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
 	defer db.Close()
 
 	_, err := db.ExecuteStringStmt("CREATE TABLE foo(blob_column BLOB)")
@@ -804,8 +777,7 @@ func Test_DB_HexQuery(t *testing.T) {
 }
 
 func Test_DB_STRICT(t *testing.T) {
-	db, path := mustCreateOnDiskDatabaseWAL()
-	defer fsutil.Remove(path)
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
 	defer db.Close()
 
 	_, err := db.ExecuteStringStmt("CREATE TABLE foo (name TEXT, data BLOB) STRICT")
@@ -831,8 +803,7 @@ func Test_DB_STRICT(t *testing.T) {
 }
 
 func Test_DB_EmptyStatements(t *testing.T) {
-	db, path := mustCreateOnDiskDatabaseWAL()
-	defer fsutil.Remove(path)
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
 	defer db.Close()
 
 	_, err := db.ExecuteStringStmt("")
@@ -846,8 +817,7 @@ func Test_DB_EmptyStatements(t *testing.T) {
 }
 
 func Test_Geopoly(t *testing.T) {
-	db, path := mustCreateOnDiskDatabaseWAL()
-	defer fsutil.Remove(path)
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
 	defer db.Close()
 
 	_, err := db.ExecuteStringStmt("CREATE VIRTUAL TABLE polygons USING geopoly(a, b, c)")
@@ -885,8 +855,7 @@ func Test_Geopoly(t *testing.T) {
 }
 
 func Test_DB_ReadOnlyStatements(t *testing.T) {
-	db, path := mustCreateOnDiskDatabaseWAL()
-	defer fsutil.Remove(path)
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
 	defer db.Close()
 
 	_, err := db.ExecuteStringStmt("CREATE TABLE foo (id INTEGER NOT NULL PRIMARY KEY, name TEXT)")
@@ -951,8 +920,7 @@ func Test_DB_ReadOnlyStatements(t *testing.T) {
 }
 
 func Test_DB_SimpleStatementsNumeric(t *testing.T) {
-	db, path := mustCreateOnDiskDatabaseWAL()
-	defer fsutil.Remove(path)
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
 	defer db.Close()
 
 	_, err := db.ExecuteStringStmt("CREATE TABLE foo (id INTEGER NOT NULL PRIMARY KEY, name TEXT, age NUMERIC)")
@@ -975,8 +943,7 @@ func Test_DB_SimpleStatementsNumeric(t *testing.T) {
 }
 
 func Test_DB_SimpleStatementsCollate(t *testing.T) {
-	db, path := mustCreateOnDiskDatabaseWAL()
-	defer fsutil.Remove(path)
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
 	defer db.Close()
 
 	_, err := db.ExecuteStringStmt("CREATE TABLE foo(x INTEGER PRIMARY KEY, a, b COLLATE BINARY, c COLLATE RTRIM, d COLLATE NOCASE)")
@@ -1044,8 +1011,7 @@ func Test_DB_SimpleStatementsCollate(t *testing.T) {
 }
 
 func Test_DB_SimpleSingleStatements(t *testing.T) {
-	db, path := mustCreateOnDiskDatabaseWAL()
-	defer fsutil.Remove(path)
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
 	defer db.Close()
 
 	_, err := db.ExecuteStringStmt("CREATE TABLE foo (id INTEGER NOT NULL PRIMARY KEY, name TEXT)")
@@ -1106,8 +1072,7 @@ func Test_DB_SimpleSingleStatements(t *testing.T) {
 
 // Test_DB_SimpleExpressionStatements tests that types are set for expressions.
 func Test_DB_SimpleExpressionStatements(t *testing.T) {
-	db, path := mustCreateOnDiskDatabaseWAL()
-	defer fsutil.Remove(path)
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
 	defer db.Close()
 
 	_, err := db.ExecuteStringStmt("CREATE TABLE foo (id INTEGER NOT NULL PRIMARY KEY, name TEXT, age INTEGER, height REAL)")
@@ -1167,8 +1132,7 @@ func Test_DB_SimpleExpressionStatements(t *testing.T) {
 }
 
 func Test_DB_UpsertStatements(t *testing.T) {
-	db, path := mustCreateOnDiskDatabaseWAL()
-	defer fsutil.Remove(path)
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
 	defer db.Close()
 
 	_, err := db.ExecuteStringStmt("CREATE TABLE vocabulary(word TEXT PRIMARY KEY, count INT DEFAULT 1)")
@@ -1202,8 +1166,7 @@ func Test_DB_UpsertStatements(t *testing.T) {
 }
 
 func Test_DB_SimpleSingleJSONStatements(t *testing.T) {
-	db, path := mustCreateOnDiskDatabaseWAL()
-	defer fsutil.Remove(path)
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
 	defer db.Close()
 
 	_, err := db.ExecuteStringStmt("CREATE TABLE foo (c0 VARCHAR(36), c1 JSON, c2 NCHAR, c3 NVARCHAR, c4 CLOB)")
@@ -1226,8 +1189,7 @@ func Test_DB_SimpleSingleJSONStatements(t *testing.T) {
 }
 
 func Test_DB_SimpleSingleJSONBStatements(t *testing.T) {
-	db, path := mustCreateOnDiskDatabaseWAL()
-	defer fsutil.Remove(path)
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
 	defer db.Close()
 
 	_, err := db.ExecuteStringStmt("CREATE TABLE foo (tag JSONB)")
@@ -1250,8 +1212,7 @@ func Test_DB_SimpleSingleJSONBStatements(t *testing.T) {
 }
 
 func Test_DB_SimpleJoinStatements(t *testing.T) {
-	db, path := mustCreateOnDiskDatabaseWAL()
-	defer fsutil.Remove(path)
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
 	defer db.Close()
 
 	_, err := db.ExecuteStringStmt("CREATE TABLE names (id INTEGER NOT NULL PRIMARY KEY, name TEXT, ssn TEXT)")
@@ -1297,8 +1258,7 @@ func Test_DB_SimpleJoinStatements(t *testing.T) {
 }
 
 func Test_DB_SimpleSingleConcatStatements(t *testing.T) {
-	db, path := mustCreateOnDiskDatabaseWAL()
-	defer fsutil.Remove(path)
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
 	defer db.Close()
 
 	_, err := db.ExecuteStringStmt("CREATE TABLE foo (id INTEGER NOT NULL PRIMARY KEY, name TEXT)")
@@ -1321,8 +1281,7 @@ func Test_DB_SimpleSingleConcatStatements(t *testing.T) {
 }
 
 func Test_DB_SimpleMultiStatements(t *testing.T) {
-	db, path := mustCreateOnDiskDatabaseWAL()
-	defer fsutil.Remove(path)
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
 	defer db.Close()
 
 	_, err := db.ExecuteStringStmt("CREATE TABLE foo (id INTEGER NOT NULL PRIMARY KEY, name TEXT)")
@@ -1368,8 +1327,7 @@ func Test_DB_SimpleMultiStatements(t *testing.T) {
 }
 
 func Test_DB_SimpleSingleMultiLineStatements(t *testing.T) {
-	db, path := mustCreateOnDiskDatabaseWAL()
-	defer fsutil.Remove(path)
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
 	defer db.Close()
 
 	req := &command.Request{
@@ -1408,8 +1366,7 @@ name TEXT
 }
 
 func Test_DB_SimpleFailingStatements_Execute(t *testing.T) {
-	db, path := mustCreateOnDiskDatabaseWAL()
-	defer fsutil.Remove(path)
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
 	defer db.Close()
 
 	r, err := db.ExecuteStringStmt(`INSERT INTO foo(name) VALUES("fiona")`)
@@ -1459,8 +1416,7 @@ func Test_DB_SimpleFailingStatements_Execute(t *testing.T) {
 }
 
 func Test_DB_SimpleFailingStatements_Query(t *testing.T) {
-	db, path := mustCreateOnDiskDatabaseWAL()
-	defer fsutil.Remove(path)
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
 	defer db.Close()
 
 	ro, err := db.QueryStringStmt(`SELECT * FROM bar`)
@@ -1502,8 +1458,7 @@ func Test_DB_SimpleFailingStatements_Query(t *testing.T) {
 }
 
 func Test_DB_SimplePragmaTableInfo(t *testing.T) {
-	db, path := mustCreateOnDiskDatabaseWAL()
-	defer fsutil.Remove(path)
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
 	defer db.Close()
 
 	r, err := db.ExecuteStringStmt(`CREATE TABLE foo (id INTEGER NOT NULL PRIMARY KEY, name TEXT)`)
@@ -1524,8 +1479,7 @@ func Test_DB_SimplePragmaTableInfo(t *testing.T) {
 }
 
 func Test_DB_WriteOnQueryDatabaseShouldFail(t *testing.T) {
-	db, path := mustCreateOnDiskDatabaseWAL()
-	defer fsutil.Remove(path)
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
 	defer db.Close()
 
 	r, err := db.ExecuteStringStmt(`CREATE TABLE foo (id INTEGER NOT NULL PRIMARY KEY, name TEXT)`)
@@ -1562,8 +1516,7 @@ func Test_DB_WriteOnQueryDatabaseShouldFail(t *testing.T) {
 }
 
 func Test_DB_SimpleParameterizedStatements(t *testing.T) {
-	db, path := mustCreateOnDiskDatabaseWAL()
-	defer fsutil.Remove(path)
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
 	defer db.Close()
 
 	_, err := db.ExecuteStringStmt("CREATE TABLE foo (id INTEGER NOT NULL PRIMARY KEY, name TEXT)")
@@ -1669,8 +1622,7 @@ func Test_DB_SimpleParameterizedStatements(t *testing.T) {
 }
 
 func Test_DB_SimpleParameterizedStatements_IN(t *testing.T) {
-	db, path := mustCreateOnDiskDatabaseWAL()
-	defer fsutil.Remove(path)
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
 	defer db.Close()
 
 	_, err := db.ExecuteStringStmt("CREATE TABLE foo (id INTEGER NOT NULL PRIMARY KEY, name TEXT)")
@@ -1751,8 +1703,7 @@ func Test_DB_SimpleParameterizedStatements_IN(t *testing.T) {
 }
 
 func Test_DB_SimpleTwoParameterizedStatements(t *testing.T) {
-	db, path := mustCreateOnDiskDatabaseWAL()
-	defer fsutil.Remove(path)
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
 	defer db.Close()
 
 	_, err := db.ExecuteStringStmt("CREATE TABLE foo (id INTEGER NOT NULL PRIMARY KEY, first TEXT, last TEXT)")
@@ -1795,8 +1746,7 @@ func Test_DB_SimpleTwoParameterizedStatements(t *testing.T) {
 }
 
 func Test_DB_SimpleNilParameterizedStatements(t *testing.T) {
-	db, path := mustCreateOnDiskDatabaseWAL()
-	defer fsutil.Remove(path)
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
 	defer db.Close()
 
 	_, err := db.ExecuteStringStmt("CREATE TABLE foo (id INTEGER NOT NULL PRIMARY KEY, first TEXT, last TEXT)")
@@ -1837,8 +1787,7 @@ func Test_DB_SimpleNilParameterizedStatements(t *testing.T) {
 }
 
 func Test_DB_SimpleNamedParameterizedStatements(t *testing.T) {
-	db, path := mustCreateOnDiskDatabaseWAL()
-	defer fsutil.Remove(path)
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
 	defer db.Close()
 
 	_, err := db.ExecuteStringStmt("CREATE TABLE foo (id INTEGER NOT NULL PRIMARY KEY, first TEXT, last TEXT)")
@@ -1947,8 +1896,7 @@ func Test_DB_SimpleNamedParameterizedStatements(t *testing.T) {
 }
 
 func Test_DB_SimpleRequest(t *testing.T) {
-	db, path := mustCreateOnDiskDatabaseWAL()
-	defer fsutil.Remove(path)
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
 	defer db.Close()
 
 	_, err := db.ExecuteStringStmt("CREATE TABLE foo (id INTEGER NOT NULL PRIMARY KEY, first TEXT, last TEXT)")
@@ -2018,8 +1966,7 @@ func Test_DB_SimpleRequest(t *testing.T) {
 }
 
 func Test_DB_ExecuteMutation(t *testing.T) {
-	db, path := mustCreateOnDiskDatabaseWAL()
-	defer fsutil.Remove(path)
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
 	defer db.Close()
 
 	responses, err := db.Execute(&command.Request{
@@ -2055,8 +2002,7 @@ func Test_DB_ExecuteMutation(t *testing.T) {
 }
 
 func Test_DB_ExecuteMutationReturning(t *testing.T) {
-	db, path := mustCreateOnDiskDatabaseWAL()
-	defer fsutil.Remove(path)
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
 	defer db.Close()
 	mustExecute(db, `CREATE TABLE foo (id INT NOT NULL UNIQUE)`)
 
@@ -2153,8 +2099,7 @@ func Test_DB_RequestMutation(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			db, path := mustCreateOnDiskDatabaseWAL()
-			defer fsutil.Remove(path)
+			db, _ := mustCreateOnDiskDatabaseWAL(t)
 			defer db.Close()
 			mustExecute(db, `CREATE TABLE foo (id INT NOT NULL UNIQUE)`)
 
@@ -2191,8 +2136,7 @@ func Test_DB_RequestMutation(t *testing.T) {
 // subsequent statements after the failed statement are not processed. This also checks that
 // the code which checks if the statement is a query or not works when holding a transaction.
 func Test_DB_SimpleRequestTx(t *testing.T) {
-	db, path := mustCreateOnDiskDatabaseWAL()
-	defer fsutil.Remove(path)
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
 	defer db.Close()
 
 	mustExecute(db, `CREATE TABLE foo (id INTEGER NOT NULL PRIMARY KEY, name TEXT)`)
@@ -2225,8 +2169,7 @@ func Test_DB_SimpleRequestTx(t *testing.T) {
 // request sees the writes that came before it in the same request, which is
 // only true because every statement in a request runs on the same connection.
 func Test_DB_RequestTxReadsOwnWrites(t *testing.T) {
-	db, path := mustCreateOnDiskDatabaseWAL()
-	defer fsutil.Remove(path)
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
 	defer db.Close()
 
 	mustExecute(db, `CREATE TABLE foo (id INTEGER NOT NULL PRIMARY KEY, name TEXT)`)
@@ -2255,8 +2198,7 @@ func Test_DB_RequestTxReadsOwnWrites(t *testing.T) {
 // every other write waiting until it is released, while reads carry on,
 // since reads come from the reader pool.
 func Test_AcquireWriter_Exclusive(t *testing.T) {
-	db, path := mustCreateOnDiskDatabaseWAL()
-	defer fsutil.Remove(path)
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
 	defer db.Close()
 
 	mustExecute(db, `CREATE TABLE foo (id INTEGER NOT NULL PRIMARY KEY, name TEXT)`)
@@ -2324,8 +2266,7 @@ func Test_AcquireWriter_Exclusive(t *testing.T) {
 }
 
 func Test_DB_RequestTxPrepareError(t *testing.T) {
-	db, path := mustCreateOnDiskDatabaseWAL()
-	defer fsutil.Remove(path)
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
 	defer db.Close()
 
 	mustExecute(db, `CREATE TABLE foo(id INTEGER)`)
@@ -2354,8 +2295,7 @@ func Test_DB_RequestTxPrepareError(t *testing.T) {
 }
 
 func Test_DB_RequestPrepareError(t *testing.T) {
-	db, path := mustCreateOnDiskDatabaseWAL()
-	defer fsutil.Remove(path)
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
 	defer db.Close()
 
 	mustExecute(db, `CREATE TABLE foo(id INTEGER)`)
@@ -2383,8 +2323,7 @@ func Test_DB_RequestPrepareError(t *testing.T) {
 }
 
 func Test_DB_CommonTableExpressions(t *testing.T) {
-	db, path := mustCreateOnDiskDatabaseWAL()
-	defer fsutil.Remove(path)
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
 	defer db.Close()
 
 	_, err := db.ExecuteStringStmt("CREATE TABLE test(x foo)")
@@ -2415,8 +2354,7 @@ func Test_DB_CommonTableExpressions(t *testing.T) {
 }
 
 func Test_DB_UniqueConstraints(t *testing.T) {
-	db, path := mustCreateOnDiskDatabaseWAL()
-	defer fsutil.Remove(path)
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
 	defer db.Close()
 
 	_, err := db.ExecuteStringStmt("CREATE TABLE foo (id INTEGER NOT NULL PRIMARY KEY, name TEXT, CONSTRAINT name_unique UNIQUE (name))")
@@ -2443,8 +2381,7 @@ func Test_DB_UniqueConstraints(t *testing.T) {
 }
 
 func Test_DB_PartialFail(t *testing.T) {
-	db, path := mustCreateOnDiskDatabaseWAL()
-	defer fsutil.Remove(path)
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
 	defer db.Close()
 
 	_, err := db.ExecuteStringStmt("CREATE TABLE foo (id INTEGER NOT NULL PRIMARY KEY, name TEXT)")
@@ -2485,8 +2422,7 @@ func Test_DB_PartialFail(t *testing.T) {
 }
 
 func Test_DB_Serialize(t *testing.T) {
-	db, path := mustCreateOnDiskDatabaseWAL()
-	defer fsutil.Remove(path)
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
 	defer db.Close()
 
 	_, err := db.ExecuteStringStmt("CREATE TABLE foo (id INTEGER NOT NULL PRIMARY KEY, name TEXT)")
@@ -2516,12 +2452,7 @@ func Test_DB_Serialize(t *testing.T) {
 		t.Fatalf("failed to insert records: %s", err.Error())
 	}
 
-	dstDB, err := os.CreateTemp("", "rqlite-bak-")
-	if err != nil {
-		t.Fatalf("failed to create temp file: %s", err.Error())
-	}
-	dstDB.Close()
-	defer fsutil.Remove(dstDB.Name())
+	dstPath := mustTempFile(t)
 
 	// Get the bytes, and write to a temp file.
 	b, err := db.Serialize()
@@ -2533,12 +2464,12 @@ func Test_DB_Serialize(t *testing.T) {
 		t.Fatalf("expected DELETE mode to be enabled")
 	}
 
-	err = os.WriteFile(dstDB.Name(), b, 0644)
+	err = os.WriteFile(dstPath, b, 0644)
 	if err != nil {
 		t.Fatalf("failed to write serialized database to file: %s", err.Error())
 	}
 
-	newDB, err := Open(dstDB.Name(), false, false)
+	newDB, err := Open(dstPath, false, false)
 	if err != nil {
 		t.Fatalf("failed to open on-disk serialized database: %s", err.Error())
 	}
@@ -2553,8 +2484,7 @@ func Test_DB_Serialize(t *testing.T) {
 }
 
 func Test_DB_Dump(t *testing.T) {
-	db, path := mustCreateOnDiskDatabaseWAL()
-	defer fsutil.Remove(path)
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
 	defer db.Close()
 
 	const expRows = `[{"columns":["COUNT(*)"],"types":["integer"],"values":[[0]]}]`
@@ -2593,8 +2523,7 @@ func Test_DB_Dump(t *testing.T) {
 			}
 
 			// load dump into new DB
-			newDB, path := mustCreateOnDiskDatabase()
-			defer fsutil.Remove(path)
+			newDB, _ := mustCreateOnDiskDatabase(t)
 			defer newDB.Close()
 
 			if _, err := newDB.ExecuteStringStmt(buf.String()); err != nil {
@@ -2685,8 +2614,7 @@ func Test_DumpQuotedIdentifiers(t *testing.T) {
 // and its ordering assumptions. Merely adjusting the prefix could leave a passing
 // test that no longer exercises the intended interleaving.
 func Test_DB_DumpConcurrentWrite(t *testing.T) {
-	db, path := mustCreateOnDiskDatabaseWAL()
-	defer fsutil.Remove(path)
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
 	defer db.Close()
 
 	mustExecute(db, `CREATE TABLE a(v INTEGER); CREATE TABLE b(v INTEGER)`)
@@ -2747,8 +2675,7 @@ COMMIT;
 }
 
 func Test_DB_DumpWriteError(t *testing.T) {
-	db, path := mustCreateOnDiskDatabaseWAL()
-	defer fsutil.Remove(path)
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
 	defer db.Close()
 	db.SetMaxReadOnlyConns(1)
 	mustExecute(db, `CREATE TABLE foo(v INTEGER); INSERT INTO foo VALUES(0)`)
@@ -2783,8 +2710,7 @@ func Test_DB_DumpWriteError(t *testing.T) {
 }
 
 func Test_DB_DumpPartialWriteCount(t *testing.T) {
-	db, path := mustCreateOnDiskDatabaseWAL()
-	defer fsutil.Remove(path)
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
 	defer db.Close()
 	mustExecute(db, `CREATE TABLE foo(v INTEGER); INSERT INTO foo VALUES(1)`)
 
@@ -2814,8 +2740,7 @@ func Test_DB_DumpPartialWriteCount(t *testing.T) {
 }
 
 func Test_DB_DumpClosed(t *testing.T) {
-	db, path := mustCreateOnDiskDatabaseWAL()
-	defer fsutil.Remove(path)
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -2872,8 +2797,7 @@ func Test_SchemaObjects_Filter(t *testing.T) {
 // empty database, carrying the schema objects of those tables and not those of
 // the whole database.
 func Test_DB_DumpSelectedTables(t *testing.T) {
-	db, path := mustCreateDumpSchemaFixture(t)
-	defer fsutil.Remove(path)
+	db, _ := mustCreateDumpSchemaFixture(t)
 	defer db.Close()
 
 	var buf strings.Builder
@@ -2883,8 +2807,7 @@ func Test_DB_DumpSelectedTables(t *testing.T) {
 		t.Fatalf("dump byte count: got %d, want %d", n, buf.Len())
 	}
 
-	newDB, newPath := mustCreateOnDiskDatabase()
-	defer fsutil.Remove(newPath)
+	newDB, _ := mustCreateOnDiskDatabase(t)
 	defer newDB.Close()
 
 	resps, err := newDB.ExecuteStringStmt(buf.String())
@@ -2929,8 +2852,7 @@ func Test_DB_DumpSelectedTables(t *testing.T) {
 // and the dump must select tables the same way. Otherwise the dump carries the
 // table's indexes and triggers without the table, and cannot be loaded.
 func Test_DB_DumpSelectedTables_Case(t *testing.T) {
-	db, path := mustCreateDumpSchemaFixture(t)
-	defer fsutil.Remove(path)
+	db, _ := mustCreateDumpSchemaFixture(t)
 	defer db.Close()
 
 	var buf strings.Builder
@@ -2938,8 +2860,7 @@ func Test_DB_DumpSelectedTables_Case(t *testing.T) {
 		t.Fatalf("dump T1: %s", err.Error())
 	}
 
-	newDB, newPath := mustCreateOnDiskDatabase()
-	defer fsutil.Remove(newPath)
+	newDB, _ := mustCreateOnDiskDatabase(t)
 	defer newDB.Close()
 
 	resps, err := newDB.ExecuteStringStmt(buf.String())
@@ -2961,8 +2882,7 @@ func Test_DB_DumpSelectedTables_Case(t *testing.T) {
 }
 
 func Test_DB_Size(t *testing.T) {
-	db, path := mustCreateOnDiskDatabaseWAL()
-	defer fsutil.Remove(path)
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
 	defer db.Close()
 
 	if _, err := db.Size(); err != nil {
@@ -2970,8 +2890,7 @@ func Test_DB_Size(t *testing.T) {
 	}
 }
 func Test_DB_FileSize(t *testing.T) {
-	db, path := mustCreateOnDiskDatabaseWAL()
-	defer fsutil.Remove(path)
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
 	defer db.Close()
 
 	if _, err := db.FileSize(); err != nil {
@@ -2979,8 +2898,7 @@ func Test_DB_FileSize(t *testing.T) {
 	}
 }
 func Test_DB_WALSize(t *testing.T) {
-	db, path := mustCreateOnDiskDatabaseWAL()
-	defer fsutil.Remove(path)
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
 	defer db.Close()
 
 	if _, err := db.WALSize(); err != nil {
@@ -2989,8 +2907,7 @@ func Test_DB_WALSize(t *testing.T) {
 }
 
 func Test_DB_StmtReadOnly(t *testing.T) {
-	db, path := mustCreateOnDiskDatabaseWAL()
-	defer fsutil.Remove(path)
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
 	defer db.Close()
 
 	r, err := db.ExecuteStringStmt(`CREATE TABLE foo (id INTEGER NOT NULL PRIMARY KEY, name TEXT)`)
@@ -3101,8 +3018,7 @@ func Test_DB_StmtReadOnly(t *testing.T) {
 }
 
 func Test_DB_JSON1(t *testing.T) {
-	db, path := mustCreateOnDiskDatabaseWAL()
-	defer fsutil.Remove(path)
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
 	defer db.Close()
 
 	_, err := db.ExecuteStringStmt("CREATE TABLE customer(name,phone)")
@@ -3139,8 +3055,7 @@ func Test_DB_JSON1(t *testing.T) {
 }
 
 func Test_DB_DBSTAT_table(t *testing.T) {
-	db, path := mustCreateOnDiskDatabaseWAL()
-	defer fsutil.Remove(path)
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
 	defer db.Close()
 
 	_, err := db.ExecuteStringStmt("CREATE TABLE foo (id INTEGER NOT NULL PRIMARY KEY, name TEXT)")
@@ -3158,8 +3073,7 @@ func Test_DB_DBSTAT_table(t *testing.T) {
 }
 
 func Test_DB_Copy(t *testing.T) {
-	db, path := mustCreateOnDiskDatabaseWAL()
-	defer fsutil.Remove(path)
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
 	defer db.Close()
 
 	_, err := db.ExecuteStringStmt("CREATE TABLE foo (id INTEGER NOT NULL PRIMARY KEY, name TEXT)")
@@ -3189,8 +3103,7 @@ func Test_DB_Copy(t *testing.T) {
 		t.Fatalf("failed to insert records: %s", err.Error())
 	}
 
-	dstFile := mustTempFile()
-	defer fsutil.Remove(dstFile)
+	dstFile := mustTempFile(t)
 	dstDB, err := Open(dstFile, false, false)
 	if err != nil {
 		t.Fatalf("failed to open destination database: %s", err)
@@ -3220,8 +3133,7 @@ func Test_DB_Copy(t *testing.T) {
 }
 
 func Test_DB_Backup(t *testing.T) {
-	db, path := mustCreateOnDiskDatabaseWAL()
-	defer fsutil.Remove(path)
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
 	defer db.Close()
 
 	for _, vacuum := range []bool{false, true} {
@@ -3256,8 +3168,7 @@ func Test_DB_Backup(t *testing.T) {
 			t.Fatalf("failed to insert records: %s", err.Error())
 		}
 
-		dstDB := mustTempFile()
-		defer fsutil.Remove(dstDB)
+		dstDB := mustTempFile(t)
 
 		sz, err := db.Backup(dstDB, vacuum)
 		if err != nil {
@@ -3297,8 +3208,7 @@ func Test_DB_Backup(t *testing.T) {
 }
 
 func Test_DB_BackupFail(t *testing.T) {
-	db, path := mustCreateOnDiskDatabaseWAL()
-	defer fsutil.Remove(path)
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
 	defer db.Close()
 	_, err := db.Backup("/non-writable-path/surely/this/does/not/exist", false)
 	if err == nil {
@@ -3309,7 +3219,7 @@ func Test_DB_BackupFail(t *testing.T) {
 // mustCreateDumpSchemaFixture creates a database holding three tables, an index
 // and a trigger per table, and a view.
 func mustCreateDumpSchemaFixture(t *testing.T) (*DB, string) {
-	db, path := mustCreateOnDiskDatabaseWAL()
+	db, path := mustCreateOnDiskDatabaseWAL(t)
 	mustExecute(db, `CREATE TABLE t1 (id INTEGER NOT NULL PRIMARY KEY, name TEXT)`)
 	mustExecute(db, `CREATE TABLE t2 (id INTEGER NOT NULL PRIMARY KEY, v TEXT)`)
 	mustExecute(db, `CREATE TABLE t3 (id INTEGER NOT NULL PRIMARY KEY, w TEXT)`)
