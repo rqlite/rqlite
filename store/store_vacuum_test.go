@@ -66,11 +66,10 @@ COMMIT;
 	/////////////////////////////////////////////////////////////////////
 	// Vacuumed backup, database may not be bit-for-bit identical, but
 	// records should be OK.
-	vf, err := os.CreateTemp("", "rqlite-baktest-")
+	vf, err := os.CreateTemp(t.TempDir(), "rqlite-baktest-")
 	if err != nil {
 		t.Fatalf("Backup Failed: unable to create temp file, %s", err.Error())
 	}
-	defer fsutil.Remove(vf.Name())
 	defer vf.Close()
 	if n, err := s.Backup(context.Background(), backupRequestBinary(true, true, false), vf); err != nil {
 		t.Fatalf("Backup failed %s", err.Error())
@@ -83,11 +82,10 @@ COMMIT;
 
 	/////////////////////////////////////////////////////////////////////
 	// Compressed and vacuumed backup.
-	gzf, err := os.CreateTemp("", "rqlite-baktest-")
+	gzf, err := os.CreateTemp(t.TempDir(), "rqlite-baktest-")
 	if err != nil {
 		t.Fatalf("Backup Failed: unable to create temp file, %s", err.Error())
 	}
-	defer fsutil.Remove(gzf.Name())
 	defer gzf.Close()
 	if n, err := s.Backup(context.Background(), backupRequestBinary(true, true, true), gzf); err != nil {
 		t.Fatalf("Compressed backup failed %s", err.Error())
@@ -102,7 +100,11 @@ COMMIT;
 	if err != nil {
 		t.Fatalf("Backup Failed: unable to create temp file, %s", err.Error())
 	}
-	defer fsutil.Remove(guzf)
+	defer func() {
+		if err := fsutil.Remove(guzf); err != nil {
+			t.Errorf("failed to remove gunzipped file: %s", err.Error())
+		}
+	}()
 	checkDB(guzf)
 }
 

@@ -1142,9 +1142,9 @@ func Test_MultiNodeStoreAutoRestoreBootstrap(t *testing.T) {
 	s2, ln2 := mustNewStore(t)
 	defer ln2.Close()
 
-	path0 := mustCopyFileToTempFile(filepath.Join("testdata", "load.sqlite"))
-	path1 := mustCopyFileToTempFile(filepath.Join("testdata", "load.sqlite"))
-	path2 := mustCopyFileToTempFile(filepath.Join("testdata", "load.sqlite"))
+	path0 := mustCopyFileToTempFile(t, filepath.Join("testdata", "load.sqlite"))
+	path1 := mustCopyFileToTempFile(t, filepath.Join("testdata", "load.sqlite"))
+	path2 := mustCopyFileToTempFile(t, filepath.Join("testdata", "load.sqlite"))
 
 	s0.SetRestorePath(path0)
 	s1.SetRestorePath(path1)
