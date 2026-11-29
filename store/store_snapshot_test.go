@@ -1103,7 +1103,7 @@ func Test_SingleNodeSnapshot_StagedWALThenRestore(t *testing.T) {
 
 	// Install and restore a snapshot of a different database, as a leader
 	// would send. It contains an empty table foo, in WAL mode.
-	streamer, err := snapshot.NewSnapshotStreamer(mustCopyFileToTempFile(filepath.Join("testdata", "wal-enabled.sqlite")))
+	streamer, err := snapshot.NewSnapshotStreamer(mustCopyFileToTempFile(t, filepath.Join("testdata", "wal-enabled.sqlite")))
 	if err != nil {
 		t.Fatalf("failed to create snapshot streamer: %s", err.Error())
 	}
