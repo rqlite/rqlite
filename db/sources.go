@@ -5,10 +5,16 @@ import (
 	"database/sql"
 	"fmt"
 	"log"
+	"sync/atomic"
 	"time"
 
+	"github.com/rqlite/go-sqlite3"
 	"github.com/rqlite/rqlite/v10/internal/fsutil"
 )
+
+// clockVFSSeq numbers the clock VFSs registered by this process, so that
+// each has a name of its own.
+var clockVFSSeq atomic.Uint64
 
 // pool is where connections of one role come from. It owns a database/sql
 // pool built from one connector, so every connection it hands out was
@@ -17,6 +23,11 @@ type pool struct {
 	sqlDB  *sql.DB
 	dsn    string
 	logger *log.Logger
+
+	// clock is the clock the connections were opened with, which is what
+	// lets the time SQLite sees as the current time be set on them. It is
+	// nil if they were opened without one.
+	clock *sqlite3.ClockVFS
 }
 
 // acquire borrows a connection. The caller must close it.
@@ -84,6 +95,10 @@ func (p *pool) inTransaction() (bool, error) {
 // writes by holding its pool to a single connection, and it is the
 // connection that creates the WAL, checkpoints, and runs every statement
 // that changes the database.
+//
+// The connection is opened with a clock which belongs to this writer alone,
+// so the time SQLite sees as the current time on the connection can be set.
+// No other connection to the database sees that time.
 type writer struct {
 	pool
 }
@@ -92,16 +107,20 @@ type writer struct {
 // returns the SQLite file exists and, if WAL mode was requested, so do the
 // WAL files.
 func openWriter(cfg *ConnConfig, path string, wal bool, logger *log.Logger) (retW *writer, retErr error) {
-	dsn := MakeDSN(path, ModeReadWrite, cfg.ForeignKeys, wal)
+	clock, err := sqlite3.RegisterClockVFS(fmt.Sprintf("rqlite-clock-%d", clockVFSSeq.Add(1)))
+	if err != nil {
+		return nil, fmt.Errorf("failed to register clock VFS: %s", err.Error())
+	}
+	dsn := MakeDSN(path, ModeReadWrite, cfg.ForeignKeys, wal) + "&vfs=" + clock.Name()
 	sqlDB := sql.OpenDB(cfg.connector(dsn))
 	sqlDB.SetConnMaxLifetime(0)
 	sqlDB.SetMaxOpenConns(1) // Serialize writes on a single connection.
+	w := &writer{pool{sqlDB: sqlDB, dsn: dsn, logger: logger, clock: clock}}
 	defer func() {
 		if retErr != nil {
-			sqlDB.Close()
+			w.close()
 		}
 	}()
-	w := &writer{pool{sqlDB: sqlDB, dsn: dsn, logger: logger}}
 
 	if err := sqlDB.Ping(); err != nil {
 		return nil, fmt.Errorf("failed to ping on-disk database: %s", err.Error())
@@ -112,6 +131,20 @@ func openWriter(cfg *ConnConfig, path string, wal bool, logger *log.Logger) (ret
 		}
 	}
 	return w, nil
+}
+
+// close closes the pool and every connection in it, and then removes the
+// clock. A connection which is still on loan is not closed until it is
+// returned, and it must not outlive the clock it was opened with, so in that
+// case the clock is left in place.
+func (w *writer) close() error {
+	if err := w.pool.close(); err != nil {
+		return err
+	}
+	if w.sqlDB.Stats().OpenConnections > 0 {
+		return nil
+	}
+	return w.clock.Unregister()
 }
 
 // createWAL forces creation of the WAL files so any external read-only

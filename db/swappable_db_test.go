@@ -80,6 +80,7 @@ func Test_SwapSuccess(t *testing.T) {
 	if err := srcDB.Close(); err != nil {
 		t.Fatalf("failed to close source database pre-swap: %s", err)
 	}
+	clockName := swappableDB.db.writer.clock.Name()
 	if err := swappableDB.Swap(srcPath); err != nil {
 		t.Fatalf("failed to swap database: %s", err)
 	}
@@ -91,6 +92,16 @@ func Test_SwapSuccess(t *testing.T) {
 	}
 	if exp, got := `[{"columns":["id","name"],"types":["integer","text"],"values":[[1,"test"]]}]`, asJSON(rows); exp != got {
 		t.Fatalf("unexpected results after swap, expected %s, got %s", exp, got)
+	}
+
+	// The clock of the database which was swapped out must be gone. If it is,
+	// the name it was registered under can be registered again.
+	clock, err := sqlite3.RegisterClockVFS(clockName)
+	if err != nil {
+		t.Fatalf("clock still registered after swap: %s", err)
+	}
+	if err := clock.Unregister(); err != nil {
+		t.Fatalf("failed to unregister clock: %s", err)
 	}
 }
 
