@@ -37,10 +37,9 @@ func Test_QueryLogger_NilLogger(t *testing.T) {
 		StmtOrTrigger: "SELECT 1",
 	})
 	ql.TraceHook(sqlite3.TraceInfo{
-		EventCode:      sqlite3.TraceProfile,
-		ConnHandle:     0x1,
-		StmtHandle:     0x2,
-		RunTimeNanosec: 5_000_000,
+		EventCode:  sqlite3.TraceProfile,
+		ConnHandle: 0x1,
+		StmtHandle: 0x2,
 	})
 	// No panic == pass.
 }
@@ -54,11 +53,32 @@ func Test_QueryLogger_Close(t *testing.T) {
 
 // --- Trace behaviour ---
 
+// fakeClock is a clock which moves only when it is told to.
+type fakeClock struct {
+	t time.Time
+}
+
+func (c *fakeClock) now() time.Time {
+	return c.t
+}
+
+func (c *fakeClock) advance(d time.Duration) {
+	c.t = c.t.Add(d)
+}
+
+// useFakeClock makes ql measure durations with a clock the test controls.
+func useFakeClock(ql *QueryLogger) *fakeClock {
+	clk := &fakeClock{t: time.Unix(1000000000, 0)}
+	ql.now = clk.now
+	return clk
+}
+
 func Test_QueryLogger_StmtThenProfile(t *testing.T) {
 	var buf bytes.Buffer
 	logger := log.New(&buf, "", 0)
 	zero := time.Duration(0)
 	ql := newWithLogger(&Config{MinDuration: &zero, NoExpandedSQL: false}, logger)
+	clk := useFakeClock(ql)
 
 	ql.TraceHook(sqlite3.TraceInfo{
 		EventCode:     sqlite3.TraceStmt,
@@ -71,11 +91,15 @@ func Test_QueryLogger_StmtThenProfile(t *testing.T) {
 		t.Fatalf("expected no output after STMT, got: %s", buf.String())
 	}
 
+	// The duration logged is the time which passed between the two events.
+	// The duration SQLite reports is not used, as it is zero whenever the
+	// time SQLite sees as the current time is pinned.
+	clk.advance(30 * time.Millisecond)
 	ql.TraceHook(sqlite3.TraceInfo{
 		EventCode:      sqlite3.TraceProfile,
 		ConnHandle:     0x100,
 		StmtHandle:     0x200,
-		RunTimeNanosec: 30_000_000,
+		RunTimeNanosec: 0,
 	})
 
 	output := buf.String()
@@ -93,10 +117,9 @@ func Test_QueryLogger_ProfileWithoutStmt(t *testing.T) {
 	ql := newWithLogger(DefaultConfig(), logger)
 
 	ql.TraceHook(sqlite3.TraceInfo{
-		EventCode:      sqlite3.TraceProfile,
-		ConnHandle:     0x100,
-		StmtHandle:     0x200,
-		RunTimeNanosec: 1_000_000,
+		EventCode:  sqlite3.TraceProfile,
+		ConnHandle: 0x100,
+		StmtHandle: 0x200,
 	})
 
 	if !strings.Contains(buf.String(), "PROFILE event without preceding STMT") {
@@ -109,6 +132,7 @@ func Test_QueryLogger_FallbackToStmtOrTrigger(t *testing.T) {
 	logger := log.New(&buf, "", 0)
 	zero := time.Duration(0)
 	ql := newWithLogger(&Config{MinDuration: &zero}, logger)
+	useFakeClock(ql)
 
 	ql.TraceHook(sqlite3.TraceInfo{
 		EventCode:     sqlite3.TraceStmt,
@@ -118,10 +142,9 @@ func Test_QueryLogger_FallbackToStmtOrTrigger(t *testing.T) {
 		ExpandedSQL:   "",
 	})
 	ql.TraceHook(sqlite3.TraceInfo{
-		EventCode:      sqlite3.TraceProfile,
-		ConnHandle:     0x1,
-		StmtHandle:     0x2,
-		RunTimeNanosec: 0,
+		EventCode:  sqlite3.TraceProfile,
+		ConnHandle: 0x1,
+		StmtHandle: 0x2,
 	})
 
 	output := buf.String()
@@ -141,8 +164,8 @@ func Test_QueryLogger_MultipleConnections(t *testing.T) {
 
 	ql.TraceHook(sqlite3.TraceInfo{EventCode: sqlite3.TraceStmt, ConnHandle: 0xA, StmtHandle: 0x1, StmtOrTrigger: "SELECT 'conn_a'", ExpandedSQL: "SELECT 'conn_a'"})
 	ql.TraceHook(sqlite3.TraceInfo{EventCode: sqlite3.TraceStmt, ConnHandle: 0xB, StmtHandle: 0x1, StmtOrTrigger: "SELECT 'conn_b'", ExpandedSQL: "SELECT 'conn_b'"})
-	ql.TraceHook(sqlite3.TraceInfo{EventCode: sqlite3.TraceProfile, ConnHandle: 0xB, StmtHandle: 0x1, RunTimeNanosec: 2_000_000})
-	ql.TraceHook(sqlite3.TraceInfo{EventCode: sqlite3.TraceProfile, ConnHandle: 0xA, StmtHandle: 0x1, RunTimeNanosec: 5_000_000})
+	ql.TraceHook(sqlite3.TraceInfo{EventCode: sqlite3.TraceProfile, ConnHandle: 0xB, StmtHandle: 0x1})
+	ql.TraceHook(sqlite3.TraceInfo{EventCode: sqlite3.TraceProfile, ConnHandle: 0xA, StmtHandle: 0x1})
 
 	output := buf.String()
 	if !strings.Contains(output, "SELECT 'conn_b'") {
@@ -160,9 +183,9 @@ func Test_QueryLogger_HandleReuse(t *testing.T) {
 	ql := newWithLogger(&Config{MinDuration: &zero}, logger)
 
 	ql.TraceHook(sqlite3.TraceInfo{EventCode: sqlite3.TraceStmt, ConnHandle: 0x1, StmtHandle: 0x99, StmtOrTrigger: "INSERT INTO t VALUES (1)", ExpandedSQL: "INSERT INTO t VALUES (1)"})
-	ql.TraceHook(sqlite3.TraceInfo{EventCode: sqlite3.TraceProfile, ConnHandle: 0x1, StmtHandle: 0x99, RunTimeNanosec: 1_000_000})
+	ql.TraceHook(sqlite3.TraceInfo{EventCode: sqlite3.TraceProfile, ConnHandle: 0x1, StmtHandle: 0x99})
 	ql.TraceHook(sqlite3.TraceInfo{EventCode: sqlite3.TraceStmt, ConnHandle: 0x1, StmtHandle: 0x99, StmtOrTrigger: "DELETE FROM t WHERE id = 1", ExpandedSQL: "DELETE FROM t WHERE id = 1"})
-	ql.TraceHook(sqlite3.TraceInfo{EventCode: sqlite3.TraceProfile, ConnHandle: 0x1, StmtHandle: 0x99, RunTimeNanosec: 2_000_000})
+	ql.TraceHook(sqlite3.TraceInfo{EventCode: sqlite3.TraceProfile, ConnHandle: 0x1, StmtHandle: 0x99})
 
 	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
 	if len(lines) != 2 {
@@ -183,7 +206,7 @@ func Test_QueryLogger_EmptySQL(t *testing.T) {
 	ql := newWithLogger(&Config{MinDuration: &zero}, logger)
 
 	ql.TraceHook(sqlite3.TraceInfo{EventCode: sqlite3.TraceStmt, ConnHandle: 0x1, StmtHandle: 0x2, StmtOrTrigger: "", ExpandedSQL: ""})
-	ql.TraceHook(sqlite3.TraceInfo{EventCode: sqlite3.TraceProfile, ConnHandle: 0x1, StmtHandle: 0x2, RunTimeNanosec: 1_000_000})
+	ql.TraceHook(sqlite3.TraceInfo{EventCode: sqlite3.TraceProfile, ConnHandle: 0x1, StmtHandle: 0x2})
 
 	if !strings.Contains(buf.String(), "PROFILE event without preceding STMT") {
 		t.Fatalf("expected warning for orphan PROFILE after empty SQL, got: %s", buf.String())
@@ -222,7 +245,7 @@ func Test_QueryLogger_ConcurrentAccess(t *testing.T) {
 				stmt := uintptr(i)
 				sql := fmt.Sprintf("SELECT %d FROM conn_%d", i, connID)
 				ql.TraceHook(sqlite3.TraceInfo{EventCode: sqlite3.TraceStmt, ConnHandle: conn, StmtHandle: stmt, StmtOrTrigger: sql, ExpandedSQL: sql})
-				ql.TraceHook(sqlite3.TraceInfo{EventCode: sqlite3.TraceProfile, ConnHandle: conn, StmtHandle: stmt, RunTimeNanosec: int64(i) * 1_000_000})
+				ql.TraceHook(sqlite3.TraceInfo{EventCode: sqlite3.TraceProfile, ConnHandle: conn, StmtHandle: stmt})
 			}
 		}(g)
 	}
@@ -248,9 +271,11 @@ func Test_QueryLogger_MinDuration_BelowThreshold(t *testing.T) {
 	logger := log.New(&buf, "", 0)
 	d := 10 * time.Millisecond
 	ql := newWithLogger(&Config{MinDuration: &d}, logger)
+	clk := useFakeClock(ql)
 
 	ql.TraceHook(sqlite3.TraceInfo{EventCode: sqlite3.TraceStmt, ConnHandle: 0x1, StmtHandle: 0x2, ExpandedSQL: "SELECT 1"})
-	ql.TraceHook(sqlite3.TraceInfo{EventCode: sqlite3.TraceProfile, ConnHandle: 0x1, StmtHandle: 0x2, RunTimeNanosec: 5_000_000})
+	clk.advance(5 * time.Millisecond)
+	ql.TraceHook(sqlite3.TraceInfo{EventCode: sqlite3.TraceProfile, ConnHandle: 0x1, StmtHandle: 0x2})
 
 	if buf.Len() != 0 {
 		t.Fatalf("expected no output for query below threshold, got: %s", buf.String())
@@ -269,9 +294,11 @@ func Test_QueryLogger_MinDuration_AtThreshold(t *testing.T) {
 	logger := log.New(&buf, "", 0)
 	d := 10 * time.Millisecond
 	ql := newWithLogger(&Config{MinDuration: &d}, logger)
+	clk := useFakeClock(ql)
 
 	ql.TraceHook(sqlite3.TraceInfo{EventCode: sqlite3.TraceStmt, ConnHandle: 0x1, StmtHandle: 0x2, ExpandedSQL: "SELECT 'at_threshold'"})
-	ql.TraceHook(sqlite3.TraceInfo{EventCode: sqlite3.TraceProfile, ConnHandle: 0x1, StmtHandle: 0x2, RunTimeNanosec: 10_000_000})
+	clk.advance(10 * time.Millisecond)
+	ql.TraceHook(sqlite3.TraceInfo{EventCode: sqlite3.TraceProfile, ConnHandle: 0x1, StmtHandle: 0x2})
 
 	if !strings.Contains(buf.String(), "SELECT 'at_threshold'") {
 		t.Fatalf("expected query at threshold to be logged, got: %s", buf.String())
@@ -283,9 +310,11 @@ func Test_QueryLogger_MinDuration_AboveThreshold(t *testing.T) {
 	logger := log.New(&buf, "", 0)
 	d := 10 * time.Millisecond
 	ql := newWithLogger(&Config{MinDuration: &d}, logger)
+	clk := useFakeClock(ql)
 
 	ql.TraceHook(sqlite3.TraceInfo{EventCode: sqlite3.TraceStmt, ConnHandle: 0x1, StmtHandle: 0x2, ExpandedSQL: "SELECT 'above_threshold'"})
-	ql.TraceHook(sqlite3.TraceInfo{EventCode: sqlite3.TraceProfile, ConnHandle: 0x1, StmtHandle: 0x2, RunTimeNanosec: 50_000_000})
+	clk.advance(50 * time.Millisecond)
+	ql.TraceHook(sqlite3.TraceInfo{EventCode: sqlite3.TraceProfile, ConnHandle: 0x1, StmtHandle: 0x2})
 
 	output := buf.String()
 	if !strings.Contains(output, "SELECT 'above_threshold'") {
@@ -303,7 +332,7 @@ func Test_QueryLogger_MinDuration_Zero_LogsEverything(t *testing.T) {
 	ql := newWithLogger(&Config{MinDuration: &zero}, logger)
 
 	ql.TraceHook(sqlite3.TraceInfo{EventCode: sqlite3.TraceStmt, ConnHandle: 0x1, StmtHandle: 0x2, ExpandedSQL: "SELECT 'zero_threshold'"})
-	ql.TraceHook(sqlite3.TraceInfo{EventCode: sqlite3.TraceProfile, ConnHandle: 0x1, StmtHandle: 0x2, RunTimeNanosec: 0})
+	ql.TraceHook(sqlite3.TraceInfo{EventCode: sqlite3.TraceProfile, ConnHandle: 0x1, StmtHandle: 0x2})
 
 	if !strings.Contains(buf.String(), "SELECT 'zero_threshold'") {
 		t.Fatalf("expected zero-threshold query to be logged, got: %s", buf.String())
@@ -315,10 +344,12 @@ func Test_QueryLogger_MinDuration_PendingCleanedOnFilter(t *testing.T) {
 	logger := log.New(&buf, "", 0)
 	d := time.Second
 	ql := newWithLogger(&Config{MinDuration: &d}, logger)
+	clk := useFakeClock(ql)
 
 	for i := uintptr(1); i <= 3; i++ {
 		ql.TraceHook(sqlite3.TraceInfo{EventCode: sqlite3.TraceStmt, ConnHandle: 0x1, StmtHandle: i, ExpandedSQL: fmt.Sprintf("SELECT %d", i)})
-		ql.TraceHook(sqlite3.TraceInfo{EventCode: sqlite3.TraceProfile, ConnHandle: 0x1, StmtHandle: i, RunTimeNanosec: 1_000_000})
+		clk.advance(time.Millisecond)
+		ql.TraceHook(sqlite3.TraceInfo{EventCode: sqlite3.TraceProfile, ConnHandle: 0x1, StmtHandle: i})
 	}
 
 	if buf.Len() != 0 {
@@ -342,7 +373,7 @@ func Test_QueryLogger_NoExpandedSQL_False_UsesExpanded(t *testing.T) {
 	ql := newWithLogger(&Config{MinDuration: &zero, NoExpandedSQL: false}, logger)
 
 	ql.TraceHook(sqlite3.TraceInfo{EventCode: sqlite3.TraceStmt, ConnHandle: 0x1, StmtHandle: 0x2, StmtOrTrigger: "INSERT INTO t VALUES (?)", ExpandedSQL: "INSERT INTO t VALUES ('expanded')"})
-	ql.TraceHook(sqlite3.TraceInfo{EventCode: sqlite3.TraceProfile, ConnHandle: 0x1, StmtHandle: 0x2, RunTimeNanosec: 1_000_000})
+	ql.TraceHook(sqlite3.TraceInfo{EventCode: sqlite3.TraceProfile, ConnHandle: 0x1, StmtHandle: 0x2})
 
 	output := buf.String()
 	if !strings.Contains(output, "INSERT INTO t VALUES ('expanded')") {
@@ -360,7 +391,7 @@ func Test_QueryLogger_NoExpandedSQL_True_UsesOriginal(t *testing.T) {
 	ql := newWithLogger(&Config{MinDuration: &zero, NoExpandedSQL: true}, logger)
 
 	ql.TraceHook(sqlite3.TraceInfo{EventCode: sqlite3.TraceStmt, ConnHandle: 0x1, StmtHandle: 0x2, StmtOrTrigger: "INSERT INTO t VALUES (?)", ExpandedSQL: "INSERT INTO t VALUES ('expanded')"})
-	ql.TraceHook(sqlite3.TraceInfo{EventCode: sqlite3.TraceProfile, ConnHandle: 0x1, StmtHandle: 0x2, RunTimeNanosec: 1_000_000})
+	ql.TraceHook(sqlite3.TraceInfo{EventCode: sqlite3.TraceProfile, ConnHandle: 0x1, StmtHandle: 0x2})
 
 	output := buf.String()
 	if !strings.Contains(output, "INSERT INTO t VALUES (?)") {
@@ -378,7 +409,7 @@ func Test_QueryLogger_NoExpandedSQL_False_FallbackWhenUnavailable(t *testing.T) 
 	ql := newWithLogger(&Config{MinDuration: &zero, NoExpandedSQL: false}, logger)
 
 	ql.TraceHook(sqlite3.TraceInfo{EventCode: sqlite3.TraceStmt, ConnHandle: 0x1, StmtHandle: 0x2, StmtOrTrigger: "PRAGMA journal_mode", ExpandedSQL: ""})
-	ql.TraceHook(sqlite3.TraceInfo{EventCode: sqlite3.TraceProfile, ConnHandle: 0x1, StmtHandle: 0x2, RunTimeNanosec: 1_000_000})
+	ql.TraceHook(sqlite3.TraceInfo{EventCode: sqlite3.TraceProfile, ConnHandle: 0x1, StmtHandle: 0x2})
 
 	if !strings.Contains(buf.String(), "PRAGMA journal_mode") {
 		t.Fatalf("expected fallback to StmtOrTrigger, got: %s", buf.String())
