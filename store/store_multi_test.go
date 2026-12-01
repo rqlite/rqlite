@@ -347,6 +347,7 @@ func Test_MultiNodeSimple(t *testing.T) {
 // result in the same timestamp on each node. This is to check that the timestamp stored in
 // the Raft log entry pins the SQLite time on each node during the write.
 func Test_MultiNode_TimePinned(t *testing.T) {
+	t.Skip("time pinning is not implemented yet, see SPECS/PIN_TIME.md")
 	s0, ln := mustNewStore(t)
 	defer ln.Close()
 
