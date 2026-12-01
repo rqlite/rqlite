@@ -36,7 +36,9 @@ func (p *pool) acquire(ctx context.Context) (*Conn, error) {
 	if err != nil {
 		return nil, err
 	}
-	return newConn(conn, p.logger), nil
+	c := newConn(conn, p.logger)
+	c.clock = p.clock
+	return c, nil
 }
 
 // close closes the pool and every connection in it.

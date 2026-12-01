@@ -376,6 +376,128 @@ func Test_DB_ExecuteMutation(t *testing.T) {
 	}
 }
 
+// Test_DB_Execute_PinnedTime tests that a statement which carries a timestamp
+// is executed with that timestamp as the current time, if the request asks
+// for it, wherever the current time is read from while the statement runs.
+func Test_DB_Execute_PinnedTime(t *testing.T) {
+	ts1 := time.Date(2001, 9, 9, 1, 46, 40, 123456789, time.UTC)
+	ts2 := ts1.Add(time.Hour)
+	const pinned1 = "2001-09-09 01:46:40.123"
+	const pinned2 = "2001-09-09 02:46:40.123"
+	stamp := func(ts time.Time) *command.Timestamp {
+		return &command.Timestamp{UnixNano: ts.UnixNano()}
+	}
+
+	for _, tx := range []bool{false, true} {
+		t.Run(fmt.Sprintf("tx=%t", tx), func(t *testing.T) {
+			db, _ := mustCreateOnDiskDatabaseWAL(t)
+			defer db.Close()
+
+			// The current time is read by a column default, by a trigger, and by
+			// whatever each INSERT supplies for d2.
+			mustExecute(db, `CREATE TABLE foo (id INTEGER PRIMARY KEY, d1 TEXT DEFAULT (datetime('subsec')), d2 TEXT)`)
+			mustExecute(db, `CREATE TABLE log (id INTEGER, d TEXT)`)
+			mustExecute(db, `CREATE TRIGGER trg AFTER INSERT ON foo BEGIN INSERT INTO log VALUES (NEW.id, datetime('subsec')); END`)
+
+			responses, err := db.Execute(&command.Request{
+				Transaction: tx,
+				PinTime:     true,
+				Statements: []*command.Statement{
+					{
+						Sql:       `INSERT INTO foo(id, d2) VALUES (1, datetime('now', 'subsec'))`,
+						Timestamp: stamp(ts1),
+					},
+					{
+						// Each statement is pinned to its own timestamp, and 'now'
+						// passed as a parameter is no different to a literal.
+						Sql:        `INSERT INTO foo(id, d2) VALUES (2, datetime(?, 'subsec'))`,
+						Parameters: []*command.Parameter{{Value: &command.Parameter_S{S: "now"}}},
+						Timestamp:  stamp(ts2),
+					},
+					{
+						// The same goes for 'now' passed as a named parameter.
+						Sql:        `INSERT INTO foo(id, d2) VALUES (3, datetime(:when, 'subsec'))`,
+						Parameters: []*command.Parameter{{Name: "when", Value: &command.Parameter_S{S: "now"}}},
+						Timestamp:  stamp(ts2),
+					},
+					{
+						// No timestamp.
+						Sql: `INSERT INTO foo(id, d2) VALUES (4, datetime('now', 'subsec'))`,
+					},
+					{
+						// A timestamp of zero is the same as no timestamp.
+						Sql:       `INSERT INTO foo(id, d2) VALUES (5, datetime('now', 'subsec'))`,
+						Timestamp: &command.Timestamp{},
+					},
+					{
+						// The time stays pinned while returned rows are read.
+						Sql:        `INSERT INTO foo(id) VALUES (6) RETURNING d1, datetime('subsec')`,
+						ForceQuery: true,
+						Timestamp:  stamp(ts1),
+					},
+				},
+			}, false)
+			if err != nil {
+				t.Fatalf("failed to execute: %s", err)
+			}
+			if len(responses) != 6 {
+				t.Fatalf("unexpected response count: got %d, exp 6", len(responses))
+			}
+			for i, response := range responses[:5] {
+				if response.GetE() == nil || response.GetE().GetError() != "" {
+					t.Fatalf("statement %d failed: %s", i, asJSON(response))
+				}
+			}
+			if exp, got := fmt.Sprintf(`[["%s","%s"]]`, pinned1, pinned1), asJSON(responses[5].GetQ().GetValues()); exp != got {
+				t.Fatalf("unexpected RETURNING rows, expected %s, got %s", exp, got)
+			}
+
+			// Rows written by a statement with a timestamp hold exactly that time.
+			rows := mustQuery(db, `SELECT foo.id, d1, d2, d FROM foo JOIN log ON foo.id = log.id WHERE foo.id IN (1, 2, 3, 6) ORDER BY foo.id`)
+			exp := fmt.Sprintf(`[[1,"%[1]s","%[1]s","%[1]s"],[2,"%[2]s","%[2]s","%[2]s"],[3,"%[2]s","%[2]s","%[2]s"],[6,"%[1]s",null,"%[1]s"]]`, pinned1, pinned2)
+			if got := asJSON(rows[0].GetValues()); exp != got {
+				t.Fatalf("unexpected rows for pinned statements, expected %s, got %s", exp, got)
+			}
+
+			// Rows written by a statement without one hold the actual time, which
+			// shows the pinned time does not outlast the statement it was for.
+			rows = mustQuery(db, `SELECT count(*) FROM foo JOIN log ON foo.id = log.id
+				WHERE foo.id IN (4, 5) AND d1 > '2002' AND d2 > '2002' AND d > '2002'`)
+			if exp, got := `[[2]]`, asJSON(rows[0].GetValues()); exp != got {
+				t.Fatalf("unexpected count of rows holding the actual time, expected %s, got %s", exp, got)
+			}
+
+			// A request which does not ask for the time to be pinned is executed
+			// with the actual time, whatever timestamps its statements carry.
+			responses, err = db.Execute(&command.Request{
+				Transaction: tx,
+				Statements: []*command.Statement{
+					{
+						Sql:       `INSERT INTO foo(id, d2) VALUES (7, datetime('now', 'subsec'))`,
+						Timestamp: stamp(ts1),
+					},
+					{
+						Sql:        `INSERT INTO foo(id, d2) VALUES (8, datetime(?, 'subsec'))`,
+						Parameters: []*command.Parameter{{Value: &command.Parameter_S{S: "now"}}},
+						Timestamp:  stamp(ts2),
+					},
+				},
+			}, false)
+			if err != nil {
+				t.Fatalf("failed to execute: %s", err)
+			}
+			if exp, got := `[{"last_insert_id":7,"rows_affected":1},{"last_insert_id":8,"rows_affected":1}]`, asJSON(responses); exp != got {
+				t.Fatalf("unexpected results for unpinned request, expected %s, got %s", exp, got)
+			}
+			rows = mustQuery(db, `SELECT count(*) FROM foo JOIN log ON foo.id = log.id
+				WHERE foo.id IN (7, 8) AND d1 > '2002' AND d2 > '2002' AND d > '2002'`)
+			if exp, got := `[[2]]`, asJSON(rows[0].GetValues()); exp != got {
+				t.Fatalf("unexpected count of rows from unpinned request holding the actual time, expected %s, got %s", exp, got)
+			}
+		})
+	}
+}
+
 func Test_DB_ExecuteMutationReturning(t *testing.T) {
 	db, _ := mustCreateOnDiskDatabaseWAL(t)
 	defer db.Close()
