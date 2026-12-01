@@ -35,17 +35,17 @@ message Parameter {
 message Statement {
 	string sql = 1;
 	repeated Parameter parameters = 2;
-	bool forceQuery = 3;
-	bool forceStall = 4;
+	bool force_query = 3;
+	bool force_stall = 4;
 	bool sql_explain = 5;
 }
 
 message Request {
 	bool transaction = 1;
 	repeated Statement statements = 2;
-	int64 dbTimeout = 3;
-	bool rollbackOnError = 4;
-	bool qualifyColumns = 5;
+	int64 db_timeout = 3;
+	bool rollback_on_error = 4;
+	bool qualify_columns = 5;
 }
 
 enum ConsistencyLevel {

@@ -599,8 +599,8 @@ type Statement struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Sql           string                 `protobuf:"bytes,1,opt,name=sql,proto3" json:"sql,omitempty"`
 	Parameters    []*Parameter           `protobuf:"bytes,2,rep,name=parameters,proto3" json:"parameters,omitempty"`
-	ForceQuery    bool                   `protobuf:"varint,3,opt,name=forceQuery,proto3" json:"forceQuery,omitempty"`
-	ForceStall    bool                   `protobuf:"varint,4,opt,name=forceStall,proto3" json:"forceStall,omitempty"`
+	ForceQuery    bool                   `protobuf:"varint,3,opt,name=force_query,json=forceQuery,proto3" json:"force_query,omitempty"`
+	ForceStall    bool                   `protobuf:"varint,4,opt,name=force_stall,json=forceStall,proto3" json:"force_stall,omitempty"`
 	SqlExplain    bool                   `protobuf:"varint,5,opt,name=sql_explain,json=sqlExplain,proto3" json:"sql_explain,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -675,9 +675,9 @@ type Request struct {
 	state           protoimpl.MessageState `protogen:"open.v1"`
 	Transaction     bool                   `protobuf:"varint,1,opt,name=transaction,proto3" json:"transaction,omitempty"`
 	Statements      []*Statement           `protobuf:"bytes,2,rep,name=statements,proto3" json:"statements,omitempty"`
-	DbTimeout       int64                  `protobuf:"varint,3,opt,name=dbTimeout,proto3" json:"dbTimeout,omitempty"`
-	RollbackOnError bool                   `protobuf:"varint,4,opt,name=rollbackOnError,proto3" json:"rollbackOnError,omitempty"`
-	QualifyColumns  bool                   `protobuf:"varint,5,opt,name=qualifyColumns,proto3" json:"qualifyColumns,omitempty"`
+	DbTimeout       int64                  `protobuf:"varint,3,opt,name=db_timeout,json=dbTimeout,proto3" json:"db_timeout,omitempty"`
+	RollbackOnError bool                   `protobuf:"varint,4,opt,name=rollback_on_error,json=rollbackOnError,proto3" json:"rollback_on_error,omitempty"`
+	QualifyColumns  bool                   `protobuf:"varint,5,opt,name=qualify_columns,json=qualifyColumns,proto3" json:"qualify_columns,omitempty"`
 	unknownFields   protoimpl.UnknownFields
 	sizeCache       protoimpl.SizeCache
 }
@@ -2392,28 +2392,27 @@ const file_command_proto_rawDesc = "" +
 	"\x01y\x18\x04 \x01(\fH\x00R\x01y\x12\x0e\n" +
 	"\x01s\x18\x05 \x01(\tH\x00R\x01s\x12\x12\n" +
 	"\x04name\x18\x06 \x01(\tR\x04nameB\a\n" +
-	"\x05value\"\xb2\x01\n" +
+	"\x05value\"\xb4\x01\n" +
 	"\tStatement\x12\x10\n" +
 	"\x03sql\x18\x01 \x01(\tR\x03sql\x122\n" +
 	"\n" +
 	"parameters\x18\x02 \x03(\v2\x12.command.ParameterR\n" +
-	"parameters\x12\x1e\n" +
-	"\n" +
-	"forceQuery\x18\x03 \x01(\bR\n" +
-	"forceQuery\x12\x1e\n" +
-	"\n" +
-	"forceStall\x18\x04 \x01(\bR\n" +
+	"parameters\x12\x1f\n" +
+	"\vforce_query\x18\x03 \x01(\bR\n" +
+	"forceQuery\x12\x1f\n" +
+	"\vforce_stall\x18\x04 \x01(\bR\n" +
 	"forceStall\x12\x1f\n" +
 	"\vsql_explain\x18\x05 \x01(\bR\n" +
-	"sqlExplain\"\xcf\x01\n" +
+	"sqlExplain\"\xd3\x01\n" +
 	"\aRequest\x12 \n" +
 	"\vtransaction\x18\x01 \x01(\bR\vtransaction\x122\n" +
 	"\n" +
 	"statements\x18\x02 \x03(\v2\x12.command.StatementR\n" +
-	"statements\x12\x1c\n" +
-	"\tdbTimeout\x18\x03 \x01(\x03R\tdbTimeout\x12(\n" +
-	"\x0frollbackOnError\x18\x04 \x01(\bR\x0frollbackOnError\x12&\n" +
-	"\x0equalifyColumns\x18\x05 \x01(\bR\x0equalifyColumns\"\x81\x02\n" +
+	"statements\x12\x1d\n" +
+	"\n" +
+	"db_timeout\x18\x03 \x01(\x03R\tdbTimeout\x12*\n" +
+	"\x11rollback_on_error\x18\x04 \x01(\bR\x0frollbackOnError\x12'\n" +
+	"\x0fqualify_columns\x18\x05 \x01(\bR\x0equalifyColumns\"\x81\x02\n" +
 	"\fQueryRequest\x12*\n" +
 	"\arequest\x18\x01 \x01(\v2\x10.command.RequestR\arequest\x12\x18\n" +
 	"\atimings\x18\x02 \x01(\bR\atimings\x12/\n" +
