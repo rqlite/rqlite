@@ -39,10 +39,40 @@ When the HTTP package parses the request, it returns Statements. These Statemets
 
 If the timestamp field is zero, then no pin/unpin takes place.
 
-Today rqlite also supports disabling time-related rewriting of SQL statements. This should continue to work, but is done by simply not setting the timestamp field.
+Today rqlite also supports disabling time-related rewriting of SQL statements. This should continue to work, but is done by not setting the `pin_time` field of the Request which carries the Statements.
 
 # Testing
 
 There is a new test in the store/ package called Test_MultiNode_TimePinned. It currently fails. It will pass once the ExecuteRequest object has the timestamp field set as needed, and the design above is implemented. That is the first definition of done.
 
 There are other unit tests in the codebase related to time rewriting. Leave them in place for now.
+
+# Decisions
+
+These were settled while planning the implementation.
+
+## Stamping and pinning are separate
+- A Statement is always stamped. Whether its timestamp is used is a property of the Request which carries it, held in the Request's `pin_time` field. The field is set from the URL query parameters when the Request is built, just as `transaction` is.
+- This keeps the data model apart from the API. A Statement is the same whatever the query parameters were, and the choice the client made is recorded in one place.
+
+## Which time a Statement gets
+- The request parser stamps every Statement as it creates it. A Statement which the HTTP layer creates without the parser, from a body of SQL text, is stamped when it is created.
+- Each Statement gets its own reading of the clock, even when many Statements arrive in one request. This matches SQLite, which reads the clock anew for every statement it runs, in a transaction or not. To be precise, SQLite reads it at most once per call to `sqlite3_step()`, and a write completes in a single call.
+- The timestamp is stored in nanoseconds, but SQLite works in milliseconds, so the pinned time is the timestamp truncated to the millisecond.
+- The Store never stamps a Statement.
+
+## Which Requests are pinned
+- `/db/execute`, `/db/request`, and `/db/load` when it is given SQL text, set `pin_time` unless `norwtime` is given. None of them rewrites time in the SQL any longer. `noparse` has no effect on any of this.
+- Queued writes are always pinned, and `norwtime` is ignored for them. Statements from many HTTP requests are written to the Raft log as a single Request, so there is no place to record what each HTTP request asked for. `transaction` is already ignored for queued writes for the same reason. This is a change in behavior.
+- `/db/query` is not changed in any way, at any consistency level, and never sets `pin_time`. Its Statements are stamped when they come from the request parser, but the timestamps are not used.
+- The time-rewriting code, its unit tests, and `/db/sql` are left as they are. So is the rewriting of `RANDOM()`.
+
+## Pinning
+- A Statement is pinned only if its Request has `pin_time` set, the Statement has a timestamp which is not zero, and it runs on the write connection. A Request written to the Raft log by an earlier release has neither, so it is executed as it always was.
+- This includes a `SELECT` which is part of a `/db/request` that goes through the Raft log.
+- If the SQL text of one Statement contains several SQL statements, they all run under the same pinned time.
+- Each open database registers its own clock VFS, and unregisters it when closed. A pinned time is seen by every connection opened with the VFS, so a VFS shared by the whole process would let one node's pin be seen by another node running in the same process, as happens during unit testing.
+- The query log measures how long a statement took using the Go clock. SQLite measures it by reading the same clock which is pinned, so while a time is pinned SQLite reports that every statement took no time at all.
+
+## Upgrades
+- A node running an earlier release ignores both the timestamp and `pin_time`. If a cluster is running a mix of releases, the earlier nodes evaluate time functions using their own clocks, and since the SQL is no longer rewritten, their data may differ. This is accepted.
