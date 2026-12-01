@@ -1,6 +1,6 @@
-# CLAUDE.md
+# AGENTS.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+You are in the codebase for rqlite, the lightweight distributed fault-tolerant database built on SQLite, Raft consensus, and written in Go.
 
 ## Build and Test Commands
 
