@@ -1492,7 +1492,9 @@ func (s *Service) queuedExecute(w http.ResponseWriter, r *http.Request, qp Query
 		}
 	}
 	if !qp.NoParse() {
-		if err := sql.Process(stmts, !qp.NoRewriteRandom(), !qp.NoRewriteTime()); err != nil {
+		// Time is not rewritten, as queued statements are always executed
+		// with the time they carry.
+		if err := sql.Process(stmts, !qp.NoRewriteRandom(), false); err != nil {
 			http.Error(w, fmt.Sprintf("SQL rewrite: %s", err.Error()), http.StatusInternalServerError)
 			return
 		}
@@ -1542,11 +1544,7 @@ func (s *Service) execute(w http.ResponseWriter, r *http.Request, qp QueryParams
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		stmts = []*proto.Statement{
-			{
-				Sql: string(body),
-			},
-		}
+		stmts = []*proto.Statement{newStatement(string(body))}
 	} else {
 		stmts, err = ParseRequest(r.Body)
 		if err != nil {
@@ -1556,7 +1554,9 @@ func (s *Service) execute(w http.ResponseWriter, r *http.Request, qp QueryParams
 	}
 	stats.Add(numExecuteStmtsRx, int64(len(stmts)))
 	if !qp.NoParse() {
-		if err := sql.Process(stmts, !qp.NoRewriteRandom(), !qp.NoRewriteTime()); err != nil {
+		// Time is not rewritten. The request instead asks for each statement
+		// to be executed with the time it carries.
+		if err := sql.Process(stmts, !qp.NoRewriteRandom(), false); err != nil {
 			http.Error(w, fmt.Sprintf("SQL rewrite: %s", err.Error()), http.StatusInternalServerError)
 			return
 		}
@@ -1569,6 +1569,7 @@ func (s *Service) execute(w http.ResponseWriter, r *http.Request, qp QueryParams
 		Request: &proto.Request{
 			Transaction: qp.Tx(),
 			Statements:  stmts,
+			PinTime:     !qp.NoRewriteTime(),
 		},
 		Timings: qp.Timings(),
 	}
@@ -1960,6 +1961,7 @@ func (s *Service) runQueue() {
 				Request: &proto.Request{
 					Statements:  req.Objects,
 					Transaction: s.DefaultQueueTx,
+					PinTime:     true,
 				},
 			}
 			stats.Add(numQueuedExecutionsStmtsRx, int64(len(req.Objects)))

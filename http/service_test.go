@@ -653,6 +653,96 @@ func Test_ReapOK(t *testing.T) {
 	}
 }
 
+// Test_ExecutePinsTime tests that statements sent to /db/execute reach the
+// Store unmodified, each carrying the time it was received, in a request
+// which asks for that time to be pinned unless told otherwise.
+func Test_ExecutePinsTime(t *testing.T) {
+	var req *command.Request
+	m := &MockStore{leaderAddr: "foo:1234"}
+	m.executeFn = func(er *command.ExecuteRequest) ([]*command.ExecuteQueryResponse, uint64, error) {
+		req = er.Request
+		return nil, 0, nil
+	}
+	c := &mockClusterService{}
+
+	s := New("127.0.0.1:0", m, c, proxy.New(m, c), nil)
+	if err := s.Start(); err != nil {
+		t.Fatalf("failed to start service")
+	}
+	defer s.Close()
+	host := fmt.Sprintf("http://%s", s.Addr().String())
+
+	sqls := []string{
+		`INSERT INTO foo VALUES(datetime('now'))`,
+		`INSERT INTO foo VALUES(datetime(?))`,
+	}
+	jsonBody := fmt.Sprintf(`[%q, [%q, "now"]]`, sqls[0], sqls[1])
+	textBody := sqls[0]
+
+	for _, tt := range []struct {
+		path        string
+		contentType string
+		pinTime     bool
+	}{
+		{"/db/execute", "application/json", true},
+		{"/db/execute?norwtime", "application/json", false},
+		{"/db/execute?noparse", "application/json", true},
+		{"/db/execute?noparse&norwtime", "application/json", false},
+		{"/db/execute", "text/plain", true},
+		{"/db/execute?norwtime", "text/plain", false},
+		// Queued statements are always pinned.
+		{"/db/execute?queue&wait", "application/json", true},
+		{"/db/execute?queue&wait&norwtime", "application/json", true},
+	} {
+		t.Run(tt.path+" "+tt.contentType, func(t *testing.T) {
+			body, expSQLs := jsonBody, sqls
+			if tt.contentType == "text/plain" {
+				body, expSQLs = textBody, sqls[:1]
+			}
+
+			req = nil
+			before := time.Now().UnixNano()
+			resp, err := http.Post(host+tt.path, tt.contentType, strings.NewReader(body))
+			if err != nil {
+				t.Fatalf("failed to make request: %s", err)
+			}
+			resp.Body.Close()
+			after := time.Now().UnixNano()
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("failed to get expected StatusOK, got %d", resp.StatusCode)
+			}
+
+			if req == nil {
+				t.Fatalf("no request reached the Store")
+			}
+			if req.PinTime != tt.pinTime {
+				t.Fatalf("wrong PinTime on request, exp %t, got %t", tt.pinTime, req.PinTime)
+			}
+			if len(req.Statements) != len(expSQLs) {
+				t.Fatalf("wrong number of statements reached the Store, exp %d, got %d", len(expSQLs), len(req.Statements))
+			}
+			last := before
+			for i, stmt := range req.Statements {
+				if stmt.Sql != expSQLs[i] {
+					t.Fatalf("statement %d was changed, exp %s, got %s", i, expSQLs[i], stmt.Sql)
+				}
+				// Each statement is stamped in turn with the time of this node,
+				// whether or not that time is to be pinned.
+				ts := stmt.GetTimestamp().GetUnixNano()
+				if ts < last || ts > after {
+					t.Fatalf("statement %d has timestamp %d, which is not between %d and %d", i, ts, last, after)
+				}
+				last = ts
+			}
+			if tt.contentType != "text/plain" {
+				if got := req.Statements[1].GetParameters()[0].GetS(); got != "now" {
+					t.Fatalf("parameter was changed, exp now, got %s", got)
+				}
+			}
+		})
+	}
+}
+
 func Test_LoadOK(t *testing.T) {
 	m := &MockStore{
 		leaderAddr: "foo:1234",
