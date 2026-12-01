@@ -1721,7 +1721,9 @@ func (s *Service) handleRequest(w http.ResponseWriter, r *http.Request, qp Query
 	stats.Add(numRequestStmtsRx, int64(len(stmts)))
 
 	if !qp.NoParse() {
-		if err := sql.Process(stmts, !qp.NoRewriteRandom(), !qp.NoRewriteTime()); err != nil {
+		// Time is not rewritten. The request instead asks for each statement
+		// to be executed with the time it carries.
+		if err := sql.Process(stmts, !qp.NoRewriteRandom(), false); err != nil {
 			http.Error(w, fmt.Sprintf("SQL rewrite: %s", err.Error()), http.StatusInternalServerError)
 			return
 		}
@@ -1738,6 +1740,7 @@ func (s *Service) handleRequest(w http.ResponseWriter, r *http.Request, qp Query
 			Statements:     stmts,
 			DbTimeout:      int64(qp.DBTimeout(0)),
 			QualifyColumns: qp.QualifyColumns(),
+			PinTime:        !qp.NoRewriteTime(),
 		},
 		Timings:             qp.Timings(),
 		Level:               qp.Level(),

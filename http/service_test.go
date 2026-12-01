@@ -653,15 +653,20 @@ func Test_ReapOK(t *testing.T) {
 	}
 }
 
-// Test_ExecutePinsTime tests that statements sent to /db/execute reach the
-// Store unmodified, each carrying the time it was received, in a request
-// which asks for that time to be pinned unless told otherwise.
-func Test_ExecutePinsTime(t *testing.T) {
+// Test_WritesPinTime tests that statements sent to /db/execute and
+// /db/request reach the Store unmodified, each carrying the time it was
+// received, in a request which asks for that time to be pinned unless told
+// otherwise.
+func Test_WritesPinTime(t *testing.T) {
 	var req *command.Request
 	m := &MockStore{leaderAddr: "foo:1234"}
 	m.executeFn = func(er *command.ExecuteRequest) ([]*command.ExecuteQueryResponse, uint64, error) {
 		req = er.Request
 		return nil, 0, nil
+	}
+	m.requestFn = func(eqr *command.ExecuteQueryRequest) ([]*command.ExecuteQueryResponse, uint64, uint64, error) {
+		req = eqr.Request
+		return nil, 0, 0, nil
 	}
 	c := &mockClusterService{}
 
@@ -693,6 +698,10 @@ func Test_ExecutePinsTime(t *testing.T) {
 		// Queued statements are always pinned.
 		{"/db/execute?queue&wait", "application/json", true},
 		{"/db/execute?queue&wait&norwtime", "application/json", true},
+		{"/db/request", "application/json", true},
+		{"/db/request?norwtime", "application/json", false},
+		{"/db/request?noparse", "application/json", true},
+		{"/db/request?noparse&norwtime", "application/json", false},
 	} {
 		t.Run(tt.path+" "+tt.contentType, func(t *testing.T) {
 			body, expSQLs := jsonBody, sqls

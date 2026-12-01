@@ -498,6 +498,91 @@ func Test_DB_Execute_PinnedTime(t *testing.T) {
 	}
 }
 
+// Test_DB_Request_PinnedTime tests that a statement of a request which
+// carries a timestamp is executed with that timestamp as the current time, if
+// the request asks for it, whether the statement is a write or a query.
+func Test_DB_Request_PinnedTime(t *testing.T) {
+	ts1 := time.Date(2001, 9, 9, 1, 46, 40, 123456789, time.UTC)
+	ts2 := ts1.Add(time.Hour)
+	const pinned1 = "2001-09-09 01:46:40.123"
+	const pinned2 = "2001-09-09 02:46:40.123"
+	stamp := func(ts time.Time) *command.Timestamp {
+		return &command.Timestamp{UnixNano: ts.UnixNano()}
+	}
+	now := []*command.Parameter{{Value: &command.Parameter_S{S: "now"}}}
+
+	for _, tx := range []bool{false, true} {
+		t.Run(fmt.Sprintf("tx=%t", tx), func(t *testing.T) {
+			db, _ := mustCreateOnDiskDatabaseWAL(t)
+			defer db.Close()
+			mustExecute(db, `CREATE TABLE foo (id INTEGER PRIMARY KEY, d1 TEXT DEFAULT (datetime('subsec')), d2 TEXT)`)
+
+			responses, err := db.Request(&command.Request{
+				Transaction: tx,
+				PinTime:     true,
+				Statements: []*command.Statement{
+					{Sql: `INSERT INTO foo(id) VALUES (1)`, Timestamp: stamp(ts1)},
+					{Sql: `SELECT datetime('subsec')`, Timestamp: stamp(ts2)},
+					// 'now' passed as a parameter is no different to a literal,
+					// in a write or in a query.
+					{Sql: `INSERT INTO foo(id, d2) VALUES (2, datetime(?, 'subsec'))`, Parameters: now, Timestamp: stamp(ts2)},
+					{Sql: `SELECT datetime(?, 'subsec')`, Parameters: now, Timestamp: stamp(ts1)},
+					{Sql: `INSERT INTO foo(id) VALUES (3)`},
+					{Sql: `SELECT datetime('subsec') > '2002'`},
+					{Sql: `SELECT id, d1, d2 FROM foo WHERE d1 < '2002' ORDER BY id`},
+				},
+			}, false)
+			if err != nil {
+				t.Fatalf("failed to request: %s", err)
+			}
+			if len(responses) != 7 {
+				t.Fatalf("unexpected response count: got %d, exp 7", len(responses))
+			}
+
+			// A query sees its own timestamp, not that of the write before it.
+			if exp, got := fmt.Sprintf(`[["%s"]]`, pinned2), asJSON(responses[1].GetQ().GetValues()); exp != got {
+				t.Fatalf("unexpected time for pinned query, expected %s, got %s", exp, got)
+			}
+			if exp, got := fmt.Sprintf(`[["%s"]]`, pinned1), asJSON(responses[3].GetQ().GetValues()); exp != got {
+				t.Fatalf("unexpected time for pinned query passed a parameter, expected %s, got %s", exp, got)
+			}
+			// A query with no timestamp sees the actual time, which shows the
+			// pinned time does not outlast the statement it was for.
+			if exp, got := `[[1]]`, asJSON(responses[5].GetQ().GetValues()); exp != got {
+				t.Fatalf("query with no timestamp did not see the actual time, got %s", got)
+			}
+			// Only the writes with a timestamp stored the pinned time.
+			exp := fmt.Sprintf(`[[1,"%[1]s",null],[2,"%[2]s","%[2]s"]]`, pinned1, pinned2)
+			if got := asJSON(responses[6].GetQ().GetValues()); exp != got {
+				t.Fatalf("unexpected rows holding a pinned time, expected %s, got %s", exp, got)
+			}
+
+			// A request which does not ask for the time to be pinned is executed
+			// with the actual time, whatever timestamps its statements carry.
+			responses, err = db.Request(&command.Request{
+				Transaction: tx,
+				Statements: []*command.Statement{
+					{Sql: `INSERT INTO foo(id, d2) VALUES (4, datetime(?, 'subsec'))`, Parameters: now, Timestamp: stamp(ts1)},
+					{Sql: `SELECT datetime(?, 'subsec') > '2002'`, Parameters: now, Timestamp: stamp(ts2)},
+					{Sql: `SELECT count(*) FROM foo WHERE id = 4 AND d1 > '2002' AND d2 > '2002'`},
+				},
+			}, false)
+			if err != nil {
+				t.Fatalf("failed to request: %s", err)
+			}
+			if len(responses) != 3 {
+				t.Fatalf("unexpected response count: got %d, exp 3", len(responses))
+			}
+			if exp, got := `[[1]]`, asJSON(responses[1].GetQ().GetValues()); exp != got {
+				t.Fatalf("query in unpinned request did not see the actual time, got %s", got)
+			}
+			if exp, got := `[[1]]`, asJSON(responses[2].GetQ().GetValues()); exp != got {
+				t.Fatalf("write in unpinned request did not store the actual time, got %s", got)
+			}
+		})
+	}
+}
+
 func Test_DB_ExecuteMutationReturning(t *testing.T) {
 	db, _ := mustCreateOnDiskDatabaseWAL(t)
 	defer db.Close()

@@ -455,7 +455,16 @@ func (c *Conn) Request(ctx context.Context, req *command.Request, xTime bool) (e
 		}
 
 		if ro {
-			rows, opErr := c.queryStmt(ctx, stmt, xTime, eq)
+			rows, opErr := func() (*command.QueryRows, error) {
+				if ns := stmt.GetTimestamp().GetUnixNano(); req.PinTime && ns != 0 && c.clock != nil {
+					// A query is run with the time its statement carries, as a
+					// write is, so every statement of the request is treated
+					// alike.
+					c.clock.Pin(time.Unix(0, ns))
+					defer c.clock.Unpin()
+				}
+				return c.queryStmt(ctx, stmt, xTime, eq)
+			}()
 			if req.QualifyColumns && rows != nil && rows.Error == "" {
 				if qErr := c.qualifyColumns(stmt.Sql, rows); qErr != nil {
 					if qErr = classifyError(qErr); isFatalError(qErr) {
