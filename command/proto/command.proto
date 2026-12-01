@@ -4,6 +4,10 @@ package command;
 
 option go_package = "github.com/rqlite/rqlite/v10/command/proto";
 
+message Timestamp {
+	int64 unix_nano = 1;
+}
+
 message SQLiteErrorCodes {
 	int32 code = 1;
 	int32 extended_code = 2;
@@ -38,6 +42,7 @@ message Statement {
 	bool force_query = 3;
 	bool force_stall = 4;
 	bool sql_explain = 5;
+	Timestamp timestamp = 6;
 }
 
 message Request {
