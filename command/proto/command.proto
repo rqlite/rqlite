@@ -51,6 +51,7 @@ message Request {
 	int64 db_timeout = 3;
 	bool rollback_on_error = 4;
 	bool qualify_columns = 5;
+	bool pin_time = 6;
 }
 
 enum ConsistencyLevel {

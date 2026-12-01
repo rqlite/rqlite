@@ -730,6 +730,7 @@ type Request struct {
 	DbTimeout       int64                  `protobuf:"varint,3,opt,name=db_timeout,json=dbTimeout,proto3" json:"db_timeout,omitempty"`
 	RollbackOnError bool                   `protobuf:"varint,4,opt,name=rollback_on_error,json=rollbackOnError,proto3" json:"rollback_on_error,omitempty"`
 	QualifyColumns  bool                   `protobuf:"varint,5,opt,name=qualify_columns,json=qualifyColumns,proto3" json:"qualify_columns,omitempty"`
+	PinTime         bool                   `protobuf:"varint,6,opt,name=pin_time,json=pinTime,proto3" json:"pin_time,omitempty"`
 	unknownFields   protoimpl.UnknownFields
 	sizeCache       protoimpl.SizeCache
 }
@@ -795,6 +796,13 @@ func (x *Request) GetRollbackOnError() bool {
 func (x *Request) GetQualifyColumns() bool {
 	if x != nil {
 		return x.QualifyColumns
+	}
+	return false
+}
+
+func (x *Request) GetPinTime() bool {
+	if x != nil {
+		return x.PinTime
 	}
 	return false
 }
@@ -2458,7 +2466,7 @@ const file_command_proto_rawDesc = "" +
 	"forceStall\x12\x1f\n" +
 	"\vsql_explain\x18\x05 \x01(\bR\n" +
 	"sqlExplain\x120\n" +
-	"\ttimestamp\x18\x06 \x01(\v2\x12.command.TimestampR\ttimestamp\"\xd3\x01\n" +
+	"\ttimestamp\x18\x06 \x01(\v2\x12.command.TimestampR\ttimestamp\"\xee\x01\n" +
 	"\aRequest\x12 \n" +
 	"\vtransaction\x18\x01 \x01(\bR\vtransaction\x122\n" +
 	"\n" +
@@ -2467,7 +2475,8 @@ const file_command_proto_rawDesc = "" +
 	"\n" +
 	"db_timeout\x18\x03 \x01(\x03R\tdbTimeout\x12*\n" +
 	"\x11rollback_on_error\x18\x04 \x01(\bR\x0frollbackOnError\x12'\n" +
-	"\x0fqualify_columns\x18\x05 \x01(\bR\x0equalifyColumns\"\x81\x02\n" +
+	"\x0fqualify_columns\x18\x05 \x01(\bR\x0equalifyColumns\x12\x19\n" +
+	"\bpin_time\x18\x06 \x01(\bR\apinTime\"\x81\x02\n" +
 	"\fQueryRequest\x12*\n" +
 	"\arequest\x18\x01 \x01(\v2\x10.command.RequestR\arequest\x12\x18\n" +
 	"\atimings\x18\x02 \x01(\bR\atimings\x12/\n" +
