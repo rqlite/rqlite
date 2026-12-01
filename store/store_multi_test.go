@@ -347,7 +347,6 @@ func Test_MultiNodeSimple(t *testing.T) {
 // result in the same timestamp on each node. This is to check that the timestamp stored in
 // the Raft log entry pins the SQLite time on each node during the write.
 func Test_MultiNode_TimePinned(t *testing.T) {
-	t.Skip("time pinning is not implemented yet, see SPECS/PIN_TIME.md")
 	s0, ln := mustNewStore(t)
 	defer ln.Close()
 
@@ -362,14 +361,30 @@ func Test_MultiNode_TimePinned(t *testing.T) {
 		t.Fatalf("Error waiting for leader: %s", err)
 	}
 
-	// Write some data.
+	// Write some data, with the request built as it would be had it been
+	// received by the HTTP layer: each statement carries the time it was
+	// received, and the request asks for that time to be pinned. The current
+	// time is read by a column default and, in the last statement, by a
+	// time function which is passed 'now' as a parameter.
 	er := executeRequestFromStrings([]string{
 		`CREATE TABLE foo (id INTEGER PRIMARY KEY, name TEXT, TIMESTAMP DATETIME DEFAULT(datetime('subsec')))`,
 		`INSERT INTO foo (id, name) VALUES (1, 'fiona')`,
+		`CREATE TABLE bar (id INTEGER PRIMARY KEY, ts TEXT)`,
+		`INSERT INTO bar (id, ts) VALUES (1, datetime(?, 'subsec'))`,
 	}, false, false)
-	_, _, err := s0.Execute(context.Background(), er)
+	er.Request.Statements[3].Parameters = []*proto.Parameter{{Value: &proto.Parameter_S{S: "now"}}}
+	er.Request.PinTime = true
+	for _, stmt := range er.Request.Statements {
+		stmt.Timestamp = &proto.Timestamp{UnixNano: time.Now().UnixNano()}
+	}
+	results, _, err := s0.Execute(context.Background(), er)
 	if err != nil {
 		t.Fatalf("failed to execute on single node: %s", err.Error())
+	}
+	for i, result := range results {
+		if result.GetE() == nil || result.GetE().GetError() != "" {
+			t.Fatalf("statement %d failed: %s", i, asJSON(result))
+		}
 	}
 
 	// Fire up another node, have it join, and apply the SQL statements.
@@ -394,7 +409,7 @@ func Test_MultiNode_TimePinned(t *testing.T) {
 	}, 100*time.Millisecond, 3*time.Second)
 	queryFn := func(t *testing.T, s *Store) string {
 		t.Helper()
-		qr := queryRequestFromString("SELECT * FROM foo", false, false, false)
+		qr := queryRequestFromStrings([]string{"SELECT * FROM foo", "SELECT * FROM bar"}, false, false, false)
 		qr.Level = proto.ConsistencyLevel_NONE
 		r, _, _, err := s.Query(context.Background(), qr)
 		if err != nil {
