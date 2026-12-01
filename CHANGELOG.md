@@ -1,4 +1,7 @@
-## v10.8.2 (unreleased)
+## v10.9.0 (unreleased)
+### New features
+- [PR #3104](https://github.com/rqlite/rqlite/pull/3104): Make time functions deterministic by setting the current time SQLite sees while each statement executes, instead of rewriting SQL. This also covers column defaults, triggers, and `now` passed as a parameter. Fixes issue [#3103](https://github.com/rqlite/rqlite/issues/3103).
+
 ### Implementation changes and bug fixes
 - [PR #3098](https://github.com/rqlite/rqlite/pull/3098): Upgrade rqlite SQLite driver to v1.57.0.
 - [PR #3102](https://github.com/rqlite/rqlite/pull/3102): Use consistent naming style for Protobuf fields.
