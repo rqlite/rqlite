@@ -753,8 +753,13 @@ func Test_WritesPinTime(t *testing.T) {
 }
 
 func Test_LoadOK(t *testing.T) {
+	var req *command.Request
 	m := &MockStore{
 		leaderAddr: "foo:1234",
+	}
+	m.executeFn = func(er *command.ExecuteRequest) ([]*command.ExecuteQueryResponse, uint64, error) {
+		req = er.Request
+		return nil, 0, nil
 	}
 	c := &mockClusterService{}
 	s := New("127.0.0.1:0", m, c, proxy.New(m, c), nil)
@@ -765,7 +770,35 @@ func Test_LoadOK(t *testing.T) {
 
 	client := &http.Client{}
 	host := fmt.Sprintf("http://%s", s.Addr().String())
+	before := time.Now().UnixNano()
 	resp, err := client.Post(host+"/db/load", "application/octet-stream", strings.NewReader("SELECT"))
+	if err != nil {
+		t.Fatalf("failed to make load request")
+	}
+	defer resp.Body.Close()
+	after := time.Now().UnixNano()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("failed to get expected StatusOK for load, got %d, %s", resp.StatusCode, mustReadBody(t, resp))
+	}
+	if exp, got := `{"results":[]}`, mustReadBody(t, resp); exp != got {
+		t.Fatalf("incorrect response body, exp: %s, got %s", exp, got)
+	}
+
+	// The SQL reaches the Store as it was sent, carrying the time at which
+	// this node received it, in a request which asks for that time to be
+	// pinned.
+	if req == nil || len(req.Statements) != 1 || req.Statements[0].Sql != "SELECT" {
+		t.Fatalf("unexpected request reached the Store: %v", req)
+	}
+	if ts := req.Statements[0].GetTimestamp().GetUnixNano(); ts < before || ts > after {
+		t.Fatalf("statement has timestamp %d, which is not between %d and %d", ts, before, after)
+	}
+	if !req.PinTime {
+		t.Fatalf("request does not ask for the time to be pinned")
+	}
+
+	// The request does not ask for it if told not to.
+	resp, err = client.Post(host+"/db/load?norwtime", "application/octet-stream", strings.NewReader("SELECT"))
 	if err != nil {
 		t.Fatalf("failed to make load request")
 	}
@@ -773,8 +806,8 @@ func Test_LoadOK(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("failed to get expected StatusOK for load, got %d, %s", resp.StatusCode, mustReadBody(t, resp))
 	}
-	if exp, got := `{"results":[]}`, mustReadBody(t, resp); exp != got {
-		t.Fatalf("incorrect response body, exp: %s, got %s", exp, got)
+	if req.PinTime {
+		t.Fatalf("request asks for the time to be pinned though told not to")
 	}
 }
 

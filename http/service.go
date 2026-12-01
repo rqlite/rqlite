@@ -932,6 +932,7 @@ func (s *Service) handleLoad(w http.ResponseWriter, r *http.Request, qp QueryPar
 		queries := []string{string(b)}
 		er := executeRequestFromStrings(queries, qp.Timings(), false)
 		er.Request.RollbackOnError = true
+		er.Request.PinTime = !qp.NoRewriteTime()
 
 		response, _, addr, resultsErr := s.proxy.Execute(r.Context(), er, makeCredentials(r),
 			qp.Timeout(defaultTimeout), qp.Retries(0), qp.Redirect())
@@ -2181,10 +2182,7 @@ func kubernetesHint() bool {
 func executeRequestFromStrings(s []string, timings, tx bool) *proto.ExecuteRequest {
 	stmts := make([]*proto.Statement, len(s))
 	for i := range s {
-		stmts[i] = &proto.Statement{
-			Sql: s[i],
-		}
-
+		stmts[i] = newStatement(s[i])
 	}
 	return &proto.ExecuteRequest{
 		Request: &proto.Request{
