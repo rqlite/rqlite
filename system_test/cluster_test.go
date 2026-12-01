@@ -232,8 +232,9 @@ func Test_MultiNodeClusterRANDOM(t *testing.T) {
 	trueOrTimeout(tFn, 10*time.Second)
 }
 
-// Test_MultiNodeCluster_TimeDate tests operation of time and date SQL rewriting.
-// It checks that a rewritten statement is sent to follower.
+// Test_MultiNodeCluster_TimeDate tests that a statement which reads the current
+// time stores the same data on every node, including when 'now' is passed to
+// a time function as a parameter.
 func Test_MultiNodeCluster_TimeDate(t *testing.T) {
 	node1 := mustNewLeaderNode("leader1")
 	defer node1.Deprovision()
@@ -246,16 +247,28 @@ func Test_MultiNodeCluster_TimeDate(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to INSERT record: %s", err.Error())
 	}
-	r, err := node1.QueryStrongConsistency("SELECT COUNT(*) FROM foo")
+	_, err = node1.ExecuteParameterized([]any{`INSERT INTO foo(date) VALUES(time(?))`, "now"})
+	if err != nil {
+		t.Fatalf("failed to INSERT record with parameter: %s", err.Error())
+	}
+	_, err = node1.ExecuteParameterized([]any{`INSERT INTO foo(date) VALUES(time(:when))`, map[string]any{"when": "now"}})
+	if err != nil {
+		t.Fatalf("failed to INSERT record with named parameter: %s", err.Error())
+	}
+	_, err = node1.RequestMultiParameterized([]any{`INSERT INTO foo(date) VALUES(time(?))`, "now"})
+	if err != nil {
+		t.Fatalf("failed to INSERT record with parameter via request: %s", err.Error())
+	}
+	r, err := node1.QueryStrongConsistency("SELECT COUNT(*) FROM foo WHERE date IS NOT NULL")
 	if err != nil {
 		t.Fatalf("failed to query for count: %s", err.Error())
 	}
-	if got, exp := r, `{"results":[{"columns":["COUNT(*)"],"types":["integer"],"values":[[1]]}]}`; got != exp {
+	if got, exp := r, `{"results":[{"columns":["COUNT(*)"],"types":["integer"],"values":[[4]]}]}`; got != exp {
 		t.Fatalf("wrong query results, exp %s, got %s", exp, got)
 	}
 
-	// Wait a little bit, to ensure time has moved on. This ensures that if rewriting failed
-	// then actual different times would be written on each node.
+	// Wait a little bit, to ensure time has moved on. This ensures that if each node
+	// read its own clock then different times would be written on each node.
 	time.Sleep(2 * time.Second)
 
 	// Join the second node to the first node, so that it picks up the log entries.
@@ -272,8 +285,8 @@ func Test_MultiNodeCluster_TimeDate(t *testing.T) {
 	// Send an op through to ensure the new node has applied all previous log entries.
 	node1.Noop("some_id")
 
-	// Check that row is *exactly* the same on each node. This could only happen if time() was
-	// rewritten by the Leader before committing to the Raft log.
+	// Check that the rows are *exactly* the same on each node. This could only happen if each
+	// node executed the statements with the time the Leader stored with them in the Raft log.
 	r1, err := node1.QueryNoneConsistency("SELECT * FROM foo")
 	if err != nil {
 		t.Fatalf("failed to query node 1: %s", err.Error())
