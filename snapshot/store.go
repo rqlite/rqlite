@@ -725,7 +725,10 @@ func (s *Store) DueNext() (Type, error) {
 		return Full, nil
 	}
 
-	nSnaps := s.snapshotCount()
+	nSnaps, err := s.snapshotCount()
+	if err != nil {
+		return Full, err
+	}
 	if nSnaps == 0 {
 		return Full, nil
 	}
@@ -790,11 +793,12 @@ func (s *Store) Stats() (map[string]any, error) {
 }
 
 // snapshotCount returns the number of non-tmp snapshot subdirectories.
-// This is a lightweight heuristic that does not require any lock.
-func (s *Store) snapshotCount() int {
+// This is a lightweight heuristic that does not require any lock. An error
+// listing the directory is returned, rather than reported as an empty Store.
+func (s *Store) snapshotCount() (int, error) {
 	entries, err := os.ReadDir(s.dir)
 	if err != nil {
-		return 0
+		return 0, err
 	}
 	n := 0
 	for _, e := range entries {
@@ -802,7 +806,7 @@ func (s *Store) snapshotCount() int {
 			n++
 		}
 	}
-	return n
+	return n, nil
 }
 
 // reapLoop is the reaper goroutine. It waits for signals from Sink.Close()
@@ -821,7 +825,11 @@ func (s *Store) reapLoop() {
 			continue
 		}
 
-		count := s.snapshotCount()
+		count, err := s.snapshotCount()
+		if err != nil {
+			s.logger.Printf("reap skipped, failed to count snapshots: %s", err)
+			continue
+		}
 		if count < s.reapThreshold {
 			continue
 		}

@@ -1660,7 +1660,11 @@ func Test_Store_ReaperBlockingWrite(t *testing.T) {
 	createSnapshotInStore(t, store, "2-100-1704807719996", 100, 2, 1, "testdata/db-and-wals/backup.db")
 	createSnapshotInStore(t, store, "2-200-1704807720976", 200, 2, 1, "", "testdata/db-and-wals/wal-00")
 
-	if exp, got := 2, store.snapshotCount(); exp != got {
+	n, err := store.snapshotCount()
+	if err != nil {
+		t.Fatalf("Failed to count snapshots: %v", err)
+	}
+	if exp, got := 2, n; exp != got {
 		t.Fatalf("Expected %d snapshots, got %d", exp, got)
 	}
 
@@ -1677,7 +1681,7 @@ func Test_Store_ReaperBlockingWrite(t *testing.T) {
 	time.Sleep(200 * time.Millisecond)
 
 	// Reaping should not have completed yet (reader still held).
-	if store.snapshotCount() != 2 {
+	if n, _ := store.snapshotCount(); n != 2 {
 		t.Fatal("Reap completed while reader still active")
 	}
 
