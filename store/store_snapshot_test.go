@@ -1203,7 +1203,7 @@ func Test_SingleNodeSnapshot_FullFailsAfterCheckpoint(t *testing.T) {
 	// Make the Snapshot Store's directory impossible to list, as a transient
 	// error such as running out of file descriptors would, and snapshot.
 	hidden := s.snapshotDir + ".hidden"
-	if err := os.Rename(s.snapshotDir, hidden); err != nil {
+	if err := fsutil.Rename(s.snapshotDir, hidden); err != nil {
 		t.Fatalf("failed to move snapshot directory: %s", err.Error())
 	}
 	if err := os.WriteFile(s.snapshotDir, nil, 0644); err != nil {
@@ -1212,10 +1212,10 @@ func Test_SingleNodeSnapshot_FullFailsAfterCheckpoint(t *testing.T) {
 	if err := s.Snapshot(0); err == nil {
 		t.Fatalf("expected snapshot to fail while the snapshot directory cannot be listed")
 	}
-	if err := os.Remove(s.snapshotDir); err != nil {
+	if err := fsutil.Remove(s.snapshotDir); err != nil {
 		t.Fatalf("failed to remove file in place of snapshot directory: %s", err.Error())
 	}
-	if err := os.Rename(hidden, s.snapshotDir); err != nil {
+	if err := fsutil.Rename(hidden, s.snapshotDir); err != nil {
 		t.Fatalf("failed to restore snapshot directory: %s", err.Error())
 	}
 
