@@ -2,6 +2,7 @@ package querylog
 
 import (
 	"bytes"
+	"database/sql/driver"
 	"fmt"
 	"log"
 	"strings"
@@ -124,6 +125,63 @@ func Test_QueryLogger_ProfileWithoutStmt(t *testing.T) {
 
 	if !strings.Contains(buf.String(), "PROFILE event without preceding STMT") {
 		t.Fatalf("expected warning log for orphan PROFILE, got: %s", buf.String())
+	}
+}
+
+func Test_QueryLogger_TriggerDuration(t *testing.T) {
+	for _, noExpanded := range []bool{false, true} {
+		t.Run(fmt.Sprintf("noExpanded=%t", noExpanded), func(t *testing.T) {
+			var buf bytes.Buffer
+			threshold := 50 * time.Millisecond
+			ql := newWithLogger(&Config{MinDuration: &threshold, NoExpandedSQL: noExpanded}, log.New(&buf, "", 0))
+			clk := useFakeClock(ql)
+			drv := &sqlite3.SQLiteDriver{}
+			conn, err := drv.Open(":memory:")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer conn.Close()
+			sc := conn.(*sqlite3.SQLiteConn)
+			if _, err := sc.Exec(`CREATE TABLE foo (id INTEGER); CREATE TABLE bar (id INTEGER);
+				CREATE TRIGGER tr AFTER INSERT ON foo BEGIN INSERT INTO bar VALUES (NEW.id); END`, nil); err != nil {
+				t.Fatal(err)
+			}
+			triggers := 0
+			if err := sc.SetTrace(&sqlite3.TraceConfig{
+				EventMask:       sqlite3.TraceStmt | sqlite3.TraceProfile,
+				WantExpandedSQL: true,
+				Callback: func(info sqlite3.TraceInfo) int {
+					if info.EventCode == sqlite3.TraceStmt && strings.HasPrefix(info.StmtOrTrigger, "--") {
+						if triggers == 0 {
+							clk.advance(90 * time.Millisecond)
+						}
+						triggers++
+					}
+					if info.EventCode == sqlite3.TraceProfile {
+						clk.advance(10 * time.Millisecond)
+					}
+					return ql.TraceHook(info)
+				},
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := sc.Exec("INSERT INTO foo VALUES (?)", []driver.Value{int64(1)}); err != nil {
+				t.Fatal(err)
+			}
+			if triggers == 0 {
+				t.Fatal("no trigger events observed")
+			}
+			exp := "INSERT INTO foo VALUES (1) (100ms)\n"
+			if noExpanded {
+				exp = "INSERT INTO foo VALUES (?) (100ms)\n"
+			}
+			if got := buf.String(); got != exp {
+				t.Fatalf("expected outer statement and full duration %q, got %q", exp, got)
+			}
+			if len(ql.pending) != 0 {
+				t.Fatal("statement still pending after PROFILE")
+			}
+		})
 	}
 }
 

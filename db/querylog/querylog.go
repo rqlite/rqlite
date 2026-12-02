@@ -64,7 +64,12 @@ func (ql *QueryLogger) TraceHook(info sqlite3.TraceInfo) int {
 
 		key := traceKey{ConnHandle: info.ConnHandle, StmtHandle: info.StmtHandle}
 		ql.mu.Lock()
-		ql.pending[key] = pendingStmt{sql: sqlText, start: ql.now()}
+		// Trigger subprograms emit more STMT events with the outer
+		// statement's handle. Keep its SQL and original start time until
+		// PROFILE reports that the whole statement has finished.
+		if _, pending := ql.pending[key]; !pending {
+			ql.pending[key] = pendingStmt{sql: sqlText, start: ql.now()}
+		}
 		ql.mu.Unlock()
 
 	case sqlite3.TraceProfile:
