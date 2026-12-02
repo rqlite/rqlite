@@ -2777,6 +2777,13 @@ func (s *Store) fsmSnapshot() (fSnap raft.FSMSnapshot, retErr error) {
 		// in terms of earlier snapshots can be allowed to outlive it. In particular any
 		// WAL left staged by an earlier failed incremental snapshot must never be
 		// packaged on top of it.
+		// The checkpoint below folds the WAL into the database file, so from
+		// here on only a full snapshot can capture those changes. Record that
+		// durably first: if this snapshot is never stored, the next one must
+		// still be full, whatever made this one full.
+		if err := s.snapshotStore.SetDueNext(snapshot.Full); err != nil {
+			return nil, err
+		}
 		if err := s.discardSnapshotBaseline(); err != nil {
 			return nil, err
 		}
