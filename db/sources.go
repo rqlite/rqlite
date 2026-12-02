@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"fmt"
 	"log"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -28,22 +29,61 @@ type pool struct {
 	// lets the time SQLite sees as the current time be set on them. It is
 	// nil if they were opened without one.
 	clock *sqlite3.ClockVFS
+
+	mu        sync.Mutex
+	borrowers int // Includes acquisitions which are still waiting for a connection.
+	closed    bool
+	closeErr  error
 }
 
 // acquire borrows a connection. The caller must close it.
 func (p *pool) acquire(ctx context.Context) (*Conn, error) {
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return nil, sql.ErrConnDone
+	}
+	p.borrowers++
+	p.mu.Unlock()
+
 	conn, err := p.sqlDB.Conn(ctx)
 	if err != nil {
+		p.release()
 		return nil, err
 	}
 	c := newConn(conn, p.logger)
 	c.clock = p.clock
+	c.release = p.release
 	return c, nil
 }
 
-// close closes the pool and every connection in it.
+// close stops acquisitions and closes the pool. A borrowed connection keeps
+// its clock alive until it is returned, even if it was still opening when
+// close was called.
 func (p *pool) close() error {
-	return p.sqlDB.Close()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !p.closed {
+		p.closed = true
+		p.closeErr = p.sqlDB.Close()
+	}
+	return p.closeClock()
+}
+
+func (p *pool) release() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.borrowers--
+	return p.closeClock()
+}
+
+// closeClock requires mu. Keep the clock if closing the pool failed, since
+// a connection may still be using it.
+func (p *pool) closeClock() error {
+	if p.closed && p.borrowers == 0 && p.closeErr == nil && p.clock != nil {
+		p.closeErr = p.clock.Unregister()
+	}
+	return p.closeErr
 }
 
 // poolStats returns the pool statistics.
@@ -117,7 +157,7 @@ func openWriter(cfg *ConnConfig, path string, wal bool, logger *log.Logger) (ret
 	sqlDB := sql.OpenDB(cfg.connector(dsn))
 	sqlDB.SetConnMaxLifetime(0)
 	sqlDB.SetMaxOpenConns(1) // Serialize writes on a single connection.
-	w := &writer{pool{sqlDB: sqlDB, dsn: dsn, logger: logger, clock: clock}}
+	w := &writer{pool: pool{sqlDB: sqlDB, dsn: dsn, logger: logger, clock: clock}}
 	defer func() {
 		if retErr != nil {
 			w.close()
@@ -133,20 +173,6 @@ func openWriter(cfg *ConnConfig, path string, wal bool, logger *log.Logger) (ret
 		}
 	}
 	return w, nil
-}
-
-// close closes the pool and every connection in it, and then removes the
-// clock. A connection which is still on loan is not closed until it is
-// returned, and it must not outlive the clock it was opened with, so in that
-// case the clock is left in place.
-func (w *writer) close() error {
-	if err := w.pool.close(); err != nil {
-		return err
-	}
-	if w.sqlDB.Stats().OpenConnections > 0 {
-		return nil
-	}
-	return w.clock.Unregister()
 }
 
 // createWAL forces creation of the WAL files so any external read-only

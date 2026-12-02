@@ -3,10 +3,12 @@ package db
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"io"
 	"log"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/rqlite/go-sqlite3"
@@ -26,6 +28,10 @@ type Conn struct {
 	// connection. It is nil if that time cannot be set, which is the case
 	// for every read-only connection.
 	clock *sqlite3.ClockVFS
+
+	release   func() error
+	closeOnce sync.Once
+	closeErr  error
 }
 
 func newConn(conn *sql.Conn, logger *log.Logger) *Conn {
@@ -34,7 +40,13 @@ func newConn(conn *sql.Conn, logger *log.Logger) *Conn {
 
 // Close returns the connection to its pool.
 func (c *Conn) Close() error {
-	return c.conn.Close()
+	c.closeOnce.Do(func() {
+		c.closeErr = c.conn.Close()
+		if c.release != nil {
+			c.closeErr = errors.Join(c.closeErr, c.release())
+		}
+	})
+	return c.closeErr
 }
 
 type execerQueryer interface {
