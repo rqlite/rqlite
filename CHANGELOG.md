@@ -1,6 +1,6 @@
 ## v10.8.2 (unreleased)
 ### Implementation changes and bug fixes
-- [PR #3098](https://github.com/rqlite/rqlite/pull/3098): Upgrade rqlite SQLite driver to v1.57.0.
+- [PR #3105](https://github.com/rqlite/rqlite/pull/3105): Upgrade rqlite SQLite driver to v1.58.0.
 - [PR #3102](https://github.com/rqlite/rqlite/pull/3102): Use consistent naming style for Protobuf fields.
 
 ## v10.8.1 (November 28th 2026)
