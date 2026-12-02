@@ -1157,6 +1157,97 @@ func Test_SingleNodeSnapshot_StagedWALThenRestore(t *testing.T) {
 	}
 }
 
+// Test_SingleNodeSnapshot_FullFailsAfterCheckpoint tests that a full snapshot
+// which checkpoints the WAL into the database, but is then never stored, does
+// not leave the Snapshot Store without those changes.
+//
+// While the Snapshot Store's directory cannot be listed, DueNext() reports that
+// a full snapshot is due, without recording FULL_NEEDED. The full snapshot
+// checkpoints the WAL into the database, and Raft then fails to create the
+// snapshot. Once the directory can be listed again the next snapshot is
+// incremental, so it contains only the WAL written after that checkpoint. A
+// restore from the Snapshot Store must still contain every row.
+func Test_SingleNodeSnapshot_FullFailsAfterCheckpoint(t *testing.T) {
+	s, ln := mustNewStore(t)
+	defer ln.Close()
+
+	if err := s.Open(); err != nil {
+		t.Fatalf("failed to open single-node store: %s", err.Error())
+	}
+	defer s.Close(true)
+	s.NoSnapshotOnClose = true
+	if err := s.Bootstrap(NewServer(s.ID(), s.Addr(), true)); err != nil {
+		t.Fatalf("failed to bootstrap single-node store: %s", err.Error())
+	}
+	if _, err := s.WaitForLeader(10 * time.Second); err != nil {
+		t.Fatalf("Error waiting for leader: %s", err)
+	}
+
+	// Rows are large enough that later inserts don't rewrite the pages holding
+	// earlier rows.
+	insert := func(from, to int) {
+		t.Helper()
+		var stmts []string
+		for i := from; i <= to; i++ {
+			stmts = append(stmts, fmt.Sprintf(`INSERT INTO foo(id, name) VALUES(%d, hex(zeroblob(200)))`, i))
+		}
+		mustExecute(t, s, stmts)
+	}
+	mustExecute(t, s, []string{`CREATE TABLE foo (id INTEGER NOT NULL PRIMARY KEY, name TEXT)`})
+	insert(1, 100)
+	if err := s.Snapshot(0); err != nil {
+		t.Fatalf("failed to snapshot store: %s", err.Error())
+	}
+	insert(101, 112)
+
+	// Make the Snapshot Store's directory impossible to list, as a transient
+	// error such as running out of file descriptors would, and snapshot.
+	hidden := s.snapshotDir + ".hidden"
+	if err := os.Rename(s.snapshotDir, hidden); err != nil {
+		t.Fatalf("failed to move snapshot directory: %s", err.Error())
+	}
+	if err := os.WriteFile(s.snapshotDir, nil, 0644); err != nil {
+		t.Fatalf("failed to create file in place of snapshot directory: %s", err.Error())
+	}
+	if err := s.Snapshot(0); err == nil {
+		t.Fatalf("expected snapshot to fail while the snapshot directory cannot be listed")
+	}
+	if err := os.Remove(s.snapshotDir); err != nil {
+		t.Fatalf("failed to remove file in place of snapshot directory: %s", err.Error())
+	}
+	if err := os.Rename(hidden, s.snapshotDir); err != nil {
+		t.Fatalf("failed to restore snapshot directory: %s", err.Error())
+	}
+
+	// The directory can be listed again, so the next snapshot succeeds.
+	insert(113, 300)
+	if err := s.Snapshot(0); err != nil {
+		t.Fatalf("failed to snapshot store: %s", err.Error())
+	}
+
+	// Restart the node from the Snapshot Store. Every row must be present.
+	if err := s.Close(true); err != nil {
+		t.Fatalf("failed to close single-node store: %s", err.Error())
+	}
+	if err := s.ForceSnapshotRestore(); err != nil {
+		t.Fatalf("failed to force snapshot restore: %s", err.Error())
+	}
+	if err := s.Open(); err != nil {
+		t.Fatalf("failed to open single-node store: %s", err.Error())
+	}
+	if _, err := s.WaitForLeader(10 * time.Second); err != nil {
+		t.Fatalf("Error waiting for leader: %s", err)
+	}
+	query := queryRequestFromString("SELECT COUNT(*) FROM foo", false, false, false)
+	rows, _, _, err := s.Query(context.Background(), query)
+	if err != nil {
+		t.Fatalf("failed to query single node: %s", err.Error())
+	}
+	if exp, got := `[{"columns":["COUNT(*)"],"types":["integer"],"values":[[300]]}]`, asJSON(rows); exp != got {
+		t.Fatalf("unexpected results after restore from Snapshot Store\nexp: %s\ngot: %s", exp, got)
+	}
+}
+
 type mockSnapshotSink struct {
 	fd       *os.File
 	writeErr error
