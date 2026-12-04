@@ -754,3 +754,91 @@ func Test_Store_RestoreSnapshotAheadOfDB(t *testing.T) {
 		t.Fatalf("expected snapshot skipped count to be %d, got %d", exp, got)
 	}
 }
+
+// Test_SingleNode_ConnectionStateRestart tests that a node gives the same
+// answer to a statement after it restarts as it did before. Before the restart
+// the node is sent a statement which changes only the state of its connection
+// to the database, not the database itself. Whatever the node does with that
+// statement, restarting must not change how it treats later writes, or it
+// would diverge from the other nodes in its cluster.
+func Test_SingleNode_ConnectionStateRestart(t *testing.T) {
+	for _, tt := range []struct {
+		name     string
+		schema   []string
+		connStmt string
+		probe    string
+	}{
+		{
+			name: "PRAGMA foreign_keys",
+			schema: []string{
+				`CREATE TABLE parent (id INTEGER PRIMARY KEY)`,
+				`CREATE TABLE child (id INTEGER PRIMARY KEY, pid INTEGER REFERENCES parent(id))`,
+			},
+			connStmt: `PRAGMA foreign_keys=ON`,
+			probe:    `INSERT INTO child(pid) VALUES(99)`,
+		},
+		{
+			name: "TEMP trigger",
+			schema: []string{
+				`CREATE TABLE foo (id INTEGER PRIMARY KEY, name TEXT)`,
+			},
+			connStmt: `CREATE TEMP TRIGGER no_inserts BEFORE INSERT ON foo BEGIN SELECT RAISE(ABORT, 'no inserts'); END`,
+			probe:    `INSERT INTO foo(name) VALUES('fiona')`,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s, ln := mustNewStore(t)
+			defer ln.Close()
+			if err := s.Open(); err != nil {
+				t.Fatalf("failed to open single-node store: %s", err.Error())
+			}
+			if err := s.Bootstrap(NewServer(s.ID(), s.Addr(), true)); err != nil {
+				t.Fatalf("failed to bootstrap single-node store: %s", err.Error())
+			}
+			if _, err := s.WaitForLeader(10 * time.Second); err != nil {
+				t.Fatalf("Error waiting for leader: %s", err)
+			}
+
+			r, _, err := s.Execute(context.Background(), executeRequestFromStrings(tt.schema, false, false))
+			if err != nil {
+				t.Fatalf("failed to execute on single node: %s", err.Error())
+			}
+			for i := range r {
+				if e := r[i].GetE().GetError(); e != "" {
+					t.Fatalf("failed to create schema: %s", e)
+				}
+			}
+
+			// The result of this statement is not checked, as the node is free
+			// to refuse it.
+			if _, _, err := s.Execute(context.Background(), executeRequestFromString(tt.connStmt, false, false)); err != nil {
+				t.Fatalf("failed to execute on single node: %s", err.Error())
+			}
+
+			probe := func() string {
+				t.Helper()
+				r, _, err := s.Execute(context.Background(), executeRequestFromString(tt.probe, false, false))
+				if err != nil {
+					t.Fatalf("failed to execute on single node: %s", err.Error())
+				}
+				return r[0].GetE().GetError()
+			}
+			before := probe()
+
+			if err := s.Close(true); err != nil {
+				t.Fatalf("failed to close single-node store: %s", err.Error())
+			}
+			if err := s.Open(); err != nil {
+				t.Fatalf("failed to open single-node store: %s", err.Error())
+			}
+			defer s.Close(true)
+			if _, err := s.WaitForLeader(10 * time.Second); err != nil {
+				t.Fatalf("Error waiting for leader: %s", err)
+			}
+
+			if after := probe(); after != before {
+				t.Fatalf(`"%s" returned error "%s" before the restart, but "%s" after it`, tt.probe, before, after)
+			}
+		})
+	}
+}
