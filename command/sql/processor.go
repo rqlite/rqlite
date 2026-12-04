@@ -83,6 +83,12 @@ func Process(stmts []*proto.Statement, rwrand, rwtime bool) (retErr error) {
 // single string, with the statements separated by semicolons. The second
 // return value is true if any statement was rewritten, and the third is true
 // if the first statement contains a RETURNING clause.
+//
+// Sending more than one statement in a single string is undefined behaviour
+// in rqlite. Every statement is rewritten so that none is lost, and so that
+// each node executes the same SQL, but nothing more is promised. In
+// particular only the first statement is checked for a RETURNING clause, so
+// the results returned to the client for such a string are unspecified.
 func RewriteAll(parsed []sql.Statement, rwrand, rwtime bool) (string, bool, bool, error) {
 	var rewritten, returning bool
 	rwSQLs := make([]string, len(parsed))
