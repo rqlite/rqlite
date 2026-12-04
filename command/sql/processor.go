@@ -59,26 +59,48 @@ func Process(stmts []*proto.Statement, rwrand, rwtime bool) (retErr error) {
 			!ContainsExplain(lowered) {
 			continue
 		}
-		parsed, err := sql.NewParser(strings.NewReader(stmts[i].Sql)).ParseStatement()
-		if err != nil {
+		// The string may hold more than one statement, separated by semicolons.
+		parsed, err := sql.NewParser(strings.NewReader(stmts[i].Sql)).ParseStatements()
+		if err != nil || len(parsed) == 0 {
 			continue
 		}
-		_, stmts[i].SqlExplain = parsed.(*sql.ExplainStatement)
-		rewriter := NewRewriter()
-		rewriter.RewriteRand = rwrand
-		rewriter.RewriteTime = rwtime
-		rwStmt, rewritten, ret, err := rewriter.Do(parsed)
+		_, stmts[i].SqlExplain = parsed[0].(*sql.ExplainStatement)
+		rwSQL, rewritten, ret, err := RewriteAll(parsed, rwrand, rwtime)
 		if err != nil {
 			continue
 		}
 
 		if rewritten {
 			stats.Add(numRewrittenStmts, 1)
-			stmts[i].Sql = rwStmt.String()
+			stmts[i].Sql = rwSQL
 		}
 		stmts[i].ForceQuery = ret
 	}
 	return nil
+}
+
+// RewriteAll rewrites each of the given statements, and returns them as a
+// single string, with the statements separated by semicolons. The second
+// return value is true if any statement was rewritten, and the third is true
+// if the first statement contains a RETURNING clause.
+func RewriteAll(parsed []sql.Statement, rwrand, rwtime bool) (string, bool, bool, error) {
+	var rewritten, returning bool
+	rwSQLs := make([]string, len(parsed))
+	for i := range parsed {
+		rewriter := NewRewriter()
+		rewriter.RewriteRand = rwrand
+		rewriter.RewriteTime = rwtime
+		rwStmt, rw, ret, err := rewriter.Do(parsed[i])
+		if err != nil {
+			return "", false, false, err
+		}
+		rwSQLs[i] = rwStmt.String()
+		rewritten = rewritten || rw
+		if i == 0 {
+			returning = ret
+		}
+	}
+	return strings.Join(rwSQLs, "; "), rewritten, returning, nil
 }
 
 // ContainsTime returns true if the statement may contain a call to a
