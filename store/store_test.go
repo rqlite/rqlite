@@ -426,11 +426,10 @@ func Test_SingleNodeBackupBinary_NoLogs(t *testing.T) {
 		t.Fatalf("Error waiting for leader: %s", err)
 	}
 
-	f, err := os.CreateTemp("", "rqlite-baktest-")
+	f, err := os.CreateTemp(t.TempDir(), "rqlite-baktest-")
 	if err != nil {
 		t.Fatalf("Backup Failed: unable to create temp file, %s", err.Error())
 	}
-	defer fsutil.Remove(f.Name())
 	defer f.Close()
 	if n, err := s.Backup(context.Background(), backupRequestBinary(true, false, false), f); err != nil {
 		t.Fatalf("Backup failed %s", err.Error())
@@ -474,11 +473,10 @@ COMMIT;
 
 	/////////////////////////////////////////////////////////////////////
 	// Non-vacuumed backup, database should be bit-for-bit identical.
-	f, err := os.CreateTemp("", "rqlite-baktest-")
+	f, err := os.CreateTemp(t.TempDir(), "rqlite-baktest-")
 	if err != nil {
 		t.Fatalf("Backup Failed: unable to create temp file, %s", err.Error())
 	}
-	defer fsutil.Remove(f.Name())
 	defer f.Close()
 	if n, err := s.Backup(context.Background(), backupRequestBinary(true, false, false), f); err != nil {
 		t.Fatalf("Backup failed %s", err.Error())
@@ -493,11 +491,10 @@ COMMIT;
 
 	/////////////////////////////////////////////////////////////////////
 	// Compressed backup.
-	gzf, err := os.CreateTemp("", "rqlite-baktest-")
+	gzf, err := os.CreateTemp(t.TempDir(), "rqlite-baktest-")
 	if err != nil {
 		t.Fatalf("Backup Failed: unable to create temp file, %s", err.Error())
 	}
-	defer fsutil.Remove(gzf.Name())
 	defer gzf.Close()
 	if n, err := s.Backup(context.Background(), backupRequestBinary(true, false, true), gzf); err != nil {
 		t.Fatalf("Compressed backup failed %s", err.Error())
@@ -512,6 +509,11 @@ COMMIT;
 	if err != nil {
 		t.Fatalf("Failed to gunzip backup file %s", err.Error())
 	}
+	defer func() {
+		if err := fsutil.Remove(guzf); err != nil {
+			t.Errorf("failed to remove gunzipped file: %s", err.Error())
+		}
+	}()
 	if !filesIdentical(guzf, s.dbPath) {
 		t.Fatalf("backup file not identical to database file")
 	}
@@ -1820,11 +1822,11 @@ COMMIT;
 		t.Fatalf("failed to load simple dump: %s", err.Error())
 	}
 
-	f, err := os.CreateTemp("", "rqlite-baktest-")
+	f, err := os.CreateTemp(t.TempDir(), "rqlite-baktest-")
 	if err != nil {
 		t.Fatalf("Backup Failed: unable to create temp file, %s", err.Error())
 	}
-	defer fsutil.Remove(f.Name())
+	defer f.Close()
 	s.logger.Printf("backup file is %s", f.Name())
 
 	if n, err := s.Backup(context.Background(), backupRequestSQL(true), f); err != nil {
@@ -1874,11 +1876,10 @@ COMMIT;
 	}
 
 	// Test uncompressed DELETE format backup
-	f, err := os.CreateTemp("", "rqlite-baktest-delete-")
+	f, err := os.CreateTemp(t.TempDir(), "rqlite-baktest-delete-")
 	if err != nil {
 		t.Fatalf("Backup Failed: unable to create temp file, %s", err.Error())
 	}
-	defer fsutil.Remove(f.Name())
 	defer f.Close()
 
 	if n, err := s.Backup(context.Background(), backupRequestDelete(true, false, false), f); err != nil {
@@ -1905,11 +1906,10 @@ COMMIT;
 	}
 
 	// Test compressed DELETE format backup
-	gzf, err := os.CreateTemp("", "rqlite-baktest-delete-gz-")
+	gzf, err := os.CreateTemp(t.TempDir(), "rqlite-baktest-delete-gz-")
 	if err != nil {
 		t.Fatalf("Compressed backup Failed: unable to create temp file, %s", err.Error())
 	}
-	defer fsutil.Remove(gzf.Name())
 	defer gzf.Close()
 
 	if n, err := s.Backup(context.Background(), backupRequestDelete(true, false, true), gzf); err != nil {
@@ -1925,7 +1925,11 @@ COMMIT;
 	if err != nil {
 		t.Fatalf("Failed to gunzip DELETE backup file %s", err.Error())
 	}
-	defer fsutil.Remove(guzf)
+	defer func() {
+		if err := fsutil.Remove(guzf); err != nil {
+			t.Errorf("failed to remove gunzipped file: %s", err.Error())
+		}
+	}()
 
 	guzData, err := os.ReadFile(guzf)
 	if err != nil {
@@ -1973,11 +1977,11 @@ COMMIT;
 	}
 
 	// Backup only the 'foo' table
-	f, err := os.CreateTemp("", "rqlite-baktest-single-")
+	f, err := os.CreateTemp(t.TempDir(), "rqlite-baktest-single-")
 	if err != nil {
 		t.Fatalf("Backup Failed: unable to create temp file, %s", err.Error())
 	}
-	defer fsutil.Remove(f.Name())
+	defer f.Close()
 	s.logger.Printf("backup file is %s", f.Name())
 
 	if _, err := s.Backup(context.Background(), backupRequestSQLWithTables(true, []string{"foo"}), f); err != nil {
@@ -2037,11 +2041,11 @@ COMMIT;
 	}
 
 	// Backup only the 'foo' and 'bar' tables
-	f, err := os.CreateTemp("", "rqlite-baktest-two-")
+	f, err := os.CreateTemp(t.TempDir(), "rqlite-baktest-two-")
 	if err != nil {
 		t.Fatalf("Backup Failed: unable to create temp file, %s", err.Error())
 	}
-	defer fsutil.Remove(f.Name())
+	defer f.Close()
 	s.logger.Printf("backup file is %s", f.Name())
 
 	if _, err := s.Backup(context.Background(), backupRequestSQLWithTables(true, []string{"foo", "bar"}), f); err != nil {
@@ -2103,11 +2107,11 @@ COMMIT;
 	}
 
 	// Try to backup a non-existent table
-	f, err := os.CreateTemp("", "rqlite-baktest-nonexistent-")
+	f, err := os.CreateTemp(t.TempDir(), "rqlite-baktest-nonexistent-")
 	if err != nil {
 		t.Fatalf("Backup Failed: unable to create temp file, %s", err.Error())
 	}
-	defer fsutil.Remove(f.Name())
+	defer f.Close()
 	s.logger.Printf("backup file is %s", f.Name())
 
 	if _, err := s.Backup(context.Background(), backupRequestSQLWithTables(true, []string{"nonexistent"}), f); err != nil {
@@ -2492,7 +2496,7 @@ func Test_SingleNodeAutoRestore(t *testing.T) {
 	s, ln := mustNewStore(t)
 	defer ln.Close()
 
-	path := mustCopyFileToTempFile(filepath.Join("testdata", "load.sqlite"))
+	path := mustCopyFileToTempFile(t, filepath.Join("testdata", "load.sqlite"))
 	if err := s.SetRestorePath(path); err != nil {
 		t.Fatalf("failed to set restore path: %s", err.Error())
 	}
@@ -2530,8 +2534,7 @@ func Test_SingleNodeSetRestoreFailStoreOpen(t *testing.T) {
 	}
 	defer s.Close(true)
 
-	path := mustCopyFileToTempFile(filepath.Join("testdata", "load.sqlite"))
-	defer fsutil.Remove(path)
+	path := mustCopyFileToTempFile(t, filepath.Join("testdata", "load.sqlite"))
 	if err := s.SetRestorePath(path); err == nil {
 		t.Fatalf("expected error setting restore path on open store")
 	}
@@ -2545,8 +2548,7 @@ func Test_SingleNodeSetRestoreFailBadFile(t *testing.T) {
 	}
 	defer s.Close(true)
 
-	path := mustCreateTempFile()
-	defer fsutil.Remove(path)
+	path := mustCreateTempFile(t)
 	os.WriteFile(path, []byte("not valid SQLite data"), 0644)
 	if err := s.SetRestorePath(path); err == nil {
 		t.Fatalf("expected error setting restore path with invalid file")
@@ -3591,17 +3593,22 @@ func mustNoop(s *Store, id string) {
 	}
 }
 
-func mustCreateTempFile() string {
-	f, err := createTemp("", "rqlite-temp")
-	if err != nil {
-		panic("failed to create temporary file")
-	}
+// mustCreateTempFile returns the path to a new, empty temporary file. The
+// file is in a directory which is removed when the test completes, and the
+// test fails if that removal fails, so the file must be closed by then.
+func mustCreateTempFile(t testing.TB) string {
+	t.Helper()
+	f := mustCreateTempFD(t)
 	f.Close()
 	return f.Name()
 }
 
-func mustCreateTempFD() *os.File {
-	f, err := createTemp("", "rqlite-temp")
+// mustCreateTempFD returns a new, open temporary file. The file is in a
+// directory which is removed when the test completes, and the test fails if
+// that removal fails, so the caller must close the file by then.
+func mustCreateTempFD(t testing.TB) *os.File {
+	t.Helper()
+	f, err := createTemp(t.TempDir(), "rqlite-temp")
 	if err != nil {
 		panic("failed to create temporary file")
 	}
@@ -3630,8 +3637,9 @@ func mustReadRandom(b []byte) {
 	}
 }
 
-func mustCopyFileToTempFile(path string) string {
-	f := mustCreateTempFile()
+func mustCopyFileToTempFile(t testing.TB, path string) string {
+	t.Helper()
+	f := mustCreateTempFile(t)
 	mustWriteFile(f, string(mustReadFile(path)))
 	return f
 }

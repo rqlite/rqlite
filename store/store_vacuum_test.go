@@ -2,7 +2,9 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"os"
+	"path/filepath"
 	"sync"
 	"testing"
 	"time"
@@ -64,11 +66,10 @@ COMMIT;
 	/////////////////////////////////////////////////////////////////////
 	// Vacuumed backup, database may not be bit-for-bit identical, but
 	// records should be OK.
-	vf, err := os.CreateTemp("", "rqlite-baktest-")
+	vf, err := os.CreateTemp(t.TempDir(), "rqlite-baktest-")
 	if err != nil {
 		t.Fatalf("Backup Failed: unable to create temp file, %s", err.Error())
 	}
-	defer fsutil.Remove(vf.Name())
 	defer vf.Close()
 	if n, err := s.Backup(context.Background(), backupRequestBinary(true, true, false), vf); err != nil {
 		t.Fatalf("Backup failed %s", err.Error())
@@ -81,11 +82,10 @@ COMMIT;
 
 	/////////////////////////////////////////////////////////////////////
 	// Compressed and vacuumed backup.
-	gzf, err := os.CreateTemp("", "rqlite-baktest-")
+	gzf, err := os.CreateTemp(t.TempDir(), "rqlite-baktest-")
 	if err != nil {
 		t.Fatalf("Backup Failed: unable to create temp file, %s", err.Error())
 	}
-	defer fsutil.Remove(gzf.Name())
 	defer gzf.Close()
 	if n, err := s.Backup(context.Background(), backupRequestBinary(true, true, true), gzf); err != nil {
 		t.Fatalf("Compressed backup failed %s", err.Error())
@@ -100,7 +100,11 @@ COMMIT;
 	if err != nil {
 		t.Fatalf("Backup Failed: unable to create temp file, %s", err.Error())
 	}
-	defer fsutil.Remove(guzf)
+	defer func() {
+		if err := fsutil.Remove(guzf); err != nil {
+			t.Errorf("failed to remove gunzipped file: %s", err.Error())
+		}
+	}()
 	checkDB(guzf)
 }
 
@@ -273,6 +277,104 @@ func Test_SingleNodeExplicitVacuumOK(t *testing.T) {
 		t.Fatalf("Error waiting for leader: %s", err)
 	}
 	doQuery()
+}
+
+// Test_SingleNodeAttachAndVacuumIntoBlocked tests that no request to the
+// Store can attach a database file, or write the database out to one with
+// VACUUM INTO, and that the Store carries on working afterwards.
+func Test_SingleNodeAttachAndVacuumIntoBlocked(t *testing.T) {
+	s, ln := mustNewStore(t)
+	defer ln.Close()
+
+	if err := s.Open(); err != nil {
+		t.Fatalf("failed to open single-node store: %s", err.Error())
+	}
+	defer s.Close(true)
+	if err := s.Bootstrap(NewServer(s.ID(), s.Addr(), true)); err != nil {
+		t.Fatalf("failed to bootstrap single-node store: %s", err.Error())
+	}
+	if _, err := s.WaitForLeader(10 * time.Second); err != nil {
+		t.Fatalf("Error waiting for leader: %s", err)
+	}
+
+	_, _, err := s.Execute(context.Background(), executeRequestFromStrings([]string{
+		`CREATE TABLE foo (id INTEGER NOT NULL PRIMARY KEY, name TEXT)`,
+		`INSERT INTO foo(name) VALUES("fiona")`,
+	}, false, false))
+	if err != nil {
+		t.Fatalf("failed to execute on single node: %s", err.Error())
+	}
+
+	target := filepath.Join(t.TempDir(), "target.db")
+
+	for _, tt := range []struct {
+		sql string
+		exp string
+	}{
+		{fmt.Sprintf("ATTACH DATABASE '%s' AS other", target), "not authorized"},
+		{fmt.Sprintf("VACUUM INTO '%s'", target), "authorization denied"},
+	} {
+		// As a write, which goes through the Raft log.
+		er, _, err := s.Execute(context.Background(), executeRequestFromString(tt.sql, false, false))
+		if err != nil {
+			t.Fatalf("%s: failed to execute on single node: %s", tt.sql, err.Error())
+		}
+		if len(er) != 1 {
+			t.Fatalf("%s: expected 1 execute result, got %d", tt.sql, len(er))
+		}
+		if got := er[0].GetE().GetError(); got != tt.exp {
+			t.Fatalf("%s: expected execute error %q, got %q", tt.sql, tt.exp, got)
+		}
+
+		// As a read, which does not.
+		qr := queryRequestFromString(tt.sql, false, false, false)
+		qr.Level = proto.ConsistencyLevel_NONE
+		rows, _, _, err := s.Query(context.Background(), qr)
+		if err != nil {
+			t.Fatalf("%s: failed to query single node: %s", tt.sql, err.Error())
+		}
+		if len(rows) != 1 {
+			t.Fatalf("%s: expected 1 query result, got %d", tt.sql, len(rows))
+		}
+		if got := rows[0].GetError(); got != tt.exp {
+			t.Fatalf("%s: expected query error %q, got %q", tt.sql, tt.exp, got)
+		}
+
+		// As a unified request.
+		eqr := executeQueryRequestFromString(tt.sql, proto.ConsistencyLevel_WEAK, false, false, false)
+		resp, _, _, err := s.Request(context.Background(), eqr)
+		if err != nil {
+			t.Fatalf("%s: failed to request on single node: %s", tt.sql, err.Error())
+		}
+		if len(resp) != 1 {
+			t.Fatalf("%s: expected 1 request result, got %d", tt.sql, len(resp))
+		}
+		got := resp[0].GetQ().GetError()
+		if e := resp[0].GetE(); e != nil {
+			got = e.GetError()
+		}
+		if got != tt.exp {
+			t.Fatalf("%s: expected request error %q, got %q", tt.sql, tt.exp, got)
+		}
+
+		if fsutil.PathExists(target) {
+			t.Fatalf("%s: file created at %s", tt.sql, target)
+		}
+	}
+
+	// The database is unharmed, and a plain VACUUM still works.
+	if _, _, err := s.Execute(context.Background(), executeRequestFromString(`VACUUM`, false, false)); err != nil {
+		t.Fatalf("failed to execute VACUUM on single node: %s", err.Error())
+	}
+	qr := queryRequestFromString("SELECT COUNT(*) FROM foo", false, true, false)
+	qr.Level = proto.ConsistencyLevel_STRONG
+	r, _, _, err := s.Query(context.Background(), qr)
+	if err != nil {
+		t.Fatalf("failed to query single node: %s", err.Error())
+	}
+	if exp, got := `[{"columns":["COUNT(*)"],"types":["integer"],"values":[[1]]}]`, asJSON(r); exp != got {
+		t.Fatalf("unexpected results for query\nexp: %s\ngot: %s", exp, got)
+	}
 }
 
 func Test_SingleNodeExplicitVacuumOK_Stress(t *testing.T) {

@@ -318,6 +318,8 @@ type Service struct {
 
 	BuildInfo map[string]any
 
+	EnablePprof bool // Whether pprof information is served over HTTP.
+
 	logger *log.Logger
 }
 
@@ -767,22 +769,19 @@ func (s *Service) handleSQLAnalyze(w http.ResponseWriter, r *http.Request, qp Qu
 		}()
 		res.Original = sqlStr
 
-		parsed, err := rsql.NewParser(strings.NewReader(sqlStr)).ParseStatement()
+		parsed, err := rsql.NewParser(strings.NewReader(sqlStr)).ParseStatements()
 		if err != nil {
 			res.Error = err.Error()
 			return res, nil
 		}
 
-		rewriter := sql.NewRewriter()
-		rewriter.RewriteRand = rwRand
-		rewriter.RewriteTime = rwTime
-		rwStmt, _, _, err := rewriter.Do(parsed)
+		rwSQL, _, _, err := sql.RewriteAll(parsed, rwRand, rwTime)
 		if err != nil {
 			res.Error = err.Error()
 			return res, nil
 		}
 
-		res.Rewritten = rwStmt.String()
+		res.Rewritten = rwSQL
 		return res, nil
 	}
 
@@ -1785,6 +1784,12 @@ func (s *Service) handleExpvar(w http.ResponseWriter, r *http.Request, qp QueryP
 	fmt.Fprintf(w, "{\n")
 	first := true
 	expvar.Do(func(kv expvar.KeyValue) {
+		if kv.Key == "cmdline" {
+			// The expvar package always publishes the command line used to
+			// launch the process. It is never served, as it may reveal
+			// details of the node's configuration.
+			return
+		}
 		if qp.Key() != "" && qp.Key() != kv.Key {
 			return
 		}
@@ -1797,8 +1802,14 @@ func (s *Service) handleExpvar(w http.ResponseWriter, r *http.Request, qp QueryP
 	fmt.Fprintf(w, "\n}\n")
 }
 
-// handlePprof serves pprof information over HTTP.
+// handlePprof serves pprof information over HTTP, if enabled. If it is not
+// enabled the pprof paths do not exist as far as any client can tell.
 func (s *Service) handlePprof(w http.ResponseWriter, r *http.Request) {
+	if !s.EnablePprof {
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+
 	if !s.CheckRequestPerm(r, auth.PermStatus) {
 		w.WriteHeader(http.StatusUnauthorized)
 		return

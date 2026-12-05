@@ -624,6 +624,9 @@ func (s *Store) Open() (retErr error) {
 	}
 	s.logger.Printf("%d preexisting snapshots present", len(snaps))
 
+	// Are we about to recover a node from a static config?
+	recoveringNode := fsutil.PathExists(s.peersPath)
+
 	// Now, check if the most recent snapshot operation ran to completion
 	// without error and also check if the underlying DB file is unchanged since
 	// that snapshot. It shouldn't be changed -- that would require manual
@@ -632,6 +635,7 @@ func (s *Store) Open() (retErr error) {
 	// scenarios. Anyway if it all looks good we can skip restoring the SQLite
 	// database from the Raft snapshot store because the contents are logically
 	// the same.
+
 	removeDBFiles := true
 	if err := func() error {
 		if snapshotStore.Len() == 0 {
@@ -642,12 +646,16 @@ func (s *Store) Open() (retErr error) {
 			if removeDBFiles {
 				stats.Add(numRestoresStart, 1)
 				s.numSnapshotsStart.Add(1)
-				if err := fsutil.Remove(s.cleanSnapshotPath); err != nil {
-					s.logger.Printf("warning: failed to remove clean snapshot marker file: %s", err)
+				if err := s.discardSnapshotBaseline(); err != nil {
+					s.logger.Printf("warning: %s", err)
 				}
 			}
 		}()
 
+		if recoveringNode {
+			s.logger.Printf("node recovery requested so full restore needed, ignoring snapshots")
+			return nil
+		}
 		if !fsutil.PathExists(s.cleanSnapshotPath) {
 			return nil
 		}
@@ -774,7 +782,7 @@ func (s *Store) Open() (retErr error) {
 	}
 
 	// Request to recover node?
-	if fsutil.PathExists(s.peersPath) {
+	if recoveringNode {
 		s.logger.Printf("attempting node recovery using %s", s.peersPath)
 		config, err := raft.ReadConfigJSON(s.peersPath)
 		if err != nil {
@@ -782,8 +790,8 @@ func (s *Store) Open() (retErr error) {
 		}
 
 		// Recovering a node invalidates any existing SQLite file.
-		if err := fsutil.Remove(s.cleanSnapshotPath); err != nil {
-			return fmt.Errorf("failed to remove clean snapshot file during RecoverNode: %w", err)
+		if err := s.discardSnapshotBaseline(); err != nil {
+			return fmt.Errorf("failed to discard snapshot baseline during RecoverNode: %w", err)
 		}
 		if err = RecoverNode(s.raftDir, s.dbConf, s.logger, s.raftLog,
 			s.boltStore, s.snapshotStore, s.raftTn, config); err != nil {
@@ -792,8 +800,6 @@ func (s *Store) Open() (retErr error) {
 		if err := fsutil.Rename(s.peersPath, s.peersInfoPath); err != nil {
 			return fmt.Errorf("failed to move %s after recovery: %s", s.peersPath, err.Error())
 		}
-		// Recovering a node creates a new snapshot. We need to use it on startup.
-		raftConfig.NoSnapshotRestoreOnStart = false
 		s.logger.Printf("node recovered successfully using %s", s.peersPath)
 		stats.Add(numRecoveries, 1)
 	}
@@ -2696,6 +2702,19 @@ func (s *Store) fsmSnapshot() (fSnap raft.FSMSnapshot, retErr error) {
 		}
 	}()
 
+	// A database file modified outside the control of the Store can only be
+	// captured by a full snapshot, so tell the Snapshot Store one is needed.
+	// Modifying the database outside of rqlite's control is not officially
+	// supported, but the system attempts to handle that case anyway. It remembers
+	// this until a snapshot is actually stored. This must happen here because the
+	// modification can only be detected once: this function records the file's
+	// latest modified time on the way out, whether it succeeds or not.
+	if s.dbModified() {
+		if err := s.snapshotStore.SetDueNext(snapshot.Full); err != nil {
+			return nil, err
+		}
+	}
+
 	startT := time.Now()
 	defer func() {
 		if retErr != nil && retErr != ErrNoWALToSnapshot {
@@ -2729,7 +2748,7 @@ func (s *Store) fsmSnapshot() (fSnap raft.FSMSnapshot, retErr error) {
 		}
 	}
 
-	dueNext, err := s.snapshotDueNext()
+	dueNext, err := s.snapshotStore.DueNext()
 	if err != nil {
 		return nil, err
 	}
@@ -2753,6 +2772,14 @@ func (s *Store) fsmSnapshot() (fSnap raft.FSMSnapshot, retErr error) {
 		//
 		// A failed FULL snapshot is always retryable, since we're looking to capture
 		// the entire database. So return the error and Raft will retry.
+		//
+		// A full snapshot is a new baseline, so nothing which describes the database
+		// in terms of earlier snapshots can be allowed to outlive it. In particular any
+		// WAL left staged by an earlier failed incremental snapshot must never be
+		// packaged on top of it.
+		if err := s.discardSnapshotBaseline(); err != nil {
+			return nil, err
+		}
 		if meta, _, err := s.checkpointer.Checkpoint(nil, truncateTimeout); err != nil {
 			return nil, fmt.Errorf("checkpoint failed during full snapshot: %w", err)
 		} else if !meta.Success() {
@@ -2930,9 +2957,11 @@ func (s *Store) fsmRestore(rc io.ReadCloser) (retErr error) {
 	}
 
 	// Any existing SQLite file is about to be invalid, so mark that we can't
-	// fast-restart with it.
-	if err := fsutil.Remove(s.cleanSnapshotPath); err != nil {
-		return fmt.Errorf("failed to remove clean snapshot file: %w", err)
+	// fast-restart with it. Any WAL left staged by an earlier failed incremental
+	// snapshot was made from that file too, and must never be packaged on top
+	// of the database being installed.
+	if err := s.discardSnapshotBaseline(); err != nil {
+		return err
 	}
 
 	// We're about to enter a point of no return. We're going to swap in the incoming
@@ -3190,6 +3219,21 @@ func (s *Store) selfLeaderChange(leader bool) {
 	}
 }
 
+// discardSnapshotBaseline removes everything on disk which describes the SQLite
+// database in terms of the snapshots in the Snapshot Store: the clean-snapshot
+// marker file, and any WAL files staged for the next incremental snapshot. It
+// must be called before a new full image of the database becomes the baseline,
+// whether that image is captured by a full snapshot or installed by a restore.
+func (s *Store) discardSnapshotBaseline() error {
+	if err := fsutil.Remove(s.cleanSnapshotPath); err != nil {
+		return fmt.Errorf("failed to remove clean snapshot file: %w", err)
+	}
+	if err := fsutil.RemoveAll(s.walStagingDir); err != nil {
+		return fmt.Errorf("failed to remove WAL staging directory: %w", err)
+	}
+	return nil
+}
+
 // createSnapshotFingerprint writes the clean-snapshot marker file, recording the
 // state of the SQLite file on disk along with the index and term of the snapshot
 // that file corresponds to.
@@ -3315,17 +3359,6 @@ func (s *Store) doAutoOptimize() error {
 	stats.Add(numAutoOptimizes, 1)
 	s.numAutoOptimizes++
 	return s.setKeyTime(lastOptimizeTimeKey, time.Now())
-}
-
-func (s *Store) snapshotDueNext() (snapshot.Type, error) {
-	dueNext, err := s.snapshotStore.DueNext()
-	if err != nil {
-		return snapshot.Full, err
-	}
-	if dueNext == snapshot.Full || s.dbModified() {
-		return snapshot.Full, nil
-	}
-	return snapshot.Incremental, nil
 }
 
 // resolveAutoLevel maps AUTO read consistency level to the right level. If the level is not

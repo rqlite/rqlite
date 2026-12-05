@@ -1,6 +1,38 @@
-## v10.7.5 (unreleased)
+## v10.8.2 (unreleased)
 ### Implementation changes and bug fixes
-- [PR #3072](https://github.com/rqlite/rqlite/pull/3072): Join may only replace a node of the same suffrage.
+- [PR #3105](https://github.com/rqlite/rqlite/pull/3105): Upgrade rqlite SQLite driver to v1.58.0.
+- [PR #3102](https://github.com/rqlite/rqlite/pull/3102): Use consistent naming style for Protobuf fields.
+- [PR #3109](https://github.com/rqlite/rqlite/pull/3109): Do not supress errors if _Snapshot Store_ is unavailable. Fixes issue [#3106](https://github.com/rqlite/rqlite/issues/3106). Thanks @denyszhak
+- [PR #3110](https://github.com/rqlite/rqlite/pull/3110): Rewrite every statement in a multi-statement string, instead of dropping all but the first. Thanks @rohanpadhye
+
+## v10.8.1 (November 28th 2026)
+This release further restricts the use of `ATTACH` and `VACUUM INTO` so that users with _execute_ permission cannot use those commands to access files outside the database. This change represents important security-related hardening and upgrading is recommended.
+
+### Implementation changes and bug fixes
+- [PR #3088](https://github.com/rqlite/rqlite/pull/3088): Remove unused `VacuumInto()` from the database layer.
+- [PR #3089](https://github.com/rqlite/rqlite/pull/3089): Use rqlite gosqlite3 fork directly.
+- [PR #3090](https://github.com/rqlite/rqlite/pull/3090): Upgrade rqlite sqlite3 driver to 1.56.
+- [PR #3091](https://github.com/rqlite/rqlite/pull/3091): Block `ATTACH DATABASE` and `VACUUM INTO` so that no statement can read or create a file outside the database.
+
+## v10.8.0 (November 26th 2026)
+_If you access rqlite pprof data you should read these release notes._
+
+This release disables [pprof](https://pkg.go.dev/net/http/pprof) output by default, requiring a new command-line flag to be passed to enable it. It also removes command-line information from the [expvar](https://pkg.go.dev/expvar) output. Both categories of information could be considered sensitive, so this release restricts access by default.
+
+### New features
+- [PR #3084](https://github.com/rqlite/rqlite/pull/3084): Add `-http-pprof` command-line flag. pprof information is no longer served over HTTP unless this flag is set.
+
+### Implementation changes and bug fixes
+- [PR #3085](https://github.com/rqlite/rqlite/pull/3085): Remove the node's command line from the `/debug/vars` output.
+
+## v10.7.5 (November 23rd 2026)
+This release addresses a [moderate severity security issue](https://github.com/rqlite/rqlite/security/advisories/GHSA-rp9c-44g4-v8m3). If you use [authentication](https://rqlite.io/docs/guides/security/) with [read-replica nodes](https://rqlite.io/docs/clustering/read-replicas/) you should upgrade to this release.
+
+### Implementation changes and bug fixes
+- [PR #3069](https://github.com/rqlite/rqlite/pull/3069): Persist detection of modified database via _FULL snapshot needed_ file, which persists until FULL snapshot completes.
+- [PR #3068](https://github.com/rqlite/rqlite/pull/3068): A recovering node will never restore from snapshotted state so skip checksum checks.
+- [PR #3067](https://github.com/rqlite/rqlite/pull/3067): Discard any staged WAL files when the database is fully replaced by a load, boot, or restore. Thanks @clarkmcc
+- [PR #3072](https://github.com/rqlite/rqlite/pull/3072): Join may only replace a node of the same suffrage. Thanks @zachariah-mithani
 - [PR #3075](https://github.com/rqlite/rqlite/pull/3075): Join may replace at most one existing node.
 
 ## v10.7.4 (November 19th 2026)
@@ -130,10 +162,10 @@ This release also addresses a security issue related to Authentication files. A 
 ### Implementation changes and bug fixes
 - [PR #2956](https://github.com/rqlite/rqlite/pull/2956): Misconfigured auth file could transfer permissions to a second username.
 - [PR #2862](https://github.com/rqlite/rqlite/pull/2862), [PR #2863](https://github.com/rqlite/rqlite/pull/2863), [PR #2866](https://github.com/rqlite/rqlite/pull/2866): Upgrade dependencies via `go get`.
-- [PR #2887](https://github.com/rqlite/rqlite/pull/2886): Read-lock _cluster_ attributes before returning via `Stats`.
+- [PR #2887](https://github.com/rqlite/rqlite/pull/2887): Read-lock _cluster_ attributes before returning via `Stats`.
 - [PR #2954](https://github.com/rqlite/rqlite/pull/2954): Remove unused code from `proxy` object.
 - [PR #2941](https://github.com/rqlite/rqlite/pull/2941): Copy buffer when passing back (deprecated) load-chunk.
-- [PR #2984](https://github.com/rqlite/rqlite/pull/2984): Simplify `ZipHasSubdirectories` condition.
+- [PR #2894](https://github.com/rqlite/rqlite/pull/2894): Simplify `ZipHasSubdirectories` condition.
 - [PR #2908](https://github.com/rqlite/rqlite/pull/2908): rqlite shell requires node ID for _promote_ and _demote_.
 - [PR #2904](https://github.com/rqlite/rqlite/pull/2904): rqlite shell closes redirect responses and check for Location header.
 - [PR #2881](https://github.com/rqlite/rqlite/pull/2881): Remove no-op reslicing in DB query row loop.
@@ -222,7 +254,7 @@ If you run a cluster where the Raft port is accessible by other systems you shou
 - [PR #2808](https://github.com/rqlite/rqlite/pull/2808): Bump generation ID if snapshot IDs collide. Fixes issue [#2746](https://github.com/rqlite/rqlite/issues/2746). Thanks @rohanpadhye
 - [PR #2810](https://github.com/rqlite/rqlite/pull/2810): Snapshots can be filtered by term and index.
 - [PR #2811](https://github.com/rqlite/rqlite/pull/2811): Upgrade dependencies.
-- [PR #2811](https://github.com/rqlite/rqlite/pull/2811): Add support for _File_ Renaming and Removing with retries.
+- [PR #2814](https://github.com/rqlite/rqlite/pull/2814): Add support for _File_ Renaming and Removing with retries.
 - [PR #2816](https://github.com/rqlite/rqlite/pull/2816): Replace standard library with fsutil.
 - [PR #2817](https://github.com/rqlite/rqlite/pull/2817): File _Rename_ and _Remove_ are retried, addressing possible errors on Windows. Fixes issue [#2813](https://github.com/rqlite/rqlite/issues/2813). Thanks @orrery-dev
 - [PR #2812](https://github.com/rqlite/rqlite/pull/2812): Keep snapshot ordering correct regardless of clock. Fixes issue [#2809](https://github.com/rqlite/rqlite/issues/2809). Thanks @goingforstudying-ctrl, @rohanpadhye
@@ -261,7 +293,7 @@ This release moves the build process for binaries to Go 1.27.
 - [PR #2788](https://github.com/rqlite/rqlite/pull/2788): Reject incomplete snapshot headers.
 - [PR #2789](https://github.com/rqlite/rqlite/pull/2789): Validate restore database header.
 - [PR #2790](https://github.com/rqlite/rqlite/pull/2790): Only reap a sole full snapshot if it has zero WALs.
-- [PR #2790](https://github.com/rqlite/rqlite/pull/2793): Keep database dumps consistent during writes to the database.
+- [PR #2793](https://github.com/rqlite/rqlite/pull/2793): Keep database dumps consistent during writes to the database.
 - [PR #2792](https://github.com/rqlite/rqlite/pull/2792): Roll back DB Requests on statement-prepare errors.
 
 ## v10.3.2 (September 7th 2026)
@@ -293,7 +325,7 @@ This release moves the build process for binaries to Go 1.27.
 - [PR #2732](https://github.com/rqlite/rqlite/pull/2732): Bump google.golang.org/grpc from 1.81.1 to 1.82.1.
 - [PR #2735](https://github.com/rqlite/rqlite/pull/2735): Enable "Section" in command-line flags configuration.
 - [PR #2742](https://github.com/rqlite/rqlite/pull/2742): `go mod` dependency updates, including updating SQLite to 3.53.4.
-- [PR #2743](https://github.com/rqlite/rqlite/pull/2735): ABL for end-to-end tests.
+- [PR #2743](https://github.com/rqlite/rqlite/pull/2743): ABL for end-to-end tests.
 - [PR #2715](https://github.com/rqlite/rqlite/pull/2715), [PR #2716](https://github.com/rqlite/rqlite/pull/2716), [PR #2733](https://github.com/rqlite/rqlite/pull/2733),  [PR #2748](https://github.com/rqlite/rqlite/pull/2748): Add infra for pushing OTLP metrics to an OpenTelemetry Collector.
 - [PR #2741](https://github.com/rqlite/rqlite/pull/2741), [PR #2745](https://github.com/rqlite/rqlite/pull/2745): Add query logging at database level. Thanks @karangupta982
 - [PR #2751](https://github.com/rqlite/rqlite/pull/2751): Add _CopyDir_ functionality to file utils.
@@ -403,7 +435,7 @@ This release moves the build process for binaries to Go 1.27.
 ## v10.0.0 (April 27th 2026)
 
 ### What's new in this release?
-v10 introduces significantly improves **clustering, data integrity guarantees, and makes managing rqlite easier**.
+v10 significantly improves **clustering and data integrity guarantees**, and makes rqlite easier to manage.
 
 This release introduces a major improvement to the **Raft [_Snapshot and Log Truncation_](https://youtu.be/8XbxQ1Epi5w?t=492) process**. Previously, a Snapshot stream to a Follower would block the Leader from taking new Snapshots. Normally a subsequent retry of the snapshot operation would succeed, but a persistently slow Follower that kept requiring Snapshots could starve the Leader entirely. With v10, Snapshotting on the Leader is no longer blocked by any other operation happening in the _Snapshot Store_, including streaming a pre-existing snapshot to a Follower.
 
@@ -427,7 +459,7 @@ There are no breaking API changes in this release, nor any changes to how cluste
 - [PR #2480](https://github.com/rqlite/rqlite/pull/2480), [PR #2482](https://github.com/rqlite/rqlite/pull/2482), [PR #2487](https://github.com/rqlite/rqlite/pull/2487), [PR #2559](https://github.com/rqlite/rqlite/pull/2559): Add built-in web application for working with rqlite, including running queries. Application is served at `/console`.
 - [PR #2497](https://github.com/rqlite/rqlite/pull/2497): rqlite shell supports specifying trailing logs for a `.snapshot` operation.
 - [PR #2520](https://github.com/rqlite/rqlite/pull/2520): Support user-triggered Snapshot reaping, including add an associated rqlite shell command.
-- [PR #2525](https://github.com/rqlite/rqlite/pull/2525): Add on/off control for inter-node snapshot transfer compression. Compression is off by default.
+- [PR #2525](https://github.com/rqlite/rqlite/pull/2525): Add `-compress-snap-transport` to enable inter-node snapshot transfer compression. Compression is off by default.
 - [PR #2532](https://github.com/rqlite/rqlite/pull/2532): Add `-raft-commit-timeout` to allow control of this Raft config option.
 - [PR #2558](https://github.com/rqlite/rqlite/pull/2558): Add new commands to the rqlite shell.
 - [PR #2583](https://github.com/rqlite/rqlite/pull/2583): Queries support configurable retries.
@@ -450,7 +482,7 @@ There are no breaking API changes in this release, nor any changes to how cluste
 - [PR #2493](https://github.com/rqlite/rqlite/pull/2493): Upgrade SQL parser.
 - [PR #2494](https://github.com/rqlite/rqlite/pull/2494): Rename `snapshot.ExtractDatabase` to `snapshot.Restore`.
 - [PR #2495](https://github.com/rqlite/rqlite/pull/2495): Use zstd compression for snapshot transfer.
-- [PR #2496](https://github.com/rqlite/rqlite/pull/2496): Add snapshot transfer compression enable flag. Defaults to on.
+- [PR #2496](https://github.com/rqlite/rqlite/pull/2496): Add Store-level control for snapshot transfer compression.
 - [PR #2498](https://github.com/rqlite/rqlite/pull/2498): Calculate and store WAL CRCs during incremental snapshotting.
 - [PR #2499](https://github.com/rqlite/rqlite/pull/2499): Ensure Snapshot Reaping doesn't starve.
 - [PR #2501](https://github.com/rqlite/rqlite/pull/2501): Remove Noop Snapshot support, return error when no WAL data available.
@@ -764,7 +796,7 @@ Upgrading from the 8.x series is seamless. It is highly recommended that you upg
 - [PR #2288](https://github.com/rqlite/rqlite/pull/2288): Ensure sensible CDC defaults.
 - [PR #2292](https://github.com/rqlite/rqlite/pull/2292): Improve end-to-end CDC testing.
 - [PR #2297](https://github.com/rqlite/rqlite/pull/2297): Record commit timestamp for CDC events.
-- [PR #2298](https://github.com/rqlite/rqlite/pull/2298), [PR #2299](https://github.com/rqlite/rqlite/pull/2299), [PR #2300](https://github.com/rqlite/rqlite/pull/2301), [PR #2301](https://github.com/rqlite/rqlite/pull/2301): CDC regex filtering for table names.
+- [PR #2298](https://github.com/rqlite/rqlite/pull/2298), [PR #2299](https://github.com/rqlite/rqlite/pull/2299), [PR #2300](https://github.com/rqlite/rqlite/pull/2300), [PR #2301](https://github.com/rqlite/rqlite/pull/2301): CDC regex filtering for table names.
 - [PR #2307](https://github.com/rqlite/rqlite/pull/2307): Add `SyncChannels` synchronization primitive.
 - [PR #2308](https://github.com/rqlite/rqlite/pull/2308): Correctly implement Batching Queue flushing.
 - [PR #2309](https://github.com/rqlite/rqlite/pull/2309): Integrate Store Snapshotting and CDC Service.
@@ -1238,7 +1270,7 @@ There are no functional changes to rqlite in this release, but it does improve t
 ## v8.29.0 (August 23rd 2024)
 This release adds more extensions to the Docker image, as well as improving management of those extensions.
 ### New features
-- [PR #1859](https://github.com/rqlite/rqlite/pull/1859), [PR #1860](https://github.com/rqlite/rqlite/pull/1864), [PR #1860](https://github.com/rqlite/rqlite/pull/1864): `-extensions-path` supports multiple comma-delimited paths.
+- [PR #1859](https://github.com/rqlite/rqlite/pull/1859), [PR #1860](https://github.com/rqlite/rqlite/pull/1860), [PR #1864](https://github.com/rqlite/rqlite/pull/1864): `-extensions-path` supports multiple comma-delimited paths.
 - [PR #1868](https://github.com/rqlite/rqlite/pull/1868): Support `CUSTOM_SQLITE_EXTENSIONS_PATH` in Docker image.
 
 ### Implementation changes and bug fixes
@@ -1305,7 +1337,7 @@ There are no changes in this release relative to v8.26.4, but now the [Linux rel
 ## v8.26.4 (July 3rd 2024)
 ### Implementation changes and bug fixes
 - [PR #1826](https://github.com/rqlite/rqlite/pull/1826): Simplify CAS implementation.
-- [PR #1827](https://github.com/rqlite/rqlite/pull/1826): Add more 7.x-to-8.x upgrade logging.
+- [PR #1827](https://github.com/rqlite/rqlite/pull/1827): Add more 7.x-to-8.x upgrade logging.
 - [PR #1828](https://github.com/rqlite/rqlite/pull/1828): Perform more cleanup if upgrade from 7.x fails.
 
 ## v8.26.3 (July 1st 2024)
@@ -1507,14 +1539,14 @@ This release enhances the `/readyz` check, giving you more information about nod
 
 ### Implementation changes and bug fixes
 - [PR #1670](https://github.com/rqlite/rqlite/pull/1670): Improve error message when query on remote node fails.
-- [PR #1671](https://github.com/rqlite/rqlite/pull/1670): Minor optimizations to Unified Request processing.
+- [PR #1671](https://github.com/rqlite/rqlite/pull/1671): Minor optimizations to Unified Request processing.
 - [PR #1674](https://github.com/rqlite/rqlite/pull/1674): Small refactor of _Stale Reads_ check.
 - [PR #1675](https://github.com/rqlite/rqlite/pull/1675): Use `atomic.Uint64` instead of Mutexes for Store indexes.
 
 ## v8.19.0 (February 3rd 2024)
 This release allows you to set a maximum amount of a time a query will run. If the query does not complete within the set time, an error will be returned.
 ### New features
-- [PR #1666](https://github.com/rqlite/rqlite/pull/1667), [PR #1667](https://github.com/rqlite/rqlite/pull/1667), [PR #1669](https://github.com/rqlite/rqlite/pull/1669): Support timing out if query doesn't finish within specified interval. Fixes issue [#1657](https://github.com/rqlite/rqlite/issues/1657). Thanks @mauri870
+- [PR #1666](https://github.com/rqlite/rqlite/pull/1666), [PR #1667](https://github.com/rqlite/rqlite/pull/1667), [PR #1669](https://github.com/rqlite/rqlite/pull/1669): Support timing out if query doesn't finish within specified interval. Fixes issue [#1657](https://github.com/rqlite/rqlite/issues/1657). Thanks @mauri870
 
 ### Implementation changes and bug fixes
 - [PR #1665](https://github.com/rqlite/rqlite/pull/1665): Minor improvements to `random` module.
@@ -1785,7 +1817,7 @@ Release v8.0.6 protects against a malformed database being loaded as a result of
 ## v8.0.4 (December 12th 2023)
 ### Implementation changes and bug fixes
 - [PR #1471](https://github.com/rqlite/rqlite/pull/1471), [PR #1472](https://github.com/rqlite/rqlite/pull/1472): Refactor query parameters into own code.
-- [PR #1473](https://github.com/rqlite/rqlite/pull/1471): `go mod` updates.
+- [PR #1473](https://github.com/rqlite/rqlite/pull/1473): `go mod` updates.
 - [PR #1478](https://github.com/rqlite/rqlite/pull/1478): Upgrade Go to 1.21 in `go.mod`. Fixes [issue #1476](https://github.com/rqlite/rqlite/issues/1476).
 - [PR #1475](https://github.com/rqlite/rqlite/pull/1475): Minor rqlite CLI improvements.
 - [PR #1480](https://github.com/rqlite/rqlite/pull/1480): Don't completely truncate the log, due to apparent unsigned overflow issues in Raft log.
@@ -1799,8 +1831,8 @@ Release v8.0.6 protects against a malformed database being loaded as a result of
 ## v8.0.2 (December 10th 2023)
 Fix an edge case related to Raft Snapshotting when a chunked load is in progress at the same time.
 ### Implementation changes and bug fixes
-- [PR #1456](https://github.com/rqlite/rqlite/pull/1459): Standardize on chunk size.
-- [PR #1456](https://github.com/rqlite/rqlite/pull/1459): Set `TrailingLogs=0` to truncate log during user-initiated Snapshotting.
+- [PR #1459](https://github.com/rqlite/rqlite/pull/1459): Standardize on chunk size.
+- [PR #1460](https://github.com/rqlite/rqlite/pull/1460): Set `TrailingLogs=0` to truncate log during user-initiated Snapshotting.
 - [PR #1462](https://github.com/rqlite/rqlite/pull/1462): Refactor redirect logic in HTTP service.
 - [PR #1463](https://github.com/rqlite/rqlite/pull/1463): Synchronize Snapshotting and chunked loading.
 - [PR #1464](https://github.com/rqlite/rqlite/pull/1464): Handle snapshotting of empty WAL files.
@@ -1845,14 +1877,14 @@ Important things to note if you decide to upgrade an existing 7.x system:
 - [PR #1452](https://github.com/rqlite/rqlite/pull/1452): Support optional `VACUUM` of requested backup SQLite file.
   
 ### Implementation changes and bug fixes
-- [PR #1368](https://github.com/rqlite/rqlite/pull/1374): Switch to always-on expvar and pprof.
+- [PR #1374](https://github.com/rqlite/rqlite/pull/1374): Switch to always-on expvar and pprof.
 - [PR #1337](https://github.com/rqlite/rqlite/pull/1337): Store can now load from an io.Reader.
 - [PR #1339](https://github.com/rqlite/rqlite/pull/1339), [PR #1340](https://github.com/rqlite/rqlite/pull/1340), [PR #1341](https://github.com/rqlite/rqlite/pull/1341): Add `LoadRequest` chunker/dechunker.
 - [PR #1343](https://github.com/rqlite/rqlite/pull/1343): Remove previously-obsoleted supported command-line options.
 - [PR #1342](https://github.com/rqlite/rqlite/pull/1342): Integrate chunked-loading, applying to auto-restore from the Cloud.
 - [PR #1347](https://github.com/rqlite/rqlite/pull/1347): Migrate HTTP layer to chunked loading.
 - [PR #1355](https://github.com/rqlite/rqlite/pull/1355): Database layer can run an integrity check.
-- [PR #1385](https://github.com/rqlite/rqlite/pull/1358): Remove support for in-memory databases.
+- [PR #1358](https://github.com/rqlite/rqlite/pull/1358): Remove support for in-memory databases.
 - [PR #1360](https://github.com/rqlite/rqlite/pull/1360): 'go mod' updates, and move to go 1.21.
 - [PR #1369](https://github.com/rqlite/rqlite/pull/1369), [PR #1370](https://github.com/rqlite/rqlite/pull/1370): Use singleton, sync'ed, random source.
 - [PR #1367](https://github.com/rqlite/rqlite/pull/1367): Move to a WAL-based Snapshot store, which unlocks support for much larger data set support.
@@ -2089,7 +2121,7 @@ This release sees the addition of mutual TLS support, and corrects some other is
 ## v7.10.1 (November 11th 2022)
 
 ### Implementation changes and bug fixes
-- [PR #1097](https://github.com/rqlite/rqlite/pull/1097), [PR #1110](https://github.com/rqlite/rqlite/pull/1100): Start HTTP server as soon as possible after launch.
+- [PR #1097](https://github.com/rqlite/rqlite/pull/1097), [PR #1100](https://github.com/rqlite/rqlite/pull/1100): Start HTTP server as soon as possible after launch.
 - [PR #1098](https://github.com/rqlite/rqlite/pull/1098): Bootstrapper doesn't need to know the bootstrap-expect value.
 - [PR #1099](https://github.com/rqlite/rqlite/pull/1099): Add explicit `.exit` option to CLI.
 - [PR #1102](https://github.com/rqlite/rqlite/pull/1102): Use BasicAuth redaction functionality from the standard library.
@@ -2235,7 +2267,7 @@ This release introduces a new automatic clustering approach, known as _Bootstrap
 
 ## v7.0.1 (January 26th 2022)
 ### Implementation changes and bug fixes
-- [PR #957](https://github.com/rqlite/rqlite/pull/971): Correct rqlite command line options in log message.
+- [PR #971](https://github.com/rqlite/rqlite/pull/971): Correct rqlite command line options in log message.
 - [PR #973](https://github.com/rqlite/rqlite/pull/973): Use correct JSON field name for Consul disco scheme
 
 ## v7.0.0 (January 25th 2022)
@@ -2385,7 +2417,7 @@ Systems running earlier 6.x software can be upgraded to this release without doi
 
 ### Implementation changes and bug fixes
 - [PR #863](https://github.com/rqlite/rqlite/pull/863): Add gauge-like metric for Snapshot timings.
-- [PR #854](https://github.com/rqlite/rqlite/pull/864): Use a connection pool for internode communications.
+- [PR #864](https://github.com/rqlite/rqlite/pull/864): Use a connection pool for internode communications.
 - [PR #867](https://github.com/rqlite/rqlite/pull/867): Add cluster status to Status output.
 - [PR #869](https://github.com/rqlite/rqlite/pull/869): Cluster client uses resolved address, and improved status output.
 
@@ -2717,7 +2749,7 @@ _This release adds significant new functionality to the command-line tool, inclu
 - [PR #262](https://github.com/rqlite/rqlite/pull/262): Log GOOS and GOARCH at startup.
 
 ## v3.9.2 (January 14th 2017)
-- [PR #253](https://github.com/rqlite/rqlite/pull/254): Handle nil row returned by SQL execer. Fixes [issue #253](https://github.com/rqlite/rqlite/issues/253).
+- [PR #254](https://github.com/rqlite/rqlite/pull/254): Handle nil row returned by SQL execer. Fixes [issue #253](https://github.com/rqlite/rqlite/issues/253).
 - [PR #258](https://github.com/rqlite/rqlite/pull/258): Remove check that all queries begin with SELECT. Fixes [issue #255](https://github.com/rqlite/rqlite/issues/255).
 
 ## v3.9.1 (December 29th 2016)

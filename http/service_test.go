@@ -332,6 +332,24 @@ func Test_404Routes(t *testing.T) {
 	if resp.StatusCode != 404 {
 		t.Fatalf("failed to get expected 404, got %d", resp.StatusCode)
 	}
+
+	// pprof is not served unless explicitly enabled.
+	for _, path := range []string{
+		"/debug/pprof",
+		"/debug/pprof/",
+		"/debug/pprof/cmdline",
+		"/debug/pprof/profile",
+		"/debug/pprof/symbol",
+		"/debug/pprof/heap",
+	} {
+		resp, err = client.Get(host + path)
+		if err != nil {
+			t.Fatalf("failed to make request")
+		}
+		if resp.StatusCode != 404 {
+			t.Fatalf("failed to get expected 404 for path %s, got %d", path, resp.StatusCode)
+		}
+	}
 }
 
 func Test_405Routes(t *testing.T) {
@@ -423,6 +441,7 @@ func Test_401Routes_NoBasicAuth(t *testing.T) {
 	m := &MockStore{}
 	n := &mockClusterService{}
 	s := New("127.0.0.1:0", m, n, proxy.New(m, n), c)
+	s.EnablePprof = true
 	if err := s.Start(); err != nil {
 		t.Fatalf("failed to start service")
 	}
@@ -468,6 +487,7 @@ func Test_401Routes_BasicAuthBadPassword(t *testing.T) {
 	m := &MockStore{}
 	n := &mockClusterService{}
 	s := New("127.0.0.1:0", m, n, proxy.New(m, n), c)
+	s.EnablePprof = true
 	if err := s.Start(); err != nil {
 		t.Fatalf("failed to start service")
 	}
@@ -515,6 +535,7 @@ func Test_401Routes_BasicAuthBadPerm(t *testing.T) {
 	m := &MockStore{}
 	n := &mockClusterService{}
 	s := New("127.0.0.1:0", m, n, proxy.New(m, n), c)
+	s.EnablePprof = true
 	if err := s.Start(); err != nil {
 		t.Fatalf("failed to start service")
 	}
@@ -3277,7 +3298,7 @@ func Test_SQLAnalyze_MultipleStatements(t *testing.T) {
 	client := &http.Client{}
 
 	resp, err := client.Post(host+"/db/sql", "application/json",
-		strings.NewReader(`["INSERT INTO foo VALUES(RANDOM())", "INSERT INTO bar VALUES(datetime('now'))"]`))
+		strings.NewReader(`["INSERT INTO foo VALUES(RANDOM())", "INSERT INTO bar VALUES(datetime('now'))", "INSERT INTO foo VALUES(RANDOM()); INSERT INTO bar VALUES(1)"]`))
 	if err != nil {
 		t.Fatalf("failed to make request: %s", err)
 	}
@@ -3290,8 +3311,14 @@ func Test_SQLAnalyze_MultipleStatements(t *testing.T) {
 	}
 
 	results := result["results"].([]any)
-	if len(results) != 2 {
-		t.Fatalf("expected 2 results, got %d", len(results))
+	if len(results) != 3 {
+		t.Fatalf("expected 3 results, got %d", len(results))
+	}
+
+	// Every statement in a single string should be present in the output.
+	rewritten := results[2].(map[string]any)["rewritten"].(string)
+	if !regexp.MustCompile(`^INSERT INTO "foo" VALUES \(-?\d+\); INSERT INTO "bar" VALUES \(1\)$`).MatchString(rewritten) {
+		t.Fatalf("expected both statements in the string to be present, got: %s", rewritten)
 	}
 }
 

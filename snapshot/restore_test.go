@@ -150,18 +150,6 @@ func Test_Restore_CorruptWAL(t *testing.T) {
 	if !strings.Contains(err.Error(), "CRC32 mismatch for WAL file 0") {
 		t.Fatalf("expected WAL 0 CRC mismatch error, got: %v", err)
 	}
-
-	// No temporary WAL files should be left behind from the failed restore...
-	// (the existing code doesn't clean up on error, so this is informational
-	// only — we just confirm the restored DB is the unchecksummed DB and not
-	// a checkpointed one.)
-	entries, _ := os.ReadDir(filepath.Dir(dstPath))
-	for _, e := range entries {
-		if strings.HasPrefix(e.Name(), "restore-wal-") {
-			// Clean up in case the test runs in a shared dir.
-			fsutil.Remove(filepath.Join(filepath.Dir(dstPath), e.Name()))
-		}
-	}
 }
 
 // mustBufferStream returns the entire framed snapshot stream produced by

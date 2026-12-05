@@ -11,14 +11,13 @@ import (
 	"github.com/rqlite/rqlite/v10/db/querylog"
 	"github.com/rqlite/rqlite/v10/internal/fsutil"
 
-	"github.com/mattn/go-sqlite3"
+	"github.com/rqlite/go-sqlite3"
 )
 
 // Test_Open_WALRetainedOnClose tests that with the default connection
 // policy the WAL is left in place when the database is closed.
 func Test_Open_WALRetainedOnClose(t *testing.T) {
-	path := mustTempPath()
-	defer fsutil.RemoveAll(path)
+	path := mustTempPath(t)
 	db, err := Open(path, false, true)
 	if err != nil {
 		t.Fatalf("Open failed: %s", err.Error())
@@ -68,8 +67,7 @@ func Test_Open_WALRetainedOnClose(t *testing.T) {
 // Test_Open_CheckpointOnClose tests that a connection policy which enables
 // checkpoint on close removes the WAL when the database is closed.
 func Test_Open_CheckpointOnClose(t *testing.T) {
-	path := mustTempPath()
-	defer fsutil.RemoveAll(path)
+	path := mustTempPath(t)
 	db, err := OpenWithConfig(path, NewConfig(ConnConfig{ChkOnClose: CnkOnCloseModeEnabled}, true))
 	if err != nil {
 		t.Fatalf("OpenWithConfig failed: %s", err.Error())
@@ -96,8 +94,7 @@ func Test_ConnConfig_AutoCheckpointDisabled(t *testing.T) {
 		"checkpoint": {ChkOnClose: CnkOnCloseModeEnabled},
 		"foreignkey": {ForeignKeys: true},
 	} {
-		path := mustTempPath()
-		defer fsutil.RemoveAll(path)
+		path := mustTempPath(t)
 		for _, readOnly := range []bool{ModeReadWrite, ModeReadOnly} {
 			db := sql.OpenDB(cfg.connector(MakeDSN(path, readOnly, false, true)))
 			defer db.Close()
@@ -126,8 +123,7 @@ func Test_ConnConfig_AutoCheckpointDisabled(t *testing.T) {
 func Test_ConnConfig_QueryLogOnly(t *testing.T) {
 	ql := querylog.New(querylog.DefaultConfig())
 
-	path := mustTempPath()
-	defer fsutil.RemoveAll(path)
+	path := mustTempPath(t)
 	db, err := OpenWithConfig(path, NewConfig(ConnConfig{QueryLogger: ql}, true))
 	if err != nil {
 		t.Fatalf("OpenWithConfig failed: %s", err)
@@ -149,8 +145,7 @@ func Test_ConnConfig_QueryLogOnly(t *testing.T) {
 // Verifies that a ConnConfig with nil
 // QueryLogger opens and operates normally without tracing.
 func Test_ConnConfig_NoQueryLog(t *testing.T) {
-	path := mustTempPath()
-	defer fsutil.RemoveAll(path)
+	path := mustTempPath(t)
 	db, err := OpenWithConfig(path, NewConfig(ConnConfig{QueryLogger: nil}, true))
 	if err != nil {
 		t.Fatalf("OpenWithConfig failed: %s", err)
@@ -163,8 +158,7 @@ func Test_ConnConfig_NoQueryLog(t *testing.T) {
 // Test_ConnConfig_NoHooks verifies that a policy with no hooks installs
 // none: writing to a database opened with it fires nothing.
 func Test_ConnConfig_NoHooks(t *testing.T) {
-	path := mustTempPath()
-	defer fsutil.RemoveAll(path)
+	path := mustTempPath(t)
 	db, err := Open(path, false, true)
 	if err != nil {
 		t.Fatalf("Open failed: %s", err)
@@ -206,8 +200,7 @@ func Test_ConnConfig_Hooks(t *testing.T) {
 		},
 	}, true)
 
-	path := mustTempPath()
-	defer fsutil.RemoveAll(path)
+	path := mustTempPath(t)
 	db, err := OpenWithConfig(path, cfg)
 	if err != nil {
 		t.Fatalf("OpenWithConfig failed: %s", err)
@@ -262,8 +255,7 @@ func Test_ConnConfig_PreUpdateHookOptions(t *testing.T) {
 		PreUpdateRowIDsOnly: true,
 	}, true)
 
-	path := mustTempPath()
-	defer fsutil.RemoveAll(path)
+	path := mustTempPath(t)
 	db, err := OpenWithConfig(path, cfg)
 	if err != nil {
 		t.Fatalf("OpenWithConfig failed: %s", err)
