@@ -595,3 +595,52 @@ func Test_JulianDay(t *testing.T) {
 		}
 	}
 }
+
+// Test_MultiStatementString tests that every statement in a string holding
+// more than one statement survives processing, and that each of them is
+// rewritten if necessary, not just the first.
+func Test_MultiStatementString(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		in   string
+		exp  string
+	}{
+		{
+			name: "only first statement rewritten",
+			in:   `INSERT INTO foo(t) VALUES(datetime('now')); INSERT INTO foo(t) VALUES('second')`,
+			exp:  `^INSERT INTO "foo" \("t"\) VALUES \(datetime\([0-9]+\.[0-9]+\)\); INSERT INTO "foo" \("t"\) VALUES \('second'\)$`,
+		},
+		{
+			name: "only last statement rewritten",
+			in:   `INSERT INTO foo(t) VALUES('first'); INSERT INTO foo(t) VALUES(datetime('now'))`,
+			exp:  `^INSERT INTO "foo" \("t"\) VALUES \('first'\); INSERT INTO "foo" \("t"\) VALUES \(datetime\([0-9]+\.[0-9]+\)\)$`,
+		},
+		{
+			name: "all but last statement rewritten",
+			in:   `INSERT INTO foo(n) VALUES(random()); INSERT INTO bar(n) VALUES(random()); INSERT INTO qux(n) VALUES(3)`,
+			exp:  `^INSERT INTO "foo" \("n"\) VALUES \(-?[0-9]+\); INSERT INTO "bar" \("n"\) VALUES \(-?[0-9]+\); INSERT INTO "qux" \("n"\) VALUES \(3\)$`,
+		},
+		{
+			name: "trailing semicolon and empty statements",
+			in:   `INSERT INTO foo(n) VALUES(random());; INSERT INTO foo(n) VALUES(2);`,
+			exp:  `^INSERT INTO "foo" \("n"\) VALUES \(-?[0-9]+\); INSERT INTO "foo" \("n"\) VALUES \(2\)$`,
+		},
+		{
+			name: "nothing to rewrite",
+			in:   `INSERT INTO foo(n) VALUES(1) RETURNING *; INSERT INTO foo(n) VALUES(2)`,
+			exp:  `^INSERT INTO foo\(n\) VALUES\(1\) RETURNING \*; INSERT INTO foo\(n\) VALUES\(2\)$`,
+		},
+	} {
+		stmts := []*proto.Statement{
+			{
+				Sql: tt.in,
+			},
+		}
+		if err := Process(stmts, true, true); err != nil {
+			t.Fatalf("%s: failed to process: %s", tt.name, err)
+		}
+		if !regexp.MustCompile(tt.exp).MatchString(stmts[0].Sql) {
+			t.Fatalf("%s: %s processed as %s, which does not match %s", tt.name, tt.in, stmts[0].Sql, tt.exp)
+		}
+	}
+}

@@ -3660,7 +3660,7 @@ func Test_SQLAnalyze_MultipleStatements(t *testing.T) {
 	client := &http.Client{}
 
 	resp, err := client.Post(host+"/db/sql", "application/json",
-		strings.NewReader(`["INSERT INTO foo VALUES(RANDOM())", "INSERT INTO bar VALUES(datetime('now'))"]`))
+		strings.NewReader(`["INSERT INTO foo VALUES(RANDOM())", "INSERT INTO bar VALUES(datetime('now'))", "INSERT INTO foo VALUES(RANDOM()); INSERT INTO bar VALUES(1)"]`))
 	if err != nil {
 		t.Fatalf("failed to make request: %s", err)
 	}
@@ -3673,8 +3673,14 @@ func Test_SQLAnalyze_MultipleStatements(t *testing.T) {
 	}
 
 	results := result["results"].([]any)
-	if len(results) != 2 {
-		t.Fatalf("expected 2 results, got %d", len(results))
+	if len(results) != 3 {
+		t.Fatalf("expected 3 results, got %d", len(results))
+	}
+
+	// Every statement in a single string should be present in the output.
+	rewritten := results[2].(map[string]any)["rewritten"].(string)
+	if !regexp.MustCompile(`^INSERT INTO "foo" VALUES \(-?\d+\); INSERT INTO "bar" VALUES \(1\)$`).MatchString(rewritten) {
+		t.Fatalf("expected both statements in the string to be present, got: %s", rewritten)
 	}
 }
 

@@ -769,22 +769,19 @@ func (s *Service) handleSQLAnalyze(w http.ResponseWriter, r *http.Request, qp Qu
 		}()
 		res.Original = sqlStr
 
-		parsed, err := rsql.NewParser(strings.NewReader(sqlStr)).ParseStatement()
+		parsed, err := rsql.NewParser(strings.NewReader(sqlStr)).ParseStatements()
 		if err != nil {
 			res.Error = err.Error()
 			return res, nil
 		}
 
-		rewriter := sql.NewRewriter()
-		rewriter.RewriteRand = rwRand
-		rewriter.RewriteTime = rwTime
-		rwStmt, _, _, err := rewriter.Do(parsed)
+		rwSQL, _, _, err := sql.RewriteAll(parsed, rwRand, rwTime)
 		if err != nil {
 			res.Error = err.Error()
 			return res, nil
 		}
 
-		res.Rewritten = rwStmt.String()
+		res.Rewritten = rwSQL
 		return res, nil
 	}
 
