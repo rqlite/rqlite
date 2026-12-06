@@ -14,6 +14,7 @@ import unittest
 
 from certs import x509cert, x509key, caSignedCertExampleDotCom, caSignedKeyExampleDotCom
 from helpers import Node, Cluster, d_, write_random_file, deprovision_node, is_sequence_number, TIMEOUT
+from helpers import DAY, utc_text, local_text, unix_time, julian_day, time_of_day
 
 RQLITED_PATH = os.environ['RQLITED_PATH']
 
@@ -839,6 +840,161 @@ class TestEndToEndSnapRestoreCluster(unittest.TestCase):
       deprovision_node(self.n2)
     if hasattr(self, 'n3'):
       deprovision_node(self.n3)
+
+DATETIME = '%Y-%m-%d %H:%M:%S'
+
+# Timestamps which do not depend on the current time. Each entry is the SQL
+# expression to insert, any parameters it needs, and the value which should
+# be stored.
+FIXED_TIMES = [
+  ("'2024-02-29 12:34:56'", None, '2024-02-29 12:34:56'),
+  ("?", ['2024-02-29 12:34:56'], '2024-02-29 12:34:56'),
+  ("1709210096", None, 1709210096),
+  ("date('2024-02-29 12:34:56')", None, '2024-02-29'),
+  ("time('2024-02-29 12:34:56')", None, '12:34:56'),
+  ("datetime('2024-02-29 12:34:56', '+1 day')", None, '2024-03-01 12:34:56'),
+  ("datetime(1709210096, 'unixepoch')", None, '2024-02-29 12:34:56'),
+  ("unixepoch('2024-02-29 12:34:56')", None, 1709210096),
+  ("julianday('2024-02-29 12:00:00')", None, 2460370),
+  ("strftime('%Y-%m-%dT%H:%M:%fZ', '2024-02-29 12:34:56.789')", None, '2024-02-29T12:34:56.789Z'),
+  ("timediff('2024-02-29 12:34:56', '2024-01-01')", None, '+0000-01-28 12:34:56.000'),
+]
+
+# Timestamps which depend on the current time. Each entry is the SQL expression
+# to insert, any parameters it needs, a function which converts the stored
+# value to Unix time, and the number of seconds the expression truncates the
+# current time to.
+NOW_TIMES = [
+  # The keywords.
+  ("CURRENT_TIMESTAMP", None, utc_text(DATETIME), 1),
+  ("CURRENT_DATE", None, utc_text('%Y-%m-%d'), DAY),
+  ("CURRENT_TIME", None, time_of_day, 1),
+
+  # Each function, given 'now'.
+  ("date('now')", None, utc_text('%Y-%m-%d'), DAY),
+  ("time('now')", None, time_of_day, 1),
+  ("datetime('now')", None, utc_text(DATETIME), 1),
+  ("julianday('now')", None, julian_day, 1),
+  ("unixepoch('now')", None, unix_time, 1),
+  ("strftime('%s', 'now')", None, unix_time, 1),
+  ("strftime('%J', 'now')", None, julian_day, 1),
+  ("strftime('%Y-%m-%dT%H:%M:%fZ', 'now')", None, utc_text('%Y-%m-%dT%H:%M:%S.%fZ'), 1),
+  ("datetime('2000-01-01', timediff('now', '2000-01-01'))", None, utc_text(DATETIME), 1),
+
+  # No time given, which means 'now'.
+  ("datetime()", None, utc_text(DATETIME), 1),
+  ("julianday()", None, julian_day, 1),
+  ("unixepoch()", None, unix_time, 1),
+  ("strftime('%s')", None, unix_time, 1),
+
+  # Modifiers.
+  ("datetime('now', 'subsec')", None, utc_text(DATETIME + '.%f'), 1),
+  ("unixepoch('now', 'subsec')", None, unix_time, 1),
+  ("datetime('now', '+1 day')", None, utc_text(DATETIME, ahead=DAY), 1),
+  ("datetime('now', '-1 hour', '+30 minutes')", None, utc_text(DATETIME, ahead=-1800), 1),
+  ("datetime('now', 'start of day')", None, utc_text(DATETIME), DAY),
+  ("datetime('now', 'localtime')", None, local_text(DATETIME), 1),
+
+  # One expression feeding another.
+  ("datetime(unixepoch('now'), 'unixepoch')", None, utc_text(DATETIME), 1),
+  ("datetime(julianday('now'))", None, utc_text(DATETIME), 1),
+  ("(SELECT datetime('now'))", None, utc_text(DATETIME), 1),
+
+  # 'now' passed as a parameter.
+  ("datetime(?)", ['now'], utc_text(DATETIME), 1),
+  ("datetime(:t)", {'t': 'now'}, utc_text(DATETIME), 1),
+  ("strftime(?, ?)", ['%s', 'now'], unix_time, 1),
+]
+
+class TestEndToEndTimeFunctions(unittest.TestCase):
+  def test_follower_identical_to_leader(self):
+    '''Test that a follower evaluates the current time exactly as the leader did'''
+    self.n0 = Node(RQLITED_PATH, '0')
+    self.n0.start()
+    self.n0.wait_for_leader()
+
+    # The ts column has no type, so every value is stored and returned exactly
+    # as SQLite evaluated it.
+    j = self.n0.execute('CREATE TABLE stamps (id INTEGER NOT NULL PRIMARY KEY, created DATETIME DEFAULT CURRENT_TIMESTAMP, ts)')
+    self.assertEqual(j, d_("{'results': [{}]}"))
+
+    # written has an entry for every row written, in the order written. Each is
+    # the expression inserted, the value which should be stored if it is known,
+    # and otherwise the function and truncation from NOW_TIMES.
+    written = []
+    insert = 'INSERT INTO stamps(ts) VALUES(%s)'
+    start = time.time()
+
+    for expr, params, want in FIXED_TIMES:
+      j = self.n0.execute(insert % expr, params)
+      written.append((expr, want, None, None))
+      self.assertEqual(j, {'results': [{'last_insert_id': len(written), 'rows_affected': 1}]}, expr)
+
+    for expr, params, convert, trunc in NOW_TIMES:
+      j = self.n0.execute(insert % expr, params)
+      written.append((expr, None, convert, trunc))
+      self.assertEqual(j, {'results': [{'last_insert_id': len(written), 'rows_affected': 1}]}, expr)
+
+    # A row which is given no timestamp at all.
+    j = self.n0.execute('INSERT INTO stamps DEFAULT VALUES')
+    written.append(('DEFAULT VALUES', None, None, None))
+    self.assertEqual(j, {'results': [{'last_insert_id': len(written), 'rows_affected': 1}]})
+
+    # The other ways a write can reach the database.
+    expr = "datetime('now')"
+    j = self.n0.execute_queued(insert % expr, wait=True)
+    written.append((expr, None, utc_text(DATETIME), 1))
+    self.assertTrue(is_sequence_number(str(j)))
+
+    j = self.n0.request(insert % expr)
+    written.append((expr, None, utc_text(DATETIME), 1))
+    self.assertEqual(j, {'results': [{'last_insert_id': len(written), 'rows_affected': 1}]})
+
+    end = time.time()
+
+    # Every time which depends on the current time must fall within the period
+    # the rows were written in, once that period is truncated as the time was.
+    def assert_current(t, trunc, msg):
+      earliest = int(start)
+      self.assertGreaterEqual(t, earliest - earliest % trunc, msg)
+      self.assertLessEqual(t, end, msg)
+
+    select = 'SELECT * FROM stamps ORDER BY id'
+    leader = self.n0.query(select)
+    self.assertEqual(leader['results'][0]['columns'], ['id', 'created', 'ts'])
+    rows = leader['results'][0]['values']
+    self.assertEqual(len(rows), len(written))
+    for (id, created, ts), (expr, want, convert, trunc) in zip(rows, written):
+      msg = 'row %d, %s, created=%s, ts=%s' % (id, expr, created, ts)
+      assert_current(utc_text('%Y-%m-%dT%H:%M:%SZ')(created), 1, msg)
+      if convert is None:
+        self.assertEqual(ts, want, msg)
+      else:
+        assert_current(convert(ts), trunc, msg)
+
+    # The follower must get every write from the Raft log, and evaluate each
+    # one itself, rather than be handed a copy of the leader's database.
+    self.assertEqual(self.n0.num_snapshots(), 0)
+
+    # Let the clock move on, so that a follower which evaluated the current
+    # time for itself could not arrive at any time the leader did.
+    time.sleep(1.1)
+
+    self.n1 = Node(RQLITED_PATH, '1')
+    self.n1.start(join=self.n0.RaftAddr())
+    self.n1.wait_for_leader()
+    self.assertTrue(self.n1.is_follower())
+    self.n1.wait_for_fsm_index(self.n0.fsm_index())
+    self.assertEqual(self.n1.num_restores(), 0)
+
+    follower = self.n1.query(select, level='none')
+    self.assertEqual(follower['results'][0]['values'], rows)
+
+  def tearDown(self):
+    if hasattr(self, 'n0'):
+      deprovision_node(self.n0)
+    if hasattr(self, 'n1'):
+      deprovision_node(self.n1)
 
 class TestShutdown(unittest.TestCase):
   def test_cluster_leader_remove_on_shutdown(self):
