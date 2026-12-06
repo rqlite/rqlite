@@ -3,10 +3,12 @@ package db
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"io"
 	"log"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/rqlite/go-sqlite3"
@@ -21,6 +23,15 @@ import (
 type Conn struct {
 	conn   *sql.Conn
 	logger *log.Logger
+
+	// clock sets the time SQLite sees as the current time on this
+	// connection. It is nil if that time cannot be set, which is the case
+	// for every read-only connection.
+	clock *sqlite3.ClockVFS
+
+	release   func() error
+	closeOnce sync.Once
+	closeErr  error
 }
 
 func newConn(conn *sql.Conn, logger *log.Logger) *Conn {
@@ -29,7 +40,13 @@ func newConn(conn *sql.Conn, logger *log.Logger) *Conn {
 
 // Close returns the connection to its pool.
 func (c *Conn) Close() error {
-	return c.conn.Close()
+	c.closeOnce.Do(func() {
+		c.closeErr = c.conn.Close()
+		if c.release != nil {
+			c.closeErr = errors.Join(c.closeErr, c.release())
+		}
+	})
+	return c.closeErr
 }
 
 type execerQueryer interface {
@@ -89,7 +106,7 @@ func (c *Conn) Execute(ctx context.Context, req *command.Request, xTime bool) (a
 		if req.RollbackOnError {
 			// Use a background context here since the original context may have been canceled or hit its deadline,
 			// and we want to ensure the rollback goes through.
-			_, rollbackErr := c.executeStmt(context.Background(), &command.Statement{Sql: "ROLLBACK"}, false, eqer,
+			_, rollbackErr := c.executeStmt(context.Background(), &command.Statement{Sql: "ROLLBACK"}, false, false, eqer,
 				time.Duration(req.DbTimeout))
 			preserveFatalError(&retErr, rollbackErr)
 			return false
@@ -104,7 +121,7 @@ func (c *Conn) Execute(ctx context.Context, req *command.Request, xTime bool) (a
 			continue
 		}
 
-		result, err := c.executeStmt(ctx, stmt, xTime, eqer, time.Duration(req.DbTimeout))
+		result, err := c.executeStmt(ctx, stmt, req.PinTime, xTime, eqer, time.Duration(req.DbTimeout))
 		if err != nil {
 			if handleError(result, err) {
 				continue
@@ -120,7 +137,19 @@ func (c *Conn) Execute(ctx context.Context, req *command.Request, xTime bool) (a
 	return allResults, retErr
 }
 
-func (c *Conn) executeStmt(ctx context.Context, stmt *command.Statement, xTime bool, eq execerQueryer, timeout time.Duration) (res *command.ExecuteQueryResponse, retErr error) {
+// executeStmt runs a single statement which modifies the database. If pinTime
+// is set and the statement carries a timestamp, the statement is run with
+// that timestamp as the time SQLite sees as the current time, to the
+// millisecond.
+func (c *Conn) executeStmt(ctx context.Context, stmt *command.Statement, pinTime, xTime bool, eq execerQueryer, timeout time.Duration) (res *command.ExecuteQueryResponse, retErr error) {
+	if ns := stmt.GetTimestamp().GetUnixNano(); pinTime && ns != 0 && c.clock != nil {
+		// Every node which executes the statement must see the same current
+		// time, so that each stores the same data. That time stays in place
+		// until the statement is done, including while any rows it returns
+		// are read.
+		c.clock.Pin(time.Unix(0, ns))
+		defer c.clock.Unpin()
+	}
 	defer func() {
 		if retErr != nil {
 			retErr = classifyError(rewriteContextTimeout(retErr, ErrExecuteTimeout))
@@ -438,7 +467,16 @@ func (c *Conn) Request(ctx context.Context, req *command.Request, xTime bool) (e
 		}
 
 		if ro {
-			rows, opErr := c.queryStmt(ctx, stmt, xTime, eq)
+			rows, opErr := func() (*command.QueryRows, error) {
+				if ns := stmt.GetTimestamp().GetUnixNano(); req.PinTime && ns != 0 && c.clock != nil {
+					// A query is run with the time its statement carries, as a
+					// write is, so every statement of the request is treated
+					// alike.
+					c.clock.Pin(time.Unix(0, ns))
+					defer c.clock.Unpin()
+				}
+				return c.queryStmt(ctx, stmt, xTime, eq)
+			}()
 			if req.QualifyColumns && rows != nil && rows.Error == "" {
 				if qErr := c.qualifyColumns(stmt.Sql, rows); qErr != nil {
 					if qErr = classifyError(qErr); isFatalError(qErr) {
@@ -452,7 +490,7 @@ func (c *Conn) Request(ctx context.Context, req *command.Request, xTime bool) (e
 				break
 			}
 		} else {
-			result, opErr := c.executeStmt(ctx, stmt, xTime, eq, time.Duration(req.DbTimeout))
+			result, opErr := c.executeStmt(ctx, stmt, req.PinTime, xTime, eq, time.Duration(req.DbTimeout))
 			eqResponse = append(eqResponse, result)
 			if abortOnError(opErr) {
 				break

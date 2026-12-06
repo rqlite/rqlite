@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rqlite/go-sqlite3"
 	command "github.com/rqlite/rqlite/v10/command/proto"
 	"github.com/rqlite/rqlite/v10/internal/fsutil"
 )
@@ -30,6 +31,68 @@ func Test_OpenNonExistentDatabase(t *testing.T) {
 	// Confirm a file was created.
 	if !fsutil.FileExists(path) {
 		t.Fatalf("database file not created at %s", path)
+	}
+}
+
+// Test_Open_WriterClock tests that the write connection of a database is
+// opened with a clock of its own, which is not seen by its read connections
+// or by any other database, and that the clock is removed when the database
+// is closed.
+func Test_Open_WriterClock(t *testing.T) {
+	db, err := Open(mustTempPath(t), false, true)
+	if err != nil {
+		t.Fatalf("error opening database: %s", err.Error())
+	}
+	defer db.Close()
+	other, err := Open(mustTempPath(t), false, true)
+	if err != nil {
+		t.Fatalf("error opening other database: %s", err.Error())
+	}
+	defer other.Close()
+
+	ctx := context.Background()
+	now := func(acquire func(context.Context) (*Conn, error)) string {
+		t.Helper()
+		conn, err := acquire(ctx)
+		if err != nil {
+			t.Fatalf("failed to acquire connection: %s", err.Error())
+		}
+		defer conn.Close()
+		var s string
+		if err := conn.conn.QueryRowContext(ctx, "SELECT datetime('now')").Scan(&s); err != nil {
+			t.Fatalf("failed to query current time: %s", err.Error())
+		}
+		return s
+	}
+
+	const pinned = "2001-09-09 01:46:40"
+	db.writer.clock.Pin(time.Date(2001, 9, 9, 1, 46, 40, 0, time.UTC))
+	if got := now(db.AcquireWriter); got != pinned {
+		t.Fatalf("write connection does not see the pinned time, got %s", got)
+	}
+	if got := now(db.AcquireReader); got == pinned {
+		t.Fatalf("read connection sees the pinned time")
+	}
+	if got := now(other.AcquireWriter); got == pinned {
+		t.Fatalf("write connection of another database sees the pinned time")
+	}
+	db.writer.clock.Unpin()
+	if got := now(db.AcquireWriter); got == pinned {
+		t.Fatalf("write connection still sees the pinned time after unpin")
+	}
+
+	// Once the database is closed, its clock must be gone. If it is, the name
+	// it was registered under can be registered again.
+	name := db.writer.clock.Name()
+	if err := db.Close(); err != nil {
+		t.Fatalf("failed to close database: %s", err.Error())
+	}
+	clock, err := sqlite3.RegisterClockVFS(name)
+	if err != nil {
+		t.Fatalf("clock still registered after database closed: %s", err.Error())
+	}
+	if err := clock.Unregister(); err != nil {
+		t.Fatalf("failed to unregister clock: %s", err.Error())
 	}
 }
 
