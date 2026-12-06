@@ -955,10 +955,11 @@ class TestEndToEndTimeFunctions(unittest.TestCase):
     follower = self.n1.query(select, level='none')
     self.assertEqual(follower, leader)
 
-    # Two nodes can agree on a time which is wrong, since both would be wrong
-    # in the same way. So spot-check that the last two rows, in both columns,
-    # hold a time within a few seconds of what time it actually was when they
-    # were written.
+    # Two nodes can agree on a time which is wrong. If, for example, every node
+    # stored 1970-01-01 00:00:00 as the current time, the check above would
+    # still pass. So spot-check that the last two rows, in both columns, hold a
+    # time within a few seconds of what time it actually was when they were
+    # written.
     j = self.n1.query('SELECT unixepoch(created), unixepoch(ts) FROM stamps WHERE id > %d' % (n - 2), level='none')
     self.assertEqual(len(j['results'][0]['values']), 2)
     for created, ts in j['results'][0]['values']:
