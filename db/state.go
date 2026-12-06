@@ -25,6 +25,9 @@ const (
 	ModeReadOnly = true
 	// ModeReadWrite is the mode to open a database in read-write mode.
 	ModeReadWrite = false
+
+	// NoVFS indicates that node VFS is enabled.
+	NoVFS = ""
 )
 
 var (
@@ -292,8 +295,11 @@ func ValidateExtension(path string) error {
 
 // MakeDSN returns a SQLite DSN for the given path, with the given options.
 // The returned DSN always sets Synchronous=OFF.
-func MakeDSN(path string, readOnly, fkEnabled, walEnabled bool) string {
+func MakeDSN(path, vfs string, readOnly, fkEnabled, walEnabled bool) string {
 	opts := url.Values{}
+	if vfs != "" {
+		opts.Add("vfs", vfs)
+	}
 	if readOnly {
 		opts.Add("mode", "ro")
 		opts.Add("_query_only", "true")

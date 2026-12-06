@@ -153,7 +153,7 @@ func openWriter(cfg *ConnConfig, path string, wal bool, logger *log.Logger) (ret
 	if err != nil {
 		return nil, fmt.Errorf("failed to register clock VFS: %s", err.Error())
 	}
-	dsn := MakeDSN(path, ModeReadWrite, cfg.ForeignKeys, wal) + "&vfs=" + clock.Name()
+	dsn := MakeDSN(path, clock.Name(), ModeReadWrite, cfg.ForeignKeys, wal)
 	sqlDB := sql.OpenDB(cfg.connector(dsn))
 	sqlDB.SetConnMaxLifetime(0)
 	sqlDB.SetMaxOpenConns(1) // Serialize writes on a single connection.
@@ -210,7 +210,7 @@ type readerPool struct {
 // openReaderPool opens the read-only side of the database at path. No
 // connection is made until one is acquired.
 func openReaderPool(cfg *ConnConfig, path string, wal bool, logger *log.Logger) *readerPool {
-	dsn := MakeDSN(path, ModeReadOnly, cfg.ForeignKeys, wal)
+	dsn := MakeDSN(path, NoVFS, ModeReadOnly, cfg.ForeignKeys, wal)
 	sqlDB := sql.OpenDB(cfg.connector(dsn))
 	sqlDB.SetConnMaxIdleTime(30 * time.Second)
 	sqlDB.SetConnMaxLifetime(0)
