@@ -1,5 +1,8 @@
-## v10.8.2 (unreleased)
+## v10.9.0 (unreleased)
+This release makes SQLite date and time functions give the same result on every node in a cluster, and does so without rewriting your SQL. rqlite now sets the time SQLite sees when it executes each statement, so `CURRENT_TIMESTAMP`, `datetime('now')`, and every other way of asking for the current time are evaluated identically on every node. This means a column declared with `DEFAULT CURRENT_TIMESTAMP` now holds the same value on every node, as does a time function which is passed `now` as a parameter. Neither was handled correctly before.
+
 ### New features
+- [PR #3104](https://github.com/rqlite/rqlite/pull/3104), [PR #3114](https://github.com/rqlite/rqlite/pull/3114): Make time functions deterministic by setting SQLite time during statement execution. Fixes issue [#3103](https://github.com/rqlite/rqlite/issues/3103).
 
 ### Implementation changes and bug fixes
 - [PR #3105](https://github.com/rqlite/rqlite/pull/3105): Upgrade rqlite SQLite driver to v1.58.0.
@@ -7,7 +10,6 @@
 - [PR #3109](https://github.com/rqlite/rqlite/pull/3109): Do not supress errors if _Snapshot Store_ is unavailable. Fixes issue [#3106](https://github.com/rqlite/rqlite/issues/3106). Thanks @denyszhak
 - [PR #3110](https://github.com/rqlite/rqlite/pull/3110): Rewrite every statement in a multi-statement string, instead of dropping all but the first. Thanks @rohanpadhye
 - [PR #3113](https://github.com/rqlite/rqlite/pull/3113): Truncate history file before writing it. Thanks @1akashkalita
-- [PR #3104](https://github.com/rqlite/rqlite/pull/3104), [PR #3114](https://github.com/rqlite/rqlite/pull/3114): Make time functions deterministic by setting SQLite time during statement execution. Fixes issue [#3103](https://github.com/rqlite/rqlite/issues/3103).
 
 ## v10.8.1 (November 28th 2026)
 This release further restricts the use of `ATTACH` and `VACUUM INTO` so that users with _execute_ permission cannot use those commands to access files outside the database. This change represents important security-related hardening and upgrading is recommended.
