@@ -41,12 +41,6 @@ If the timestamp field is zero, then no pin/unpin takes place.
 
 Today rqlite also supports disabling time-related rewriting of SQL statements. This should continue to work, but is done by not setting the `pin_time` field of the Request which carries the Statements.
 
-# Testing
-
-There is a new test in the store/ package called Test_MultiNode_TimePinned. It currently fails. It will pass once the ExecuteRequest object has the timestamp field set as needed, and the design above is implemented. That is the first definition of done.
-
-There are other unit tests in the codebase related to time rewriting. Leave them in place for now.
-
 # Decisions
 
 These were settled while planning the implementation.
