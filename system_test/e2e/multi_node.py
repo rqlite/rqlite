@@ -957,7 +957,8 @@ class TestEndToEndTimeFunctions(unittest.TestCase):
 
     # Two nodes can agree on a time which is wrong, since both would be wrong
     # in the same way. So spot-check that the last two rows, in both columns,
-    # hold a time within a few seconds of when they were written.
+    # hold a time within a few seconds of what time it actually was when they
+    # were written.
     j = self.n1.query('SELECT unixepoch(created), unixepoch(ts) FROM stamps WHERE id > %d' % (n - 2), level='none')
     self.assertEqual(len(j['results'][0]['values']), 2)
     for created, ts in j['results'][0]['values']:
