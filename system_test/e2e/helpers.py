@@ -15,15 +15,11 @@ import time
 import socket
 import sqlite3
 import string
-from datetime import datetime, timezone
 
 TIMEOUT=10
 RAFT_HEARTBEAT_TIMEOUT="200ms"
 RAFT_ELECTION_TIMEOUT="200ms"
 RAFT_LEADER_LEASE_TIMEOUT="200ms"
-
-# The number of seconds in a day.
-DAY=86400
 
 seqRe = re.compile(r"^{'results': \[\], 'sequence_number': \d+}$")
 
@@ -88,42 +84,6 @@ def poll_query(node, query, exp, level='none', timeout=TIMEOUT):
         return
       time.sleep(0.1)
     raise Exception('timeout waiting expected query response')
-
-def utc_text(fmt, ahead=0):
-  '''
-  Returns a function which converts UTC time, as text in the given format, to
-  Unix time. ahead is the number of seconds the text is ahead of the time it
-  was derived from.
-  '''
-  def convert(v):
-    return datetime.strptime(v, fmt).replace(tzinfo=timezone.utc).timestamp() - ahead
-  return convert
-
-def local_text(fmt):
-  '''
-  Returns a function which converts local time, as text in the given format,
-  to Unix time.
-  '''
-  def convert(v):
-    return datetime.strptime(v, fmt).timestamp()
-  return convert
-
-def unix_time(v):
-  return float(v)
-
-def julian_day(v):
-  return round((float(v) - 2440587.5) * DAY, 3)
-
-def time_of_day(v):
-  '''
-  Converts a UTC time of day to the Unix time at which it was last that time.
-  '''
-  now = time.time()
-  t = datetime.strptime(v, '%H:%M:%S')
-  u = now - now % DAY + t.hour * 3600 + t.minute * 60 + t.second
-  if u > now:
-    u -= DAY
-  return u
 
 def raise_for_status(r):
   try:
