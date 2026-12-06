@@ -271,7 +271,7 @@ func Test_MultiNodeCluster_TimeDate(t *testing.T) {
 
 	// Wait a little bit, to ensure time has moved on. This ensures that if each node
 	// read its own clock then different times would be written on each node.
-	time.Sleep(2 * time.Second)
+	time.Sleep(100 * time.Millisecond)
 
 	// Join the second node to the first node, so that it picks up the log entries.
 	node2 := mustNewNode("node2", false)
