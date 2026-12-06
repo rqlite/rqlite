@@ -1,5 +1,8 @@
-## v10.8.2 (unreleased)
+## v10.9.0 (unreleased)
+This release significantly improves how rqlite handles SQL which uses [non-deterministic time functions](https://rqlite.io/docs/api/non-deterministic/), such as `datetime('now')`. Instead of rewriting SQL statements rqlite now **records the time at which it receives each statement, and every node has SQLite use that time when it executes the statement**, so the current time evaluates to exactly the same value across the cluster. In addition to keeping all previous time behaviour in place, schema defaults such as `DEFAULT CURRENT_TIMESTAMP` are now set correctly too, holding the same value on every node.
+
 ### New features
+- [PR #3104](https://github.com/rqlite/rqlite/pull/3104), [PR #3114](https://github.com/rqlite/rqlite/pull/3114): Make time functions deterministic by setting SQLite time during statement execution. Fixes issue [#3103](https://github.com/rqlite/rqlite/issues/3103).
 
 ### Implementation changes and bug fixes
 - [PR #3105](https://github.com/rqlite/rqlite/pull/3105): Upgrade rqlite SQLite driver to v1.58.0.
@@ -7,7 +10,6 @@
 - [PR #3109](https://github.com/rqlite/rqlite/pull/3109): Do not supress errors if _Snapshot Store_ is unavailable. Fixes issue [#3106](https://github.com/rqlite/rqlite/issues/3106). Thanks @denyszhak
 - [PR #3110](https://github.com/rqlite/rqlite/pull/3110): Rewrite every statement in a multi-statement string, instead of dropping all but the first. Thanks @rohanpadhye
 - [PR #3113](https://github.com/rqlite/rqlite/pull/3113): Truncate history file before writing it. Thanks @1akashkalita
-- [PR #3104](https://github.com/rqlite/rqlite/pull/3104): Make time functions deterministic by setting SQLite time during statement execution. Fixes issue [#3103](https://github.com/rqlite/rqlite/issues/3103).
 
 ## v10.8.1 (November 28th 2026)
 This release further restricts the use of `ATTACH` and `VACUUM INTO` so that users with _execute_ permission cannot use those commands to access files outside the database. This change represents important security-related hardening and upgrading is recommended.
