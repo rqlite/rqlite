@@ -931,6 +931,7 @@ class TestEndToEndTimeFunctions(unittest.TestCase):
     n += 1
     j = self.n0.request(insert % "datetime('now')")
     self.assertEqual(j, {'results': [{'last_insert_id': n, 'rows_affected': 1}]})
+    written = time.time()
 
     select = 'SELECT * FROM stamps ORDER BY id'
     leader = self.n0.query(select)
@@ -953,6 +954,15 @@ class TestEndToEndTimeFunctions(unittest.TestCase):
 
     follower = self.n1.query(select, level='none')
     self.assertEqual(follower, leader)
+
+    # Two nodes can agree on a time which is wrong, since both would be wrong
+    # in the same way. So spot-check that the last two rows, in both columns,
+    # hold a time within a few seconds of when they were written.
+    j = self.n1.query('SELECT unixepoch(created), unixepoch(ts) FROM stamps WHERE id > %d' % (n - 2), level='none')
+    self.assertEqual(len(j['results'][0]['values']), 2)
+    for created, ts in j['results'][0]['values']:
+      self.assertAlmostEqual(created, written, delta=5)
+      self.assertAlmostEqual(ts, written, delta=5)
 
   def tearDown(self):
     if hasattr(self, 'n0'):
