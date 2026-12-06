@@ -331,7 +331,7 @@ func Test_MakeDSN(t *testing.T) {
 			path:     "foo.db",
 			vfs:      "clock",
 			readOnly: true,
-			want:     "file:foo.db?vfs=clock&_fk=false&_journal=DELETE&_query_only=true&_sync=0&mode=ro",
+			want:     "file:foo.db?_fk=false&_journal=DELETE&_query_only=true&_sync=0&mode=ro&vfs=clock",
 		},
 		{
 			path:       "foo.db",
