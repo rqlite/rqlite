@@ -28,7 +28,7 @@ func Writer() io.WriteCloser {
 		return nil
 	}
 
-	f, err := os.OpenFile(p, os.O_RDWR|os.O_CREATE, 0755)
+	f, err := os.Create(p)
 	if err != nil {
 		return nil
 	}
