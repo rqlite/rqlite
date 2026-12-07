@@ -2,7 +2,7 @@
 This release significantly improves how rqlite handles SQL which uses [non-deterministic time functions](https://rqlite.io/docs/api/non-deterministic/), such as `datetime('now')`. Instead of rewriting SQL statements rqlite now **records the time at which it receives each statement, and every node has SQLite use that time when it executes the statement**, so the current time evaluates to exactly the same value across the cluster. In addition to keeping all previous time behaviour in place, schema defaults such as `DEFAULT CURRENT_TIMESTAMP` are now set correctly too, holding the same value on every node.
 
 ### New features
-- [PR #3104](https://github.com/rqlite/rqlite/pull/3104), [PR #3114](https://github.com/rqlite/rqlite/pull/3114): Make time functions deterministic by setting SQLite time during statement execution. Fixes issue [#3103](https://github.com/rqlite/rqlite/issues/3103).
+- [PR #3104](https://github.com/rqlite/rqlite/pull/3104), [PR #3114](https://github.com/rqlite/rqlite/pull/3114), [PR #3116](https://github.com/rqlite/rqlite/pull/3116): Make time functions deterministic by setting SQLite time during statement execution. Fixes issue [#3103](https://github.com/rqlite/rqlite/issues/3103).
 
 ### Implementation changes and bug fixes
 - [PR #3105](https://github.com/rqlite/rqlite/pull/3105): Upgrade rqlite SQLite driver to v1.58.0.
