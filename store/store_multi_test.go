@@ -425,6 +425,97 @@ func Test_MultiNode_TimePinned(t *testing.T) {
 	}
 }
 
+func Test_MultiNode_TimePinnedAtCommit(t *testing.T) {
+	openStore := func(t *testing.T) *Store {
+		t.Helper()
+		s, ln := mustNewStore(t)
+		t.Cleanup(func() { ln.Close() })
+		if err := s.Open(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { s.Close(true) })
+		return s
+	}
+
+	for _, api := range []string{"Execute", "Request"} {
+		t.Run(api, func(t *testing.T) {
+			leader := openStore(t)
+			if err := leader.Bootstrap(NewServer(leader.ID(), leader.Addr(), true)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := leader.WaitForLeader(10 * time.Second); err != nil {
+				t.Fatal(err)
+			}
+
+			// FTS5 flushes its index during commit. An insert into its shadow table
+			// then fires this trigger, which reads SQLite's clock via the audit default.
+			for _, r := range mustExecute(t, leader, []string{
+				`CREATE TABLE audit (source TEXT, ts TEXT DEFAULT CURRENT_TIMESTAMP)`,
+				`CREATE VIRTUAL TABLE ft USING fts5(body)`,
+				`CREATE TRIGGER on_flush AFTER INSERT ON ft_idx BEGIN
+					INSERT INTO audit(source) VALUES ('commit');
+				END`,
+			}) {
+				if r.GetE() == nil || r.GetE().GetError() != "" {
+					t.Fatalf("create audit schema: %s", asJSON(r))
+				}
+			}
+
+			er := executeRequestFromStrings([]string{
+				`INSERT INTO ft(body) VALUES ('apple')`,
+				`INSERT INTO audit(source) VALUES ('statement')`,
+			}, false, true)
+			er.Request.PinTime = true
+			er.Request.Statements[0].Timestamp = &proto.Timestamp{UnixNano: time.Date(2001, 1, 1, 0, 0, 0, 0, time.UTC).UnixNano()}
+			er.Request.Statements[1].Timestamp = &proto.Timestamp{UnixNano: time.Date(2002, 1, 1, 0, 0, 0, 0, time.UTC).UnixNano()}
+
+			var results []*proto.ExecuteQueryResponse
+			var idx uint64
+			var err error
+			if api == "Execute" {
+				results, idx, err = leader.Execute(t.Context(), er)
+			} else {
+				results, _, idx, err = leader.Request(t.Context(), &proto.ExecuteQueryRequest{Request: er.Request})
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, r := range results {
+				if r.GetE() == nil || r.GetE().GetError() != "" {
+					t.Fatalf("execute transaction: %s", asJSON(r))
+				}
+			}
+
+			// Let CURRENT_TIMESTAMP advance by a full second before replay.
+			time.Sleep(time.Second)
+			follower := openStore(t)
+			if err := leader.Join(joinRequest(follower.ID(), follower.Addr(), true)); err != nil {
+				t.Fatal(err)
+			}
+			testPoll(t, func() bool { return follower.DBAppliedIndex() >= idx }, 50*time.Millisecond, 5*time.Second)
+			if leader.numSnapshots.Load() != 0 {
+				t.Fatal("expected follower to replay the transaction from the Raft log")
+			}
+
+			qr := queryRequestFromString("SELECT source, ts FROM audit ORDER BY source", false, false, false)
+			qr.Level = proto.ConsistencyLevel_NONE
+			const want = `[["commit","2002-01-01 00:00:00"],["statement","2002-01-01 00:00:00"]]`
+			for role, node := range map[string]*Store{"leader": leader, "follower": follower} {
+				rows, _, _, err := node.Query(t.Context(), qr)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(rows) != 1 || rows[0].Error != "" {
+					t.Fatalf("query audit on %s: %s", role, asJSON(rows))
+				}
+				if got := asJSON(rows[0].Values); got != want {
+					t.Errorf("audit on %s: got %s, want %s", role, got, want)
+				}
+			}
+		})
+	}
+}
+
 // Test_MultiNodeNode_CommitIndexes tests that the commit indexes are
 // correctly updated as nodes join and leave the cluster, and as
 // commands are committed through the Raft log.
