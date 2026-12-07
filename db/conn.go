@@ -148,7 +148,7 @@ func trimTrailingEmptyStatements(stmts []*command.Statement) []*command.Statemen
 	return stmts
 }
 
-// commit uses the last statement's time because SQLite can still write rows
+// commit pins the last statement's time because SQLite can still write rows
 // during commit, for example when FTS5 flushes its index and fires a trigger.
 func (c *Conn) commit(tx *sql.Tx, lastStmt *command.Statement, pinTime bool) error {
 	if ns := lastStmt.GetTimestamp().GetUnixNano(); pinTime && ns != 0 && c.clock != nil {
