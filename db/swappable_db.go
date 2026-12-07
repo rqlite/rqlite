@@ -2,8 +2,10 @@ package db
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
+	"os"
 	"sync"
 	"time"
 
@@ -47,10 +49,18 @@ func OpenSwappable(dbPath string, cfg *Config) (*SwappableDB, error) {
 	}, nil
 }
 
+// swapOldSuffix is appended to the database path to name the files the
+// existing database is moved to while a swap is in progress.
+const swapOldSuffix = ".swap-old"
+
 // Swap swaps the underlying database with that at the given path, opening it
 // with the configuration the SwappableDB was opened with. The Swap operation
 // may fail on some platforms if the file at path is open by another process.
 // It is the caller's responsibility to ensure the file at path is not in use.
+//
+// If the new database cannot be installed, the existing database files are
+// put back and reopened, so that a failed Swap leaves the SwappableDB as it
+// was. An error is returned if that fails too.
 func (s *SwappableDB) Swap(path string) error {
 	if !IsValidSQLiteFile(path) {
 		return fmt.Errorf("invalid SQLite data")
@@ -61,17 +71,22 @@ func (s *SwappableDB) Swap(path string) error {
 	if err := s.db.Close(); err != nil {
 		return fmt.Errorf("failed to close: %s", err)
 	}
-	if err := RemoveFiles(s.db.Path()); err != nil {
-		return fmt.Errorf("failed to remove files: %s", err)
+
+	// Move the existing database files aside rather than delete them, so they
+	// can be put back if the swap fails.
+	dbPath := s.db.Path()
+	oldPath := dbPath + swapOldSuffix
+	if err := renameFiles(dbPath, oldPath); err != nil {
+		return errors.Join(fmt.Errorf("failed to set aside existing database files: %s", err), s.restore(dbPath, oldPath))
 	}
-	if err := fsutil.Rename(path, s.db.Path()); err != nil {
-		return fmt.Errorf("failed to rename database: %s", err)
+	if err := fsutil.Rename(path, dbPath); err != nil {
+		return errors.Join(fmt.Errorf("failed to rename database: %s", err), s.restore(dbPath, oldPath))
+	}
+	db, err := OpenWithConfig(dbPath, s.cfg)
+	if err != nil {
+		return errors.Join(fmt.Errorf("open SQLite file failed: %s", err), s.restore(dbPath, oldPath))
 	}
 
-	db, err := OpenWithConfig(s.db.Path(), s.cfg)
-	if err != nil {
-		return fmt.Errorf("open SQLite file failed: %s", err)
-	}
 	s.db = db
 	if err := s.checkpointMgr.Close(); err != nil {
 		return fmt.Errorf("failed to close checkpoint manager: %s", err)
@@ -81,6 +96,40 @@ func (s *SwappableDB) Swap(path string) error {
 		return fmt.Errorf("failed to recreate checkpoint manager: %s", err)
 	}
 	s.checkpointMgr = mgr
+
+	if err := RemoveFiles(oldPath); err != nil {
+		return fmt.Errorf("failed to remove old database files: %s", err)
+	}
+	return nil
+}
+
+// restore undoes a failed swap: any database files installed at dbPath are
+// removed, the files set aside at oldPath are moved back to dbPath, and the
+// database at dbPath is reopened. The caller must hold dbMu.
+func (s *SwappableDB) restore(dbPath, oldPath string) error {
+	if err := RemoveFiles(dbPath); err != nil {
+		return fmt.Errorf("failed to remove database files: %s", err)
+	}
+	if err := renameFiles(oldPath, dbPath); err != nil {
+		return fmt.Errorf("failed to restore existing database files: %s", err)
+	}
+	db, err := OpenWithConfig(dbPath, s.cfg)
+	if err != nil {
+		return fmt.Errorf("failed to reopen existing database: %s", err)
+	}
+	s.db = db
+	return nil
+}
+
+// renameFiles renames the SQLite database file at oldPath, along with its WAL
+// and SHM files, to the corresponding names based on newPath. Files that do
+// not exist are skipped.
+func renameFiles(oldPath, newPath string) error {
+	for _, suffix := range []string{"", "-wal", "-shm"} {
+		if err := fsutil.Rename(oldPath+suffix, newPath+suffix); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("failed to rename %s: %s", oldPath+suffix, err)
+		}
+	}
 	return nil
 }
 

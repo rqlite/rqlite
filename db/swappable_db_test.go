@@ -103,6 +103,11 @@ func Test_SwapSuccess(t *testing.T) {
 	if err := clock.Unregister(); err != nil {
 		t.Fatalf("failed to unregister clock: %s", err)
 	}
+
+	// The files set aside during the swap must have been removed.
+	if _, err := os.Stat(swappablePath + swapOldSuffix); !os.IsNotExist(err) {
+		t.Fatalf("expected old database files to be removed, got err=%s", err)
+	}
 }
 
 func Test_SwapSuccess_ForeignKeys(t *testing.T) {
@@ -275,5 +280,46 @@ func Test_SwapInvalidSQLiteFile(t *testing.T) {
 	err = swappableDB.Swap(invalidSQLiteFilePath)
 	if err == nil {
 		t.Fatalf("expected an error when swapping with an invalid SQLite file, got nil")
+	}
+}
+
+// Test_SwapFailureRestoresDatabase tests that when the new database cannot be
+// opened, Swap returns an error and leaves the original database in place,
+// open and usable.
+func Test_SwapFailureRestoresDatabase(t *testing.T) {
+	// Create a SwappableDB with some data
+	swappablePath := mustTempPath(t)
+	swappableDB, err := OpenSwappable(swappablePath, NewConfig(ConnConfig{}, false))
+	if err != nil {
+		t.Fatalf("failed to open swappable database: %s", err)
+	}
+	defer swappableDB.Close()
+	mustExecute(swappableDB.db, "CREATE TABLE foo (id INTEGER NOT NULL PRIMARY KEY, name TEXT)")
+	mustExecute(swappableDB.db, `INSERT INTO foo(name) VALUES("original")`)
+
+	// Create a file which passes the SQLite header check, but which cannot
+	// be opened as a database, such as a truncated download.
+	truncatedPath := mustTempPath(t)
+	if err := os.WriteFile(truncatedPath, []byte("SQLite format 3\x00truncated"), 0o644); err != nil {
+		t.Fatalf("failed to write truncated file: %s", err)
+	}
+
+	if err := swappableDB.Swap(truncatedPath); err == nil {
+		t.Fatalf("expected error swapping in truncated database")
+	}
+
+	// The original data must be readable, and the database writable.
+	rows, err := swappableDB.QueryStringStmt("SELECT * FROM foo ORDER BY id")
+	if err != nil {
+		t.Fatalf("failed to query database after failed swap: %s", err)
+	}
+	if exp, got := `[{"columns":["id","name"],"types":["integer","text"],"values":[[1,"original"]]}]`, asJSON(rows); exp != got {
+		t.Fatalf("unexpected results after failed swap, expected %s, got %s", exp, got)
+	}
+	mustExecute(swappableDB.db, `INSERT INTO foo(name) VALUES("after")`)
+
+	// No files set aside by the swap may be left behind.
+	if _, err := os.Stat(swappablePath + swapOldSuffix); !os.IsNotExist(err) {
+		t.Fatalf("expected no files set aside after failed swap, got err=%s", err)
 	}
 }
