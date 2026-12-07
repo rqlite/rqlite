@@ -427,7 +427,7 @@ func Test_MultiNode_TimePinned(t *testing.T) {
 
 // Test_MultiNode_TimePinnedAtCommit checks that Execute and Request use the
 // final statement's timestamp for writes that SQLite performs during commit.
-// The statement-level pin ends when the final statement returns. FTS5 flushes
+// The statement-level pin ends when the final statement returns. But FTS5 flushes
 // its index later, during commit, firing a trigger that inserts an audit row.
 // Without a pin around commit, the row's CURRENT_TIMESTAMP default reads each
 // node's wall clock, so a late follower stores its replay time.
