@@ -430,7 +430,7 @@ func Test_MultiNode_TimePinned(t *testing.T) {
 // The statement-level pin ends when the final statement returns. But FTS5 flushes
 // its index later, during commit, firing a trigger that inserts an audit row.
 // Without a pin around commit, the row's CURRENT_TIMESTAMP default reads each
-// node's wall clock, so a late follower stores its replay time.
+// node's wall clock, so nodes could diverge in terms of data.
 func Test_MultiNode_TimePinnedAtCommit(t *testing.T) {
 	openStore := func(t *testing.T) *Store {
 		t.Helper()
