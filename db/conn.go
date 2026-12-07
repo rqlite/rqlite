@@ -115,6 +115,7 @@ func (c *Conn) Execute(ctx context.Context, req *command.Request, xTime bool) (a
 	}
 
 	// Execute each statement.
+	var lastStmt *command.Statement
 	for _, stmt := range req.Statements {
 		ss := stmt.Sql
 		if ss == "" {
@@ -129,12 +130,33 @@ func (c *Conn) Execute(ctx context.Context, req *command.Request, xTime bool) (a
 			break
 		}
 		allResults = append(allResults, result)
+		lastStmt = stmt
 	}
 
 	if tx != nil {
-		retErr = tx.Commit()
+		retErr = c.commit(tx, lastStmt, req.PinTime)
 	}
 	return allResults, retErr
+}
+
+// pinTime pins the clock to the statement's timestamp if requested. It
+// returns true when the caller must unpin the clock.
+func (c *Conn) pinTime(stmt *command.Statement, enabled bool) bool {
+	ns := stmt.GetTimestamp().GetUnixNano()
+	if !enabled || ns == 0 || c.clock == nil {
+		return false
+	}
+	c.clock.Pin(time.Unix(0, ns))
+	return true
+}
+
+// commit uses the last statement's time because SQLite can still write rows
+// during commit, for example when FTS5 flushes its index and fires a trigger.
+func (c *Conn) commit(tx *sql.Tx, lastStmt *command.Statement, pinTime bool) error {
+	if c.pinTime(lastStmt, pinTime) {
+		defer c.clock.Unpin()
+	}
+	return tx.Commit()
 }
 
 // executeStmt runs a single statement which modifies the database. If pinTime
@@ -142,12 +164,7 @@ func (c *Conn) Execute(ctx context.Context, req *command.Request, xTime bool) (a
 // that timestamp as the time SQLite sees as the current time, to the
 // millisecond.
 func (c *Conn) executeStmt(ctx context.Context, stmt *command.Statement, pinTime, xTime bool, eq execerQueryer, timeout time.Duration) (res *command.ExecuteQueryResponse, retErr error) {
-	if ns := stmt.GetTimestamp().GetUnixNano(); pinTime && ns != 0 && c.clock != nil {
-		// Every node which executes the statement must see the same current
-		// time, so that each stores the same data. That time stays in place
-		// until the statement is done, including while any rows it returns
-		// are read.
-		c.clock.Pin(time.Unix(0, ns))
+	if c.pinTime(stmt, pinTime) {
 		defer c.clock.Unpin()
 	}
 	defer func() {
@@ -447,6 +464,7 @@ func (c *Conn) Request(ctx context.Context, req *command.Request, xTime bool) (e
 		return retErr != nil
 	}
 
+	var lastStmt *command.Statement
 	for _, stmt := range req.Statements {
 		ss := stmt.Sql
 		if ss == "" {
@@ -468,11 +486,7 @@ func (c *Conn) Request(ctx context.Context, req *command.Request, xTime bool) (e
 
 		if ro {
 			rows, opErr := func() (*command.QueryRows, error) {
-				if ns := stmt.GetTimestamp().GetUnixNano(); req.PinTime && ns != 0 && c.clock != nil {
-					// A query is run with the time its statement carries, as a
-					// write is, so every statement of the request is treated
-					// alike.
-					c.clock.Pin(time.Unix(0, ns))
+				if c.pinTime(stmt, req.PinTime) {
 					defer c.clock.Unpin()
 				}
 				return c.queryStmt(ctx, stmt, xTime, eq)
@@ -496,10 +510,11 @@ func (c *Conn) Request(ctx context.Context, req *command.Request, xTime bool) (e
 				break
 			}
 		}
+		lastStmt = stmt
 	}
 
 	if tx != nil {
-		retErr = tx.Commit()
+		retErr = c.commit(tx, lastStmt, req.PinTime)
 	}
 	return eqResponse, retErr
 }

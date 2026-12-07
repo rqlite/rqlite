@@ -64,6 +64,7 @@ These were settled while planning the implementation.
 ## Pinning
 - A Statement is pinned only if its Request has `pin_time` set, the Statement has a timestamp which is not zero, and it runs on the write connection. A Request written to the Raft log by an earlier release has neither, so it is executed as it always was.
 - This includes a `SELECT` which is part of a `/db/request` that goes through the Raft log.
+- When rqlite commits a transaction, it uses the same clock setting as the last Statement it executed. SQLite can still write rows during commit, for example when FTS5 flushes its index and fires a trigger.
 - If the SQL text of one Statement contains several SQL statements, they all run under the same pinned time.
 - Each open database registers its own clock VFS, and unregisters it when closed. A pinned time is seen by every connection opened with the VFS, so a VFS shared by the whole process would let one node's pin be seen by another node running in the same process, as happens during unit testing.
 - The query log measures how long a statement took using the Go clock. SQLite measures it by reading the same clock which is pinned, so while a time is pinned SQLite reports that every statement took no time at all.
