@@ -470,6 +470,7 @@ func Test_MultiNode_TimePinnedAtCommit(t *testing.T) {
 			er := executeRequestFromStrings([]string{
 				`INSERT INTO ft(body) VALUES ('apple')`,
 				`INSERT INTO audit(source) VALUES ('statement')`,
+				"", // A skipped statement must not change the commit time.
 			}, false, true)
 			er.Request.PinTime = true
 			er.Request.Statements[0].Timestamp = &proto.Timestamp{UnixNano: time.Date(2001, 1, 1, 0, 0, 0, 0, time.UTC).UnixNano()}

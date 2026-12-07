@@ -183,9 +183,9 @@ func Test_DBErrors_DriverFailures(t *testing.T) {
 
 	for _, api := range []string{"execute", "execute_returning", "request"} {
 		for _, stage := range []string{"connect", "begin", "commit", "statement", "next", "close", "rollback"} {
-			// Request uses a concrete SQLite connection for statement preparation;
-			// its statement paths are exercised by the real SQLite tests above.
-			if api == "request" && stage != "connect" && stage != "begin" && stage != "commit" {
+			// Request needs a concrete SQLite connection after Begin. Its commit
+			// failure is exercised by Test_DBErrors_RequestCommit below.
+			if api == "request" && stage != "connect" && stage != "begin" {
 				continue
 			}
 			if api == "execute" && (stage == "next" || stage == "close") {
@@ -218,11 +218,9 @@ func Test_DBErrors_DriverFailures(t *testing.T) {
 				defer sqldb.Close()
 				db := &DB{writer: &writer{pool{sqlDB: sqldb}}, readers: &readerPool{pool{sqlDB: sqldb}}}
 				req := &command.Request{Transaction: stage == "begin" || stage == "commit" || stage == "rollback"}
-				if api != "request" {
-					req.Statements = []*command.Statement{
-						{Sql: "first", ForceQuery: api == "execute_returning"},
-						{Sql: "second", ForceQuery: api == "execute_returning"},
-					}
+				req.Statements = []*command.Statement{
+					{Sql: "first", ForceQuery: api == "execute_returning"},
+					{Sql: "second", ForceQuery: api == "execute_returning"},
 				}
 				var err error
 				switch api {
@@ -243,6 +241,28 @@ func Test_DBErrors_DriverFailures(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// Test_DBErrors_RequestCommit forces SQLITE_FULL when FTS5 flushes its index
+// during commit, after the request's INSERT has succeeded.
+func Test_DBErrors_RequestCommit(t *testing.T) {
+	db := newErrorTestDB(t, true)
+	mustExecute(db, "CREATE TABLE data (value BLOB)")
+	mustExecute(db, "CREATE VIRTUAL TABLE ft USING fts5(body)")
+	mustExecute(db, `CREATE TRIGGER on_flush AFTER INSERT ON ft_idx BEGIN
+		INSERT INTO data VALUES (zeroblob(1048576)); END`)
+	var pages int
+	if err := db.writer.sqlDB.QueryRow("PRAGMA page_count").Scan(&pages); err != nil {
+		t.Fatal(err)
+	}
+	mustExecute(db, fmt.Sprintf("PRAGMA max_page_count=%d", pages))
+	results, err := db.Request(&command.Request{Transaction: true, Statements: []*command.Statement{
+		{Sql: "INSERT INTO ft VALUES ('apple')"},
+	}}, false)
+	mustBeFatalSQLiteError(t, err, sqlite3.ErrFull)
+	if len(results) != 1 || !results[0].GetMutated() {
+		t.Fatalf("expected a successful insert before commit: %v", results)
 	}
 }
 

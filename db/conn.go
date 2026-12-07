@@ -58,6 +58,10 @@ type execerQueryer interface {
 // The earlier of the context's deadline and the request's timeout bounds
 // the entire request.
 func (c *Conn) Execute(ctx context.Context, req *command.Request, xTime bool) (allResults []*command.ExecuteQueryResponse, retErr error) {
+	stmts := trimTrailingEmptyStatements(req.GetStatements())
+	if len(stmts) == 0 {
+		return nil, nil
+	}
 	defer func() { retErr = classifyError(retErr) }()
 
 	if req.DbTimeout > 0 {
@@ -115,8 +119,7 @@ func (c *Conn) Execute(ctx context.Context, req *command.Request, xTime bool) (a
 	}
 
 	// Execute each statement.
-	var lastStmt *command.Statement
-	for _, stmt := range req.Statements {
+	for _, stmt := range stmts {
 		ss := stmt.Sql
 		if ss == "" {
 			continue
@@ -130,30 +133,26 @@ func (c *Conn) Execute(ctx context.Context, req *command.Request, xTime bool) (a
 			break
 		}
 		allResults = append(allResults, result)
-		lastStmt = stmt
 	}
 
 	if tx != nil {
-		retErr = c.commit(tx, lastStmt, req.PinTime)
+		retErr = c.commit(tx, stmts[len(stmts)-1], req.PinTime)
 	}
 	return allResults, retErr
 }
 
-// pinTime pins the clock to the statement's timestamp if requested. It
-// returns true when the caller must unpin the clock.
-func (c *Conn) pinTime(stmt *command.Statement, enabled bool) bool {
-	ns := stmt.GetTimestamp().GetUnixNano()
-	if !enabled || ns == 0 || c.clock == nil {
-		return false
+func trimTrailingEmptyStatements(stmts []*command.Statement) []*command.Statement {
+	for len(stmts) > 0 && stmts[len(stmts)-1].GetSql() == "" {
+		stmts = stmts[:len(stmts)-1]
 	}
-	c.clock.Pin(time.Unix(0, ns))
-	return true
+	return stmts
 }
 
 // commit uses the last statement's time because SQLite can still write rows
 // during commit, for example when FTS5 flushes its index and fires a trigger.
 func (c *Conn) commit(tx *sql.Tx, lastStmt *command.Statement, pinTime bool) error {
-	if c.pinTime(lastStmt, pinTime) {
+	if ns := lastStmt.GetTimestamp().GetUnixNano(); pinTime && ns != 0 && c.clock != nil {
+		c.clock.Pin(time.Unix(0, ns))
 		defer c.clock.Unpin()
 	}
 	return tx.Commit()
@@ -164,7 +163,8 @@ func (c *Conn) commit(tx *sql.Tx, lastStmt *command.Statement, pinTime bool) err
 // that timestamp as the time SQLite sees as the current time, to the
 // millisecond.
 func (c *Conn) executeStmt(ctx context.Context, stmt *command.Statement, pinTime, xTime bool, eq execerQueryer, timeout time.Duration) (res *command.ExecuteQueryResponse, retErr error) {
-	if c.pinTime(stmt, pinTime) {
+	if ns := stmt.GetTimestamp().GetUnixNano(); pinTime && ns != 0 && c.clock != nil {
+		c.clock.Pin(time.Unix(0, ns))
 		defer c.clock.Unpin()
 	}
 	defer func() {
@@ -424,6 +424,10 @@ func (c *Conn) queryStmt(ctx context.Context, stmt *command.Statement, xTime boo
 // The earlier of the context's deadline and the request's timeout bounds
 // the entire request.
 func (c *Conn) Request(ctx context.Context, req *command.Request, xTime bool) (eqResponse []*command.ExecuteQueryResponse, retErr error) {
+	stmts := trimTrailingEmptyStatements(req.GetStatements())
+	if len(stmts) == 0 {
+		return nil, nil
+	}
 	defer func() { retErr = classifyError(retErr) }()
 
 	if req.DbTimeout > 0 {
@@ -464,8 +468,7 @@ func (c *Conn) Request(ctx context.Context, req *command.Request, xTime bool) (e
 		return retErr != nil
 	}
 
-	var lastStmt *command.Statement
-	for _, stmt := range req.Statements {
+	for _, stmt := range stmts {
 		ss := stmt.Sql
 		if ss == "" {
 			continue
@@ -486,7 +489,8 @@ func (c *Conn) Request(ctx context.Context, req *command.Request, xTime bool) (e
 
 		if ro {
 			rows, opErr := func() (*command.QueryRows, error) {
-				if c.pinTime(stmt, req.PinTime) {
+				if ns := stmt.GetTimestamp().GetUnixNano(); req.PinTime && ns != 0 && c.clock != nil {
+					c.clock.Pin(time.Unix(0, ns))
 					defer c.clock.Unpin()
 				}
 				return c.queryStmt(ctx, stmt, xTime, eq)
@@ -510,11 +514,10 @@ func (c *Conn) Request(ctx context.Context, req *command.Request, xTime bool) (e
 				break
 			}
 		}
-		lastStmt = stmt
 	}
 
 	if tx != nil {
-		retErr = c.commit(tx, lastStmt, req.PinTime)
+		retErr = c.commit(tx, stmts[len(stmts)-1], req.PinTime)
 	}
 	return eqResponse, retErr
 }
