@@ -425,6 +425,11 @@ func Test_MultiNode_TimePinned(t *testing.T) {
 	}
 }
 
+// Test_MultiNode_TimePinnedAtCommit checks that Execute and Request use the
+// final statement's timestamp for writes that SQLite performs during commit.
+// When FTS5 flushes its index, a trigger inserts an audit row whose default
+// reads CURRENT_TIMESTAMP. A follower that joins later and replays the Raft
+// log must store the same timestamp for that row as the leader.
 func Test_MultiNode_TimePinnedAtCommit(t *testing.T) {
 	openStore := func(t *testing.T) *Store {
 		t.Helper()
