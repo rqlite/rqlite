@@ -244,8 +244,10 @@ func Test_DBErrors_DriverFailures(t *testing.T) {
 	}
 }
 
-// Test_DBErrors_RequestCommit forces SQLITE_FULL when FTS5 flushes its index
-// during commit, after the request's INSERT has succeeded.
+// Test_DBErrors_RequestCommit verifies that Request returns a *FatalError when
+// an INSERT succeeds but the transaction fails to commit. FTS5 flushes its
+// index during commit, firing a trigger that exceeds the database page limit
+// and causes SQLite to return SQLITE_FULL.
 func Test_DBErrors_RequestCommit(t *testing.T) {
 	db := newErrorTestDB(t, true)
 	mustExecute(db, "CREATE TABLE data (value BLOB)")
