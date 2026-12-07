@@ -58,6 +58,10 @@ type execerQueryer interface {
 // The earlier of the context's deadline and the request's timeout bounds
 // the entire request.
 func (c *Conn) Execute(ctx context.Context, req *command.Request, xTime bool) (allResults []*command.ExecuteQueryResponse, retErr error) {
+	stmts := trimTrailingEmptyStatements(req.GetStatements())
+	if len(stmts) == 0 {
+		return nil, nil
+	}
 	defer func() { retErr = classifyError(retErr) }()
 
 	if req.DbTimeout > 0 {
@@ -115,7 +119,7 @@ func (c *Conn) Execute(ctx context.Context, req *command.Request, xTime bool) (a
 	}
 
 	// Execute each statement.
-	for _, stmt := range req.Statements {
+	for _, stmt := range stmts {
 		ss := stmt.Sql
 		if ss == "" {
 			continue
@@ -132,9 +136,26 @@ func (c *Conn) Execute(ctx context.Context, req *command.Request, xTime bool) (a
 	}
 
 	if tx != nil {
-		retErr = tx.Commit()
+		retErr = c.commit(tx, stmts[len(stmts)-1], req.PinTime)
 	}
 	return allResults, retErr
+}
+
+func trimTrailingEmptyStatements(stmts []*command.Statement) []*command.Statement {
+	for len(stmts) > 0 && stmts[len(stmts)-1].GetSql() == "" {
+		stmts = stmts[:len(stmts)-1]
+	}
+	return stmts
+}
+
+// commit pins the last statement's time because SQLite can still write rows
+// during commit, for example when FTS5 flushes its index and fires a trigger.
+func (c *Conn) commit(tx *sql.Tx, lastStmt *command.Statement, pinTime bool) error {
+	if ns := lastStmt.GetTimestamp().GetUnixNano(); pinTime && ns != 0 && c.clock != nil {
+		c.clock.Pin(time.Unix(0, ns))
+		defer c.clock.Unpin()
+	}
+	return tx.Commit()
 }
 
 // executeStmt runs a single statement which modifies the database. If pinTime
@@ -143,10 +164,6 @@ func (c *Conn) Execute(ctx context.Context, req *command.Request, xTime bool) (a
 // millisecond.
 func (c *Conn) executeStmt(ctx context.Context, stmt *command.Statement, pinTime, xTime bool, eq execerQueryer, timeout time.Duration) (res *command.ExecuteQueryResponse, retErr error) {
 	if ns := stmt.GetTimestamp().GetUnixNano(); pinTime && ns != 0 && c.clock != nil {
-		// Every node which executes the statement must see the same current
-		// time, so that each stores the same data. That time stays in place
-		// until the statement is done, including while any rows it returns
-		// are read.
 		c.clock.Pin(time.Unix(0, ns))
 		defer c.clock.Unpin()
 	}
@@ -407,6 +424,10 @@ func (c *Conn) queryStmt(ctx context.Context, stmt *command.Statement, xTime boo
 // The earlier of the context's deadline and the request's timeout bounds
 // the entire request.
 func (c *Conn) Request(ctx context.Context, req *command.Request, xTime bool) (eqResponse []*command.ExecuteQueryResponse, retErr error) {
+	stmts := trimTrailingEmptyStatements(req.GetStatements())
+	if len(stmts) == 0 {
+		return nil, nil
+	}
 	defer func() { retErr = classifyError(retErr) }()
 
 	if req.DbTimeout > 0 {
@@ -447,7 +468,7 @@ func (c *Conn) Request(ctx context.Context, req *command.Request, xTime bool) (e
 		return retErr != nil
 	}
 
-	for _, stmt := range req.Statements {
+	for _, stmt := range stmts {
 		ss := stmt.Sql
 		if ss == "" {
 			continue
@@ -469,9 +490,6 @@ func (c *Conn) Request(ctx context.Context, req *command.Request, xTime bool) (e
 		if ro {
 			rows, opErr := func() (*command.QueryRows, error) {
 				if ns := stmt.GetTimestamp().GetUnixNano(); req.PinTime && ns != 0 && c.clock != nil {
-					// A query is run with the time its statement carries, as a
-					// write is, so every statement of the request is treated
-					// alike.
 					c.clock.Pin(time.Unix(0, ns))
 					defer c.clock.Unpin()
 				}
@@ -499,7 +517,7 @@ func (c *Conn) Request(ctx context.Context, req *command.Request, xTime bool) (e
 	}
 
 	if tx != nil {
-		retErr = tx.Commit()
+		retErr = c.commit(tx, stmts[len(stmts)-1], req.PinTime)
 	}
 	return eqResponse, retErr
 }

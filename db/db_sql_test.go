@@ -666,6 +666,18 @@ func Test_DB_EmptyStatements(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to execute empty statement with semicolon: %s", err.Error())
 	}
+
+	// An attempt to begin another transaction on the writer would fail.
+	mustExecute(db, "BEGIN")
+	defer mustExecute(db, "ROLLBACK")
+	for _, run := range []func(*command.Request, bool) ([]*command.ExecuteQueryResponse, error){db.Execute, db.Request} {
+		for _, stmts := range [][]*command.Statement{nil, {{Sql: ""}}} {
+			rows, err := run(&command.Request{Transaction: true, Statements: stmts}, false)
+			if err != nil || len(rows) != 0 {
+				t.Fatalf("empty transaction: got %v, %v", rows, err)
+			}
+		}
+	}
 }
 
 func Test_Geopoly(t *testing.T) {
