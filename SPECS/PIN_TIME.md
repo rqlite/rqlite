@@ -68,5 +68,9 @@ These were settled while planning the implementation.
 - Each open database registers its own clock VFS, and unregisters it when closed. A pinned time is seen by every connection opened with the VFS, so a VFS shared by the whole process would let one node's pin be seen by another node running in the same process, as happens during unit testing.
 - The query log measures how long a statement took using the Go clock. SQLite measures it by reading the same clock which is pinned, so while a time is pinned SQLite reports that every statement took no time at all.
 
+## Local time
+- Pinning sets what the current time is. It does not set the time zone of a node. The `localtime` and `utc` modifiers convert a time using the time zone the node's operating system is set to, so nodes set to different time zones store different values for the same statement. This was also the case when time was rewritten.
+- This is documented, and nothing more. The SQL parser could find these modifiers when they are written in the SQL, but not when they are passed as parameters, built when the statement runs, or sent with `noparse`.
+
 ## Upgrades
 - A node running an earlier release ignores both the timestamp and `pin_time`. If a cluster is running a mix of releases, the earlier nodes evaluate time functions using their own clocks, and since the SQL is no longer rewritten, their data may differ. This is accepted.
