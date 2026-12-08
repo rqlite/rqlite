@@ -10,6 +10,8 @@ This release significantly improves how rqlite handles SQL which uses [non-deter
 - [PR #3109](https://github.com/rqlite/rqlite/pull/3109): Do not supress errors if _Snapshot Store_ is unavailable. Fixes issue [#3106](https://github.com/rqlite/rqlite/issues/3106). Thanks @denyszhak
 - [PR #3110](https://github.com/rqlite/rqlite/pull/3110): Rewrite every statement in a multi-statement string, instead of dropping all but the first. Thanks @rohanpadhye
 - [PR #3113](https://github.com/rqlite/rqlite/pull/3113): Truncate history file before writing it. Thanks @1akashkalita
+- [PR #3118](https://github.com/rqlite/rqlite/pull/3118): Shell shouldn't write backup file until backup has succeeded. Thanks @1akashkalita
+- [PR #3119](https://github.com/rqlite/rqlite/pull/3119): Shell should write backup file atomically.
 
 ## v10.8.1 (November 28th 2026)
 This release further restricts the use of `ATTACH` and `VACUUM INTO` so that users with _execute_ permission cannot use those commands to access files outside the database. This change represents important security-related hardening and upgrading is recommended.
