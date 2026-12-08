@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"time"
 )
 
 // ErrNoAvailableHost indicates that the client could not find an available host to send the request to.
@@ -111,8 +112,26 @@ func WithBasicAuth(creds string) ConfigFunc {
 // whole-request deadline is inappropriate; liveness is instead governed by the
 // Transport's connection-level timeouts. The receiver is left unmodified.
 func (c *Client) WithoutTimeout() *Client {
+	return c.withTimeout(0)
+}
+
+// WithMinTimeout returns a shallow copy of the Client whose overall request
+// timeout is at least d. A Client with a longer timeout, or with no timeout
+// at all, keeps what it has. It is intended for requests which are expected
+// to take longer than most (e.g. backup and dump), but which should still be
+// bounded. The receiver is left unmodified.
+func (c *Client) WithMinTimeout(d time.Duration) *Client {
+	if c.Timeout == 0 || c.Timeout >= d {
+		return c.withTimeout(c.Timeout)
+	}
+	return c.withTimeout(d)
+}
+
+// withTimeout returns a shallow copy of the Client whose underlying
+// http.Client has the given overall request timeout.
+func (c *Client) withTimeout(d time.Duration) *Client {
 	httpClient := *c.Client
-	httpClient.Timeout = 0
+	httpClient.Timeout = d
 
 	clientCopy := *c
 	clientCopy.Client = &httpClient
