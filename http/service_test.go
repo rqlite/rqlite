@@ -21,6 +21,7 @@ import (
 
 	cluster "github.com/rqlite/rqlite/v10/cluster/proto"
 	command "github.com/rqlite/rqlite/v10/command/proto"
+	"github.com/rqlite/rqlite/v10/db"
 	"github.com/rqlite/rqlite/v10/proxy"
 	"github.com/rqlite/rqlite/v10/queue"
 	"github.com/rqlite/rqlite/v10/store"
@@ -332,6 +333,24 @@ func Test_404Routes(t *testing.T) {
 	if resp.StatusCode != 404 {
 		t.Fatalf("failed to get expected 404, got %d", resp.StatusCode)
 	}
+
+	// pprof is not served unless explicitly enabled.
+	for _, path := range []string{
+		"/debug/pprof",
+		"/debug/pprof/",
+		"/debug/pprof/cmdline",
+		"/debug/pprof/profile",
+		"/debug/pprof/symbol",
+		"/debug/pprof/heap",
+	} {
+		resp, err = client.Get(host + path)
+		if err != nil {
+			t.Fatalf("failed to make request")
+		}
+		if resp.StatusCode != 404 {
+			t.Fatalf("failed to get expected 404 for path %s, got %d", path, resp.StatusCode)
+		}
+	}
 }
 
 func Test_405Routes(t *testing.T) {
@@ -423,6 +442,7 @@ func Test_401Routes_NoBasicAuth(t *testing.T) {
 	m := &MockStore{}
 	n := &mockClusterService{}
 	s := New("127.0.0.1:0", m, n, proxy.New(m, n), c)
+	s.EnablePprof = true
 	if err := s.Start(); err != nil {
 		t.Fatalf("failed to start service")
 	}
@@ -468,6 +488,7 @@ func Test_401Routes_BasicAuthBadPassword(t *testing.T) {
 	m := &MockStore{}
 	n := &mockClusterService{}
 	s := New("127.0.0.1:0", m, n, proxy.New(m, n), c)
+	s.EnablePprof = true
 	if err := s.Start(); err != nil {
 		t.Fatalf("failed to start service")
 	}
@@ -515,6 +536,7 @@ func Test_401Routes_BasicAuthBadPerm(t *testing.T) {
 	m := &MockStore{}
 	n := &mockClusterService{}
 	s := New("127.0.0.1:0", m, n, proxy.New(m, n), c)
+	s.EnablePprof = true
 	if err := s.Start(); err != nil {
 		t.Fatalf("failed to start service")
 	}
@@ -632,9 +654,342 @@ func Test_ReapOK(t *testing.T) {
 	}
 }
 
+// Test_WritesPinTime tests that statements sent to /db/execute and
+// /db/request reach the Store unmodified, each carrying the time it was
+// received, in a request which asks for that time to be pinned unless told
+// otherwise.
+func Test_WritesPinTime(t *testing.T) {
+	var req *command.Request
+	m := &MockStore{leaderAddr: "foo:1234"}
+	m.executeFn = func(er *command.ExecuteRequest) ([]*command.ExecuteQueryResponse, uint64, error) {
+		req = er.Request
+		return nil, 0, nil
+	}
+	m.requestFn = func(eqr *command.ExecuteQueryRequest) ([]*command.ExecuteQueryResponse, uint64, uint64, error) {
+		req = eqr.Request
+		return nil, 0, 0, nil
+	}
+	c := &mockClusterService{}
+
+	s := New("127.0.0.1:0", m, c, proxy.New(m, c), nil)
+	if err := s.Start(); err != nil {
+		t.Fatalf("failed to start service")
+	}
+	defer s.Close()
+	host := fmt.Sprintf("http://%s", s.Addr().String())
+
+	sqls := []string{
+		`INSERT INTO foo VALUES(datetime('now'))`,
+		`INSERT INTO foo VALUES(datetime(?))`,
+	}
+	jsonBody := fmt.Sprintf(`[%q, [%q, "now"]]`, sqls[0], sqls[1])
+	textBody := sqls[0]
+
+	for _, tt := range []struct {
+		path        string
+		contentType string
+		pinTime     bool
+	}{
+		{"/db/execute", "application/json", true},
+		{"/db/execute?norwtime", "application/json", false},
+		{"/db/execute?noparse", "application/json", true},
+		{"/db/execute?noparse&norwtime", "application/json", false},
+		{"/db/execute", "text/plain", true},
+		{"/db/execute?norwtime", "text/plain", false},
+		// Queued statements are always pinned.
+		{"/db/execute?queue&wait", "application/json", true},
+		{"/db/execute?queue&wait&norwtime", "application/json", true},
+		{"/db/request", "application/json", true},
+		{"/db/request?norwtime", "application/json", false},
+		{"/db/request?noparse", "application/json", true},
+		{"/db/request?noparse&norwtime", "application/json", false},
+	} {
+		t.Run(tt.path+" "+tt.contentType, func(t *testing.T) {
+			body, expSQLs := jsonBody, sqls
+			if tt.contentType == "text/plain" {
+				body, expSQLs = textBody, sqls[:1]
+			}
+
+			req = nil
+			before := time.Now().UnixNano()
+			resp, err := http.Post(host+tt.path, tt.contentType, strings.NewReader(body))
+			if err != nil {
+				t.Fatalf("failed to make request: %s", err)
+			}
+			resp.Body.Close()
+			after := time.Now().UnixNano()
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("failed to get expected StatusOK, got %d", resp.StatusCode)
+			}
+
+			if req == nil {
+				t.Fatalf("no request reached the Store")
+			}
+			if req.PinTime != tt.pinTime {
+				t.Fatalf("wrong PinTime on request, exp %t, got %t", tt.pinTime, req.PinTime)
+			}
+			if len(req.Statements) != len(expSQLs) {
+				t.Fatalf("wrong number of statements reached the Store, exp %d, got %d", len(expSQLs), len(req.Statements))
+			}
+			last := before
+			for i, stmt := range req.Statements {
+				if stmt.Sql != expSQLs[i] {
+					t.Fatalf("statement %d was changed, exp %s, got %s", i, expSQLs[i], stmt.Sql)
+				}
+				// Each statement is stamped in turn with the time of this node,
+				// whether or not that time is to be pinned.
+				ts := stmt.GetTimestamp().GetUnixNano()
+				if ts < last || ts > after {
+					t.Fatalf("statement %d has timestamp %d, which is not between %d and %d", i, ts, last, after)
+				}
+				last = ts
+			}
+			if tt.contentType != "text/plain" {
+				if got := req.Statements[1].GetParameters()[0].GetS(); got != "now" {
+					t.Fatalf("parameter was changed, exp now, got %s", got)
+				}
+			}
+		})
+	}
+}
+
+func Test_QueryTimeBehaviorUnchanged(t *testing.T) {
+	const query = "SELECT datetime('now', 'subsec')"
+	for _, level := range []string{"none", "weak", "linearizable", "strong", "auto"} {
+		for _, flags := range []string{"", "&norwtime", "&noparse"} {
+			t.Run(level+flags, func(t *testing.T) {
+				var got *command.QueryRequest
+				m := &MockStore{}
+				m.queryFn = func(qr *command.QueryRequest) ([]*command.QueryRows, uint64, error) {
+					got = qr
+					return nil, 0, nil
+				}
+				c := &mockClusterService{}
+				s := New("127.0.0.1:0", m, c, proxy.New(m, c), nil)
+				r := httptest.NewRequest(http.MethodPost, "/db/query?level="+level+flags, strings.NewReader(`["`+query+`"]`))
+				r.Header.Set("Content-Type", "application/json")
+				w := httptest.NewRecorder()
+				s.ServeHTTP(w, r)
+				if w.Code != http.StatusOK || got == nil {
+					t.Fatalf("query did not reach the Store: %d %s", w.Code, w.Body.String())
+				}
+				if got.Request.PinTime {
+					t.Fatal("/db/query enabled time pinning")
+				}
+				stmt := got.Request.Statements[0]
+				if stmt.GetTimestamp().GetUnixNano() == 0 {
+					t.Fatal("JSON query parser did not stamp the statement")
+				}
+				if level == "strong" && flags == "" {
+					if stmt.Sql == query || strings.Contains(stmt.Sql, "'now'") {
+						t.Fatalf("strong query lost existing time rewriting: %s", stmt.Sql)
+					}
+				} else if stmt.Sql != query {
+					t.Fatalf("query unexpectedly rewritten: %s", stmt.Sql)
+				}
+			})
+		}
+	}
+}
+
+func Test_ReadOnlyStrongRequestPinsTime(t *testing.T) {
+	const query = "SELECT datetime('now', 'subsec')"
+	for _, flags := range []string{"", "&norwtime", "&noparse", "&noparse&norwtime"} {
+		t.Run("strong"+flags, func(t *testing.T) {
+			var got *command.ExecuteQueryRequest
+			m := &MockStore{}
+			m.requestFn = func(req *command.ExecuteQueryRequest) ([]*command.ExecuteQueryResponse, uint64, uint64, error) {
+				got = req
+				return nil, 0, 0, nil
+			}
+			c := &mockClusterService{}
+			s := New("127.0.0.1:0", m, c, proxy.New(m, c), nil)
+			r := httptest.NewRequest(http.MethodPost, "/db/request?level=strong"+flags, strings.NewReader(`["`+query+`"]`))
+			r.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			s.ServeHTTP(w, r)
+			if w.Code != http.StatusOK || got == nil {
+				t.Fatalf("request did not reach the Store: %d %s", w.Code, w.Body.String())
+			}
+			if got.Level != command.ConsistencyLevel_STRONG || got.Request.PinTime != !strings.Contains(flags, "norwtime") {
+				t.Fatalf("incorrect request options: %v", got)
+			}
+			stmt := got.Request.Statements[0]
+			if stmt.Sql != query || stmt.GetTimestamp().GetUnixNano() == 0 {
+				t.Fatalf("expected a stamped, unmodified SELECT: %v", stmt)
+			}
+		})
+	}
+}
+
+func Test_QueuedBatchPreservesStatementTimes(t *testing.T) {
+	for _, tx := range []bool{false, true} {
+		t.Run(fmt.Sprintf("tx=%t", tx), func(t *testing.T) {
+			database, err := db.Open(t.TempDir()+"/test.db", false, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer database.Close()
+			if _, err := database.ExecuteStringStmt(`CREATE TABLE foo (id INTEGER PRIMARY KEY, ts TEXT DEFAULT (datetime('subsec')))`); err != nil {
+				t.Fatal(err)
+			}
+			captured := make(chan *command.ExecuteRequest, 1)
+			finished := make(chan error, 1)
+			m := &MockStore{leaderAddr: "foo:1234"}
+			m.executeFn = func(er *command.ExecuteRequest) ([]*command.ExecuteQueryResponse, uint64, error) {
+				captured <- er
+				time.Sleep(20 * time.Millisecond)
+				results, err := database.Execute(er.Request, false)
+				finished <- err
+				return results, 0, err
+			}
+			c := &mockClusterService{}
+			s := New("127.0.0.1:0", m, c, proxy.New(m, c), nil)
+			s.DefaultQueueBatchSz = 2
+			s.DefaultQueueTimeout = 0 // Only flush when both HTTP requests arrive.
+			s.DefaultQueueTx = tx
+			if err := s.Start(); err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+
+			var before, after [2]int64
+			for i := range 2 {
+				if i == 1 {
+					select {
+					case <-captured:
+						t.Fatal("first HTTP request executed before the batch was full")
+					default:
+					}
+					// Separate the requests by more than SQLite's millisecond precision.
+					time.Sleep(10 * time.Millisecond)
+				}
+				body := fmt.Sprintf(`["INSERT INTO foo(id) VALUES(%d)"]`, i+1)
+				r := httptest.NewRequest(http.MethodPost, "/db/execute?queue&norwtime&noparse", strings.NewReader(body))
+				r.Header.Set("Content-Type", "application/json")
+				w := httptest.NewRecorder()
+				before[i] = time.Now().UnixNano()
+				s.ServeHTTP(w, r)
+				after[i] = time.Now().UnixNano()
+				if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"sequence_number":`) || strings.Contains(w.Body.String(), `"error"`) {
+					t.Fatalf("queued HTTP request failed: %d %s", w.Code, w.Body.String())
+				}
+			}
+			var req *command.Request
+			select {
+			case er := <-captured:
+				req = er.Request
+			case <-time.After(5 * time.Second):
+				t.Fatal("batch did not reach the Store")
+			}
+			if !req.PinTime || req.Transaction != tx || len(req.Statements) != 2 {
+				t.Fatalf("unexpected batch: %v", req)
+			}
+			var times [2]time.Time
+			for i, stmt := range req.Statements {
+				ns := stmt.GetTimestamp().GetUnixNano()
+				if ns < before[i] || ns > after[i] {
+					t.Fatalf("statement %d lost its HTTP timestamp: %d outside [%d, %d]", i, ns, before[i], after[i])
+				}
+				times[i] = time.Unix(0, ns)
+			}
+			if times[0].UnixMilli() == times[1].UnixMilli() {
+				t.Fatal("test requests must have distinct millisecond timestamps")
+			}
+			select {
+			case err := <-finished:
+				if err != nil {
+					t.Fatal(err)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("batch did not finish executing")
+			}
+			rows, err := database.QueryStringStmt("SELECT id, ts FROM foo ORDER BY id")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(rows) != 1 || rows[0].Error != "" || len(rows[0].Values) != 2 {
+				t.Fatalf("queued statements did not execute: %v", rows)
+			}
+			for i, row := range rows[0].Values {
+				want := times[i].UTC().Format("2006-01-02 15:04:05.000")
+				if row.Parameters[0].GetI() != int64(i+1) || row.Parameters[1].GetS() != want {
+					t.Fatalf("statement %d did not execute at its own timestamp %s: %v", i, want, row)
+				}
+			}
+		})
+	}
+}
+
+func Test_SQLTextPinsEveryStatement(t *testing.T) {
+	for _, path := range []string{"/db/execute", "/db/execute?noparse", "/db/load", "/db/load?noparse"} {
+		t.Run(path, func(t *testing.T) {
+			// Slow each INSERT so that accidentally unpinning between the SQL
+			// statements would store a visibly different time.
+			cfg := db.NewConfig(db.ConnConfig{UpdateHook: func(*command.UpdateHookEvent) error {
+				time.Sleep(20 * time.Millisecond)
+				return nil
+			}}, true)
+			database, err := db.OpenWithConfig(t.TempDir()+"/test.db", cfg)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer database.Close()
+			var req *command.Request
+			m := &MockStore{leaderAddr: "foo:1234"}
+			m.executeFn = func(er *command.ExecuteRequest) ([]*command.ExecuteQueryResponse, uint64, error) {
+				req = er.Request
+				// The HTTP timestamp must survive a delay before execution too.
+				time.Sleep(20 * time.Millisecond)
+				rows, err := database.Execute(req, false)
+				return rows, 0, err
+			}
+			c := &mockClusterService{}
+			s := New("127.0.0.1:0", m, c, proxy.New(m, c), nil)
+			body := `CREATE TABLE foo (id INTEGER PRIMARY KEY, ts TEXT DEFAULT (datetime('subsec')));
+				INSERT INTO foo(id) VALUES(1); INSERT INTO foo(id) VALUES(2);`
+			r := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
+			r.Header.Set("Content-Type", "text/plain")
+			w := httptest.NewRecorder()
+			s.ServeHTTP(w, r)
+			if w.Code != http.StatusOK {
+				t.Fatalf("HTTP %d: %s", w.Code, w.Body.String())
+			}
+			if req == nil || !req.PinTime || len(req.Statements) != 1 || req.Statements[0].Sql != body {
+				t.Fatalf("expected one pinned SQL-text statement, got %v", req)
+			}
+			ts := req.Statements[0].GetTimestamp().GetUnixNano()
+			if ts == 0 {
+				t.Fatal("SQL text was not stamped")
+			}
+			rows, err := database.QueryStringStmt("SELECT id, ts FROM foo ORDER BY id")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(rows) != 1 || rows[0].Error != "" || len(rows[0].Values) != 2 {
+				t.Fatalf("SQL text did not execute completely: %v; HTTP response: %s", rows, w.Body.String())
+			}
+			want := time.Unix(0, ts).UTC().Format("2006-01-02 15:04:05.000")
+			for i, row := range rows[0].Values {
+				if row.Parameters[0].GetI() != int64(i+1) || row.Parameters[1].GetS() != want {
+					t.Fatalf("row %d did not use the HTTP timestamp %s: %v", i, want, row)
+				}
+			}
+			if got := w.Body.String(); strings.Contains(got, `"error"`) {
+				t.Fatalf("SQL text returned an error: %s", got)
+			}
+		})
+	}
+}
+
 func Test_LoadOK(t *testing.T) {
+	var req *command.Request
 	m := &MockStore{
 		leaderAddr: "foo:1234",
+	}
+	m.executeFn = func(er *command.ExecuteRequest) ([]*command.ExecuteQueryResponse, uint64, error) {
+		req = er.Request
+		return nil, 0, nil
 	}
 	c := &mockClusterService{}
 	s := New("127.0.0.1:0", m, c, proxy.New(m, c), nil)
@@ -645,7 +1000,35 @@ func Test_LoadOK(t *testing.T) {
 
 	client := &http.Client{}
 	host := fmt.Sprintf("http://%s", s.Addr().String())
+	before := time.Now().UnixNano()
 	resp, err := client.Post(host+"/db/load", "application/octet-stream", strings.NewReader("SELECT"))
+	if err != nil {
+		t.Fatalf("failed to make load request")
+	}
+	defer resp.Body.Close()
+	after := time.Now().UnixNano()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("failed to get expected StatusOK for load, got %d, %s", resp.StatusCode, mustReadBody(t, resp))
+	}
+	if exp, got := `{"results":[]}`, mustReadBody(t, resp); exp != got {
+		t.Fatalf("incorrect response body, exp: %s, got %s", exp, got)
+	}
+
+	// The SQL reaches the Store as it was sent, carrying the time at which
+	// this node received it, in a request which asks for that time to be
+	// pinned.
+	if req == nil || len(req.Statements) != 1 || req.Statements[0].Sql != "SELECT" {
+		t.Fatalf("unexpected request reached the Store: %v", req)
+	}
+	if ts := req.Statements[0].GetTimestamp().GetUnixNano(); ts < before || ts > after {
+		t.Fatalf("statement has timestamp %d, which is not between %d and %d", ts, before, after)
+	}
+	if !req.PinTime {
+		t.Fatalf("request does not ask for the time to be pinned")
+	}
+
+	// The request does not ask for it if told not to.
+	resp, err = client.Post(host+"/db/load?norwtime", "application/octet-stream", strings.NewReader("SELECT"))
 	if err != nil {
 		t.Fatalf("failed to make load request")
 	}
@@ -653,8 +1036,8 @@ func Test_LoadOK(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("failed to get expected StatusOK for load, got %d, %s", resp.StatusCode, mustReadBody(t, resp))
 	}
-	if exp, got := `{"results":[]}`, mustReadBody(t, resp); exp != got {
-		t.Fatalf("incorrect response body, exp: %s, got %s", exp, got)
+	if req.PinTime {
+		t.Fatalf("request asks for the time to be pinned though told not to")
 	}
 }
 
@@ -1775,22 +2158,22 @@ func Test_DBTimeoutQueryParam(t *testing.T) {
 	}{
 		{
 			name: "1s",
-			url:  "http://localhost:4001/execute?db_timeout=1s",
+			url:  "http://localhost:4001/db/query?db_timeout=1s",
 			want: 1 * time.Second,
 		},
 		{
 			name: "100ms",
-			url:  "http://localhost:4001/execute?db_timeout=100ms",
+			url:  "http://localhost:4001/db/query?db_timeout=100ms",
 			want: 100 * time.Millisecond,
 		},
 		{
 			name: "default value",
-			url:  "http://localhost:4001/execute",
+			url:  "http://localhost:4001/db/query",
 			want: 0,
 		},
 		{
 			name:    "parse error",
-			url:     "http://localhost:4001/execute?db_timeout=xyz",
+			url:     "http://localhost:4001/db/query?db_timeout=xyz",
 			wantErr: true,
 		},
 	}
@@ -1814,6 +2197,55 @@ func Test_DBTimeoutQueryParam(t *testing.T) {
 				t.Fatalf("want %d, got %d", tt.want, got)
 			}
 		})
+	}
+}
+
+// Test_DBTimeoutQueriesOnly tests that a database timeout set in the URL is
+// passed on for queries, but is never set on an execute request.
+func Test_DBTimeoutQueriesOnly(t *testing.T) {
+	var executeTimeout, queryTimeout, requestTimeout int64 = -1, -1, -1
+	m := &MockStore{}
+	m.executeFn = func(er *command.ExecuteRequest) ([]*command.ExecuteQueryResponse, uint64, error) {
+		executeTimeout = er.Request.DbTimeout
+		return nil, 0, nil
+	}
+	m.queryFn = func(qr *command.QueryRequest) ([]*command.QueryRows, uint64, error) {
+		queryTimeout = qr.Request.DbTimeout
+		return nil, 0, nil
+	}
+	m.requestFn = func(eqr *command.ExecuteQueryRequest) ([]*command.ExecuteQueryResponse, uint64, uint64, error) {
+		requestTimeout = eqr.Request.DbTimeout
+		return nil, 0, 0, nil
+	}
+	c := &mockClusterService{}
+
+	s := New("127.0.0.1:0", m, c, proxy.New(m, c), nil)
+	if err := s.Start(); err != nil {
+		t.Fatalf("failed to start service")
+	}
+	defer s.Close()
+
+	host := fmt.Sprintf("http://%s", s.Addr().String())
+	for _, path := range []string{"/db/execute", "/db/query", "/db/request"} {
+		resp, err := http.Post(host+path+"?db_timeout=1s", "application/json", strings.NewReader(`["Some SQL"]`))
+		if err != nil {
+			t.Fatalf("failed to make request to %s: %s", path, err)
+		}
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("failed to get expected StatusOK for %s, got %d", path, resp.StatusCode)
+		}
+	}
+
+	if exp, got := int64(0), executeTimeout; exp != got {
+		t.Fatalf("execute request has wrong timeout, exp %d, got %d", exp, got)
+	}
+	if exp, got := time.Second.Nanoseconds(), queryTimeout; exp != got {
+		t.Fatalf("query request has wrong timeout, exp %d, got %d", exp, got)
+	}
+	// Whether a unified request contains a write is for the Store to decide.
+	if exp, got := time.Second.Nanoseconds(), requestTimeout; exp != got {
+		t.Fatalf("unified request has wrong timeout, exp %d, got %d", exp, got)
 	}
 }
 
@@ -3228,7 +3660,7 @@ func Test_SQLAnalyze_MultipleStatements(t *testing.T) {
 	client := &http.Client{}
 
 	resp, err := client.Post(host+"/db/sql", "application/json",
-		strings.NewReader(`["INSERT INTO foo VALUES(RANDOM())", "INSERT INTO bar VALUES(datetime('now'))"]`))
+		strings.NewReader(`["INSERT INTO foo VALUES(RANDOM())", "INSERT INTO bar VALUES(datetime('now'))", "INSERT INTO foo VALUES(RANDOM()); INSERT INTO bar VALUES(1)"]`))
 	if err != nil {
 		t.Fatalf("failed to make request: %s", err)
 	}
@@ -3241,8 +3673,14 @@ func Test_SQLAnalyze_MultipleStatements(t *testing.T) {
 	}
 
 	results := result["results"].([]any)
-	if len(results) != 2 {
-		t.Fatalf("expected 2 results, got %d", len(results))
+	if len(results) != 3 {
+		t.Fatalf("expected 3 results, got %d", len(results))
+	}
+
+	// Every statement in a single string should be present in the output.
+	rewritten := results[2].(map[string]any)["rewritten"].(string)
+	if !regexp.MustCompile(`^INSERT INTO "foo" VALUES \(-?\d+\); INSERT INTO "bar" VALUES \(1\)$`).MatchString(rewritten) {
+		t.Fatalf("expected both statements in the string to be present, got: %s", rewritten)
 	}
 }
 

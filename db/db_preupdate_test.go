@@ -9,15 +9,13 @@ import (
 
 	"github.com/rqlite/rqlite/v10/command"
 	"github.com/rqlite/rqlite/v10/command/proto"
-	"github.com/rqlite/rqlite/v10/internal/fsutil"
 )
 
 // Test_Preupdate_Basic tests the basic functionality of the preupdate hook, ensuring
 // it is triggered for inserts, updates, and deletes, and not triggered for selects,
 // executes that don't change anything, and when unregistered.
 func Test_Preupdate_Basic(t *testing.T) {
-	path := mustTempPath()
-	defer fsutil.Remove(path)
+	path := mustTempPath(t)
 	db, err := Open(path, false, false)
 	if err != nil {
 		t.Fatalf("error opening database")
@@ -86,8 +84,7 @@ func Test_Preupdate_Basic(t *testing.T) {
 }
 
 func Test_Preupdate_AllTypes(t *testing.T) {
-	path := mustTempPath()
-	defer fsutil.Remove(path)
+	path := mustTempPath(t)
 	db, err := Open(path, false, false)
 	if err != nil {
 		t.Fatalf("error opening database")
@@ -340,8 +337,7 @@ func Test_Preupdate_AllTypes(t *testing.T) {
 }
 
 func Test_Preupdate_Basic_Regex(t *testing.T) {
-	path := mustTempPath()
-	defer fsutil.Remove(path)
+	path := mustTempPath(t)
 	db, err := Open(path, false, false)
 	if err != nil {
 		t.Fatalf("error opening database")
@@ -415,8 +411,7 @@ func Test_Preupdate_Basic_Regex(t *testing.T) {
 // Test_Preupdate_Constraint tests that the preupdate hook is not triggered for
 // inserts that violate a constraint.
 func Test_Preupdate_Constraint(t *testing.T) {
-	path := mustTempPath()
-	defer fsutil.Remove(path)
+	path := mustTempPath(t)
 	db, err := Open(path, false, false)
 	if err != nil {
 		t.Fatalf("error opening database")
@@ -457,8 +452,7 @@ func Test_Preupdate_Constraint(t *testing.T) {
 }
 
 func Test_Preupdate_RowIDs(t *testing.T) {
-	path := mustTempPath()
-	defer fsutil.Remove(path)
+	path := mustTempPath(t)
 	db, err := Open(path, false, false)
 	if err != nil {
 		t.Fatalf("error opening database")
@@ -541,8 +535,7 @@ func Test_Preupdate_RowIDs(t *testing.T) {
 }
 
 func Test_Preupdate_Data(t *testing.T) {
-	path := mustTempPath()
-	defer fsutil.Remove(path)
+	path := mustTempPath(t)
 	db, err := Open(path, false, false)
 	if err != nil {
 		t.Fatalf("error opening database")
@@ -686,8 +679,7 @@ func Test_Preupdate_Data(t *testing.T) {
 // Test_Preupdate_Multi tests that the preupdate hook is called for multiple
 // deletes.
 func Test_Preupdate_Multi(t *testing.T) {
-	path := mustTempPath()
-	defer fsutil.Remove(path)
+	path := mustTempPath(t)
 	db, err := Open(path, false, false)
 	if err != nil {
 		t.Fatalf("error opening database")
@@ -711,8 +703,7 @@ func Test_Preupdate_Multi(t *testing.T) {
 // Test_Preupdate_Tx demonstrates that the preupdate hook is called for
 // a transaction which is rolled back.
 func Test_Preupdate_Tx(t *testing.T) {
-	path := mustTempPath()
-	defer fsutil.Remove(path)
+	path := mustTempPath(t)
 	db, err := Open(path, false, false)
 	if err != nil {
 		t.Fatalf("error opening database")

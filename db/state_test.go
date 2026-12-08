@@ -10,7 +10,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/mattn/go-sqlite3"
+	"github.com/rqlite/go-sqlite3"
 	"github.com/rqlite/rqlite/v10/internal/fsutil"
 	"github.com/rqlite/rqlite/v10/internal/random"
 )
@@ -304,8 +304,7 @@ func Test_ParseHex(t *testing.T) {
 }
 
 func Test_ValidateExtension(t *testing.T) {
-	temp := mustTempPath()
-	defer fsutil.Remove(temp)
+	temp := mustTempPath(t)
 	if err := os.WriteFile(temp, random.Bytes(100), 0644); err != nil {
 		t.Fatalf("failed to write random bytes to temp: %s", err.Error())
 	}
@@ -318,6 +317,7 @@ func Test_ValidateExtension(t *testing.T) {
 func Test_MakeDSN(t *testing.T) {
 	tests := []struct {
 		path       string
+		vfs        string
 		readOnly   bool
 		fkEnabled  bool
 		walEnabled bool
@@ -329,8 +329,9 @@ func Test_MakeDSN(t *testing.T) {
 		},
 		{
 			path:     "foo.db",
+			vfs:      "clock",
 			readOnly: true,
-			want:     "file:foo.db?_fk=false&_journal=DELETE&_query_only=true&_sync=0&mode=ro",
+			want:     "file:foo.db?_fk=false&_journal=DELETE&_query_only=true&_sync=0&mode=ro&vfs=clock",
 		},
 		{
 			path:       "foo.db",
@@ -347,7 +348,7 @@ func Test_MakeDSN(t *testing.T) {
 	}
 
 	for _, test := range tests {
-		got := MakeDSN(test.path, test.readOnly, test.fkEnabled, test.walEnabled)
+		got := MakeDSN(test.path, test.vfs, test.readOnly, test.fkEnabled, test.walEnabled)
 		if test.want != got {
 			t.Fatalf("expected %s, got %s", test.want, got)
 		}
@@ -355,8 +356,7 @@ func Test_MakeDSN(t *testing.T) {
 }
 
 func Test_IsValidSQLiteOnDisk(t *testing.T) {
-	path := mustTempFile()
-	defer fsutil.Remove(path)
+	path := mustTempFile(t)
 
 	dsn := fmt.Sprintf("file:%s", path)
 	db := sql.OpenDB(newConnector(&sqlite3.SQLiteDriver{}, dsn))
@@ -380,8 +380,7 @@ func Test_IsValidSQLiteOnDisk(t *testing.T) {
 		t.Fatalf("good SQLite data marked as invalid")
 	}
 
-	randomPath := mustTempPath()
-	defer fsutil.Remove(randomPath)
+	randomPath := mustTempPath(t)
 	if err := os.WriteFile(randomPath, random.Bytes(100), 0644); err != nil {
 		t.Fatalf("failed to write random bytes to temp: %s", err.Error())
 	}
@@ -391,8 +390,7 @@ func Test_IsValidSQLiteOnDisk(t *testing.T) {
 }
 
 func Test_IsValidSQLiteCompressedOnDisk(t *testing.T) {
-	path := mustTempFile()
-	defer fsutil.Remove(path)
+	path := mustTempFile(t)
 
 	dsn := fmt.Sprintf("file:%s", path)
 	db := sql.OpenDB(ConnConfig{}.connector(dsn))
@@ -405,8 +403,7 @@ func Test_IsValidSQLiteCompressedOnDisk(t *testing.T) {
 	}
 
 	// Compress the SQLite file to a second path.
-	compressedPath := mustTempFile()
-	defer fsutil.Remove(compressedPath)
+	compressedPath := mustTempFile(t)
 	mustGzip(compressedPath, path)
 	if !IsValidSQLiteFileCompressed(compressedPath) {
 		t.Fatalf("good compressed SQLite file marked as invalid")
@@ -425,8 +422,7 @@ func Test_IsValidSQLiteCompressedOnDisk(t *testing.T) {
 	// Compress the already compressed file, and check that it is marked
 	// as invalid. This is to check that a valid Gzip archive, but one
 	// that is not a valid SQLite file, is marked as invalid.
-	compressedCompressedPath := mustTempFile()
-	defer fsutil.Remove(compressedCompressedPath)
+	compressedCompressedPath := mustTempFile(t)
 	mustGzip(compressedCompressedPath, compressedPath)
 	if IsValidSQLiteFileCompressed(compressedCompressedPath) {
 		t.Fatalf("Gzip archive of non-SQLite file marked as valid")
@@ -434,8 +430,7 @@ func Test_IsValidSQLiteCompressedOnDisk(t *testing.T) {
 }
 
 func Test_IsWALModeEnabledOnDiskDELETE(t *testing.T) {
-	path := mustTempFile()
-	defer fsutil.Remove(path)
+	path := mustTempFile(t)
 
 	dsn := fmt.Sprintf("file:%s", path)
 	db := sql.OpenDB(newConnector(&sqlite3.SQLiteDriver{}, dsn))
@@ -475,8 +470,7 @@ func Test_IsWALModeEnabledOnDiskDELETE(t *testing.T) {
 }
 
 func Test_IsWALModeEnabledOnDiskWAL(t *testing.T) {
-	path := mustTempFile()
-	defer fsutil.Remove(path)
+	path := mustTempFile(t)
 
 	dsn := fmt.Sprintf("file:%s", path)
 	db := sql.OpenDB(newConnector(&sqlite3.SQLiteDriver{}, dsn))
@@ -530,8 +524,7 @@ func Test_IsWALModeEnabledOnDiskWAL(t *testing.T) {
 }
 
 func Test_EnsureDeleteMode(t *testing.T) {
-	path := mustTempFile()
-	defer fsutil.Remove(path)
+	path := mustTempFile(t)
 
 	db, err := Open(path, false, true)
 	if err != nil {
@@ -561,8 +554,7 @@ func Test_EnsureDeleteMode(t *testing.T) {
 }
 
 func Test_EnsureWALMode(t *testing.T) {
-	path := mustTempFile()
-	defer fsutil.Remove(path)
+	path := mustTempFile(t)
 
 	db, err := Open(path, false, false)
 	if err != nil {
@@ -590,8 +582,7 @@ func Test_EnsureWALMode(t *testing.T) {
 }
 
 func Test_IsValidSQLiteWALFile(t *testing.T) {
-	path := mustTempFile()
-	defer fsutil.Remove(path)
+	path := mustTempFile(t)
 
 	dsn := fmt.Sprintf("file:%s", path)
 	db := sql.OpenDB(newConnector(&sqlite3.SQLiteDriver{}, dsn))
@@ -613,8 +604,7 @@ func Test_IsValidSQLiteWALFile(t *testing.T) {
 
 func Test_CheckpointRemove(t *testing.T) {
 	// Non-WAL-mode database.
-	deleteModePath := mustTempFile()
-	defer fsutil.Remove(deleteModePath)
+	deleteModePath := mustTempFile(t)
 	dbDeleteMode, err := Open(deleteModePath, false, false)
 	if err != nil {
 		t.Fatalf("failed to open database in DELETE mode: %s", err.Error())
@@ -625,8 +615,7 @@ func Test_CheckpointRemove(t *testing.T) {
 	}
 
 	// Empty WAL-mode database.
-	emptyPath := mustTempFile()
-	defer fsutil.Remove(emptyPath)
+	emptyPath := mustTempFile(t)
 	dbEmpty, err := Open(emptyPath, false, true)
 	if err != nil {
 		t.Fatalf("failed to open database in WAL mode: %s", err.Error())
@@ -644,8 +633,7 @@ func Test_CheckpointRemove(t *testing.T) {
 	}
 
 	// WAL-mode database with non-empty WAL files.
-	path := mustTempFile()
-	defer fsutil.Remove(path)
+	path := mustTempFile(t)
 	db, err := Open(path, false, true)
 	if err != nil {
 		t.Fatalf("failed to open database in WAL mode: %s", err.Error())
@@ -692,8 +680,7 @@ func Test_CheckpointRemove(t *testing.T) {
 // Test_WALReplayOK tests that WAL files are replayed as expected.
 func Test_WALReplayOK(t *testing.T) {
 	testFunc := func(t *testing.T, replayIntoDelete bool) {
-		dbPath := mustTempFile()
-		defer fsutil.Remove(dbPath)
+		dbPath := mustTempFile(t)
 		db, err := Open(dbPath, false, true)
 		if err != nil {
 			t.Fatalf("failed to open database in WAL mode: %s", err.Error())
@@ -807,8 +794,7 @@ func Test_WALReplayOK(t *testing.T) {
 // Test_WALReplayOK_Complex tests that WAL files are replayed as expected in a more
 // complex scenario, including showing the interaction with VACUUM.
 func Test_WALReplayOK_Complex(t *testing.T) {
-	srcPath := mustTempFile()
-	defer fsutil.Remove(srcPath)
+	srcPath := mustTempFile(t)
 	srcWALPath := srcPath + "-wal"
 	dstPath := srcPath + "-dst"
 
@@ -832,11 +818,6 @@ func Test_WALReplayOK_Complex(t *testing.T) {
 	// INSERT a bunch of records, sometimes doing a VACUUM,
 	// but always copying the WAL.
 	var dstWALs []string
-	defer func() {
-		for _, p := range dstWALs {
-			fsutil.Remove(p)
-		}
-	}()
 	for i := range 20 {
 		for range 2000 {
 			if _, err := srcDB.ExecuteStringStmt(fmt.Sprintf(`INSERT INTO foo(name) VALUES("fiona-%d")`, i)); err != nil {

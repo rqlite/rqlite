@@ -48,7 +48,7 @@ curl -G 'localhost:4001/db/query?pretty' --data-urlencode 'q=SELECT * FROM foo'
 **Core functionality**
 - **Relational**: Full SQL support via SQLite, including [Full-text search](https://www.sqlite.org/fts5.html), [JSON support](https://www.sqlite.org/json1.html), and more.
 - **Extensible**: [Load SQLite extensions](https://rqlite.io/docs/guides/extensions/) to add capabilities like [Vector Search](https://github.com/asg017/sqlite-vec) and [Crypto](https://github.com/nalgeon/sqlean).
-- **Atomic Requests**: Execute multiple SQL statements atomically within a single API request.
+- **Atomic Requests**: Execute [multiple SQL statements atomically](https://rqlite.io/docs/api/multi-statement/) within a single API request.
 - **Change Data Capture**: [Stream database changes](https://rqlite.io/docs/guides/cdc/) to an external system.
 
 **Easy operations**

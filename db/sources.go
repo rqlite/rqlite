@@ -5,10 +5,17 @@ import (
 	"database/sql"
 	"fmt"
 	"log"
+	"sync"
+	"sync/atomic"
 	"time"
 
+	"github.com/rqlite/go-sqlite3"
 	"github.com/rqlite/rqlite/v10/internal/fsutil"
 )
+
+// clockVFSSeq numbers the clock VFSs registered by this process, so that
+// each has a name of its own.
+var clockVFSSeq atomic.Uint64
 
 // pool is where connections of one role come from. It owns a database/sql
 // pool built from one connector, so every connection it hands out was
@@ -17,20 +24,66 @@ type pool struct {
 	sqlDB  *sql.DB
 	dsn    string
 	logger *log.Logger
+
+	// clock is the clock the connections were opened with, which is what
+	// lets the time SQLite sees as the current time be set on them. It is
+	// nil if they were opened without one.
+	clock *sqlite3.ClockVFS
+
+	mu        sync.Mutex
+	borrowers int // Includes acquisitions which are still waiting for a connection.
+	closed    bool
+	closeErr  error
 }
 
 // acquire borrows a connection. The caller must close it.
 func (p *pool) acquire(ctx context.Context) (*Conn, error) {
+	p.mu.Lock()
+	if p.closed {
+		p.mu.Unlock()
+		return nil, sql.ErrConnDone
+	}
+	p.borrowers++
+	p.mu.Unlock()
+
 	conn, err := p.sqlDB.Conn(ctx)
 	if err != nil {
+		p.release()
 		return nil, err
 	}
-	return newConn(conn, p.logger), nil
+	c := newConn(conn, p.logger)
+	c.clock = p.clock
+	c.release = p.release
+	return c, nil
 }
 
-// close closes the pool and every connection in it.
+// close stops acquisitions and closes the pool. A borrowed connection keeps
+// its clock alive until it is returned, even if it was still opening when
+// close was called.
 func (p *pool) close() error {
-	return p.sqlDB.Close()
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if !p.closed {
+		p.closed = true
+		p.closeErr = p.sqlDB.Close()
+	}
+	return p.closeClock()
+}
+
+func (p *pool) release() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.borrowers--
+	return p.closeClock()
+}
+
+// closeClock requires mu. Keep the clock if closing the pool failed, since
+// a connection may still be using it.
+func (p *pool) closeClock() error {
+	if p.closed && p.borrowers == 0 && p.closeErr == nil && p.clock != nil {
+		p.closeErr = p.clock.Unregister()
+	}
+	return p.closeErr
 }
 
 // poolStats returns the pool statistics.
@@ -84,6 +137,10 @@ func (p *pool) inTransaction() (bool, error) {
 // writes by holding its pool to a single connection, and it is the
 // connection that creates the WAL, checkpoints, and runs every statement
 // that changes the database.
+//
+// The connection is opened with a clock which belongs to this writer alone,
+// so the time SQLite sees as the current time on the connection can be set.
+// No other connection to the database sees that time.
 type writer struct {
 	pool
 }
@@ -92,16 +149,20 @@ type writer struct {
 // returns the SQLite file exists and, if WAL mode was requested, so do the
 // WAL files.
 func openWriter(cfg *ConnConfig, path string, wal bool, logger *log.Logger) (retW *writer, retErr error) {
-	dsn := MakeDSN(path, ModeReadWrite, cfg.ForeignKeys, wal)
+	clock, err := sqlite3.RegisterClockVFS(fmt.Sprintf("rqlite-clock-%d", clockVFSSeq.Add(1)))
+	if err != nil {
+		return nil, fmt.Errorf("failed to register clock VFS: %s", err.Error())
+	}
+	dsn := MakeDSN(path, clock.Name(), ModeReadWrite, cfg.ForeignKeys, wal)
 	sqlDB := sql.OpenDB(cfg.connector(dsn))
 	sqlDB.SetConnMaxLifetime(0)
 	sqlDB.SetMaxOpenConns(1) // Serialize writes on a single connection.
+	w := &writer{pool: pool{sqlDB: sqlDB, dsn: dsn, logger: logger, clock: clock}}
 	defer func() {
 		if retErr != nil {
-			sqlDB.Close()
+			w.close()
 		}
 	}()
-	w := &writer{pool{sqlDB: sqlDB, dsn: dsn, logger: logger}}
 
 	if err := sqlDB.Ping(); err != nil {
 		return nil, fmt.Errorf("failed to ping on-disk database: %s", err.Error())
@@ -149,7 +210,7 @@ type readerPool struct {
 // openReaderPool opens the read-only side of the database at path. No
 // connection is made until one is acquired.
 func openReaderPool(cfg *ConnConfig, path string, wal bool, logger *log.Logger) *readerPool {
-	dsn := MakeDSN(path, ModeReadOnly, cfg.ForeignKeys, wal)
+	dsn := MakeDSN(path, NoVFS, ModeReadOnly, cfg.ForeignKeys, wal)
 	sqlDB := sql.OpenDB(cfg.connector(dsn))
 	sqlDB.SetConnMaxIdleTime(30 * time.Second)
 	sqlDB.SetConnMaxLifetime(0)

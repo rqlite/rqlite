@@ -1,8 +1,10 @@
 package sql
 
 import (
+	"math"
 	"regexp"
 	"testing"
+	"time"
 
 	"github.com/rqlite/rqlite/v10/command/proto"
 )
@@ -50,6 +52,43 @@ func Test_ContainsTime(t *testing.T) {
 			expected: true,
 		},
 
+		// The parenthesis need not follow the function name directly.
+		{
+			name:     "Contains time function - space before parenthesis",
+			stmt:     "select datetime ('now')",
+			expected: true,
+		},
+		{
+			name:     "Contains time function - newline and tab before parenthesis",
+			stmt:     "select julianday\n\t('now')",
+			expected: true,
+		},
+		{
+			name:     "Contains time function - block comment before parenthesis",
+			stmt:     "select date /* c */ ('now')",
+			expected: true,
+		},
+		{
+			name:     "Contains time function - line comment before parenthesis",
+			stmt:     "select time -- c\n('now')",
+			expected: true,
+		},
+		{
+			name:     "Contains time function - double-quoted name",
+			stmt:     `select "datetime"('now')`,
+			expected: true,
+		},
+		{
+			name:     "Contains time function - bracket-quoted name",
+			stmt:     "select [unixepoch] ()",
+			expected: true,
+		},
+		{
+			name:     "Contains time function - second occurrence is the call",
+			stmt:     "update foo set d = date ()",
+			expected: true,
+		},
+
 		// Test cases where no time-related function is present
 		{
 			name:     "No time function - unrelated function",
@@ -64,6 +103,17 @@ func Test_ContainsTime(t *testing.T) {
 		{
 			name:     "No time function - similar but not exact match",
 			stmt:     "select someotherfunction()",
+			expected: false,
+		},
+
+		{
+			name:     "No time function - update statement",
+			stmt:     "update foo set bar = 1 where id = 2",
+			expected: false,
+		},
+		{
+			name:     "No time function - name followed by other text",
+			stmt:     "select date from foo where (id = 1)",
 			expected: false,
 		},
 
@@ -122,6 +172,28 @@ func Test_ContainsRandom(t *testing.T) {
 		{
 			name:     "Contains random function - randomblob()",
 			stmt:     "select randomblob(16)",
+			expected: true,
+		},
+
+		// The parenthesis need not follow the function name directly.
+		{
+			name:     "Contains random function - space before parenthesis",
+			stmt:     "select random ()",
+			expected: true,
+		},
+		{
+			name:     "Contains random function - newline before parenthesis",
+			stmt:     "select randomblob\n(16)",
+			expected: true,
+		},
+		{
+			name:     "Contains random function - comment before parenthesis",
+			stmt:     "select random /* c */ ()",
+			expected: true,
+		},
+		{
+			name:     "Contains random function - double-quoted name",
+			stmt:     `select "random"()`,
 			expected: true,
 		},
 
@@ -425,6 +497,8 @@ func Test_RANDOM_Rewrites(t *testing.T) {
 		`INSERT INTO "names" VALUES (RANDOM(), 'bob', '123-45-678')`, `INSERT INTO "names" VALUES \(-?[0-9]+, 'bob', '123-45-678'\)`,
 		`SELECT title FROM albums ORDER BY RANDOM()`, `SELECT title FROM albums ORDER BY RANDOM\(\)`,
 		`SELECT random()`, `SELECT -?[0-9]+`,
+		`SELECT random ()`, `SELECT -?[0-9]+$`,
+		"SELECT \"random\"\n()", `SELECT -?[0-9]+$`,
 		`CREATE TABLE tbl (col1 TEXT, ts DATETIME DEFAULT CURRENT_TIMESTAMP)`, `CREATE TABLE tbl \(col1 TEXT, ts DATETIME DEFAULT CURRENT_TIMESTAMP\)`,
 	}
 	for i := 0; i < len(testSQLs)-1; i += 2 {
@@ -482,6 +556,15 @@ func Test_Time_Rewrites(t *testing.T) {
 		`INSERT INTO "values" VALUES (julianday("now"))`, `INSERT INTO "values" VALUES \(julianday\([0-9]+\.[0-9]+\)\)`,
 		`INSERT INTO "values" VALUES (unixepoch("now"))`, `INSERT INTO "values" VALUES \(unixepoch\([0-9]+\.[0-9]+\)\)`,
 		`INSERT INTO "values" VALUES (strftime("%F", "now"))`, `INSERT INTO "values" VALUES \(strftime\("%F", [0-9]+\.[0-9]+\)\)`,
+		`INSERT INTO "values" VALUES (datetime ('now'))`, `INSERT INTO "values" VALUES \(datetime\([0-9]+\.[0-9]+\)\)`,
+		"INSERT INTO \"values\" VALUES (julianday\n\t('now'))", `INSERT INTO "values" VALUES \(julianday\([0-9]+\.[0-9]+\)\)`,
+		`INSERT INTO "values" VALUES (date /* today */ ('now'))`, `INSERT INTO "values" VALUES \(date\([0-9]+\.[0-9]+\)\)`,
+		`INSERT INTO "values" VALUES ("unixepoch"('now'))`, `INSERT INTO "values" VALUES \(unixepoch\([0-9]+\.[0-9]+\)\)`,
+		`INSERT INTO "values" VALUES (unixepoch('subsec'))`, `INSERT INTO "values" VALUES \(unixepoch\([0-9]+\.[0-9]+, 'subsec'\)\)`,
+		`INSERT INTO "values" VALUES (datetime())`, `INSERT INTO "values" VALUES \(datetime\([0-9]+\.[0-9]+\)\)`,
+		`INSERT INTO "values" VALUES (DATE(), time())`, `INSERT INTO "values" VALUES \(DATE\([0-9]+\.[0-9]+\), time\([0-9]+\.[0-9]+\)\)`,
+		`INSERT INTO "values" VALUES (julianday(), unixepoch())`, `INSERT INTO "values" VALUES \(julianday\([0-9]+\.[0-9]+\), unixepoch\([0-9]+\.[0-9]+\)\)`,
+		`INSERT INTO "values" VALUES (strftime('%s'))`, `INSERT INTO "values" VALUES \(strftime\('%s', [0-9]+\.[0-9]+\)\)`,
 		`INSERT INTO "values" VALUES (CURRENT_TIMESTAMP)`, `INSERT INTO "values" VALUES \(datetime\([0-9]+\.[0-9]+\)\)`,
 		`INSERT INTO "values" VALUES (current_date, CURRENT_TIME)`, `INSERT INTO "values" VALUES \(date\([0-9]+\.[0-9]+\), time\([0-9]+\.[0-9]+\)\)`,
 		`CREATE TABLE tbl (col1 TEXT, ts DATETIME DEFAULT CURRENT_TIMESTAMP)`, `CREATE TABLE tbl \(col1 TEXT, ts DATETIME DEFAULT CURRENT_TIMESTAMP\)`,
@@ -632,5 +715,77 @@ func Test_Complex(t *testing.T) {
 
 	if err := Process([]*proto.Statement{stmt}, true, true); err != nil {
 		t.Fatalf("failed to rewrite complex statement: %s", err)
+	}
+}
+
+func Test_JulianDay(t *testing.T) {
+	const exp = 2455146.458333333 // 2009-11-10 23:00:00 UTC
+	const tol = 1e-8              // days; about 0.86 ms tolerance
+
+	denver := time.FixedZone("UTC-7", -7*3600)
+	tokyo := time.FixedZone("UTC+9", 9*3600)
+
+	tests := []struct {
+		name string
+		t    time.Time
+	}{
+		{"UTC", time.Date(2009, time.November, 10, 23, 0, 0, 0, time.UTC)},
+		{"UTC-7", time.Date(2009, time.November, 10, 16, 0, 0, 0, denver)},
+		{"UTC+9", time.Date(2009, time.November, 11, 8, 0, 0, 0, tokyo)},
+	}
+
+	for _, tt := range tests {
+		if got := JulianDay(tt.t); math.Abs(got-exp) > tol {
+			t.Fatalf("%s: JulianDay is wrong, exp: %.10f, got: %.10f", tt.name, exp, got)
+		}
+	}
+}
+
+// Test_MultiStatementString tests that every statement in a string holding
+// more than one statement survives processing, and that each of them is
+// rewritten if necessary, not just the first.
+func Test_MultiStatementString(t *testing.T) {
+	for _, tt := range []struct {
+		name string
+		in   string
+		exp  string
+	}{
+		{
+			name: "only first statement rewritten",
+			in:   `INSERT INTO foo(t) VALUES(datetime('now')); INSERT INTO foo(t) VALUES('second')`,
+			exp:  `^INSERT INTO "foo" \("t"\) VALUES \(datetime\([0-9]+\.[0-9]+\)\); INSERT INTO "foo" \("t"\) VALUES \('second'\)$`,
+		},
+		{
+			name: "only last statement rewritten",
+			in:   `INSERT INTO foo(t) VALUES('first'); INSERT INTO foo(t) VALUES(datetime('now'))`,
+			exp:  `^INSERT INTO "foo" \("t"\) VALUES \('first'\); INSERT INTO "foo" \("t"\) VALUES \(datetime\([0-9]+\.[0-9]+\)\)$`,
+		},
+		{
+			name: "all but last statement rewritten",
+			in:   `INSERT INTO foo(n) VALUES(random()); INSERT INTO bar(n) VALUES(random()); INSERT INTO qux(n) VALUES(3)`,
+			exp:  `^INSERT INTO "foo" \("n"\) VALUES \(-?[0-9]+\); INSERT INTO "bar" \("n"\) VALUES \(-?[0-9]+\); INSERT INTO "qux" \("n"\) VALUES \(3\)$`,
+		},
+		{
+			name: "trailing semicolon and empty statements",
+			in:   `INSERT INTO foo(n) VALUES(random());; INSERT INTO foo(n) VALUES(2);`,
+			exp:  `^INSERT INTO "foo" \("n"\) VALUES \(-?[0-9]+\); INSERT INTO "foo" \("n"\) VALUES \(2\)$`,
+		},
+		{
+			name: "nothing to rewrite",
+			in:   `INSERT INTO foo(n) VALUES(1) RETURNING *; INSERT INTO foo(n) VALUES(2)`,
+			exp:  `^INSERT INTO foo\(n\) VALUES\(1\) RETURNING \*; INSERT INTO foo\(n\) VALUES\(2\)$`,
+		},
+	} {
+		stmts := []*proto.Statement{
+			{
+				Sql: tt.in,
+			},
+		}
+		if err := Process(stmts, true, true); err != nil {
+			t.Fatalf("%s: failed to process: %s", tt.name, err)
+		}
+		if !regexp.MustCompile(tt.exp).MatchString(stmts[0].Sql) {
+			t.Fatalf("%s: %s processed as %s, which does not match %s", tt.name, tt.in, stmts[0].Sql, tt.exp)
+		}
 	}
 }

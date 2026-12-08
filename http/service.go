@@ -318,6 +318,8 @@ type Service struct {
 
 	BuildInfo map[string]any
 
+	EnablePprof bool // Whether pprof information is served over HTTP.
+
 	logger *log.Logger
 }
 
@@ -767,22 +769,19 @@ func (s *Service) handleSQLAnalyze(w http.ResponseWriter, r *http.Request, qp Qu
 		}()
 		res.Original = sqlStr
 
-		parsed, err := rsql.NewParser(strings.NewReader(sqlStr)).ParseStatement()
+		parsed, err := rsql.NewParser(strings.NewReader(sqlStr)).ParseStatements()
 		if err != nil {
 			res.Error = err.Error()
 			return res, nil
 		}
 
-		rewriter := sql.NewRewriter()
-		rewriter.RewriteRand = rwRand
-		rewriter.RewriteTime = rwTime
-		rwStmt, _, _, err := rewriter.Do(parsed)
+		rwSQL, _, _, err := sql.RewriteAll(parsed, rwRand, rwTime)
 		if err != nil {
 			res.Error = err.Error()
 			return res, nil
 		}
 
-		res.Rewritten = rwStmt.String()
+		res.Rewritten = rwSQL
 		return res, nil
 	}
 
@@ -930,6 +929,7 @@ func (s *Service) handleLoad(w http.ResponseWriter, r *http.Request, qp QueryPar
 		queries := []string{string(b)}
 		er := executeRequestFromStrings(queries, qp.Timings(), false)
 		er.Request.RollbackOnError = true
+		er.Request.PinTime = !qp.NoRewriteTime()
 
 		response, _, addr, resultsErr := s.proxy.Execute(r.Context(), er, makeCredentials(r),
 			qp.Timeout(defaultTimeout), qp.Retries(0), qp.Redirect())
@@ -1490,7 +1490,9 @@ func (s *Service) queuedExecute(w http.ResponseWriter, r *http.Request, qp Query
 		}
 	}
 	if !qp.NoParse() {
-		if err := sql.Process(stmts, !qp.NoRewriteRandom(), !qp.NoRewriteTime()); err != nil {
+		// Time is not rewritten, as queued statements are always executed
+		// with the time they carry.
+		if err := sql.Process(stmts, !qp.NoRewriteRandom(), false); err != nil {
 			http.Error(w, fmt.Sprintf("SQL rewrite: %s", err.Error()), http.StatusInternalServerError)
 			return
 		}
@@ -1540,11 +1542,7 @@ func (s *Service) execute(w http.ResponseWriter, r *http.Request, qp QueryParams
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		stmts = []*proto.Statement{
-			{
-				Sql: string(body),
-			},
-		}
+		stmts = []*proto.Statement{newStatement(string(body))}
 	} else {
 		stmts, err = ParseRequest(r.Body)
 		if err != nil {
@@ -1554,17 +1552,22 @@ func (s *Service) execute(w http.ResponseWriter, r *http.Request, qp QueryParams
 	}
 	stats.Add(numExecuteStmtsRx, int64(len(stmts)))
 	if !qp.NoParse() {
-		if err := sql.Process(stmts, !qp.NoRewriteRandom(), !qp.NoRewriteTime()); err != nil {
+		// Time is not rewritten. The request instead asks for each statement
+		// to be executed with the time it carries.
+		if err := sql.Process(stmts, !qp.NoRewriteRandom(), false); err != nil {
 			http.Error(w, fmt.Sprintf("SQL rewrite: %s", err.Error()), http.StatusInternalServerError)
 			return
 		}
 	}
 
+	// No database timeout is set, even if one was requested. Every node must
+	// reach the same result when it applies a write, and a timeout would let
+	// a slow node fail a write which the other nodes complete.
 	er := &proto.ExecuteRequest{
 		Request: &proto.Request{
 			Transaction: qp.Tx(),
-			DbTimeout:   int64(qp.DBTimeout(0)),
 			Statements:  stmts,
+			PinTime:     !qp.NoRewriteTime(),
 		},
 		Timings: qp.Timings(),
 	}
@@ -1716,7 +1719,9 @@ func (s *Service) handleRequest(w http.ResponseWriter, r *http.Request, qp Query
 	stats.Add(numRequestStmtsRx, int64(len(stmts)))
 
 	if !qp.NoParse() {
-		if err := sql.Process(stmts, !qp.NoRewriteRandom(), !qp.NoRewriteTime()); err != nil {
+		// Time is not rewritten. The request instead asks for each statement
+		// to be executed with the time it carries.
+		if err := sql.Process(stmts, !qp.NoRewriteRandom(), false); err != nil {
 			http.Error(w, fmt.Sprintf("SQL rewrite: %s", err.Error()), http.StatusInternalServerError)
 			return
 		}
@@ -1733,6 +1738,7 @@ func (s *Service) handleRequest(w http.ResponseWriter, r *http.Request, qp Query
 			Statements:     stmts,
 			DbTimeout:      int64(qp.DBTimeout(0)),
 			QualifyColumns: qp.QualifyColumns(),
+			PinTime:        !qp.NoRewriteTime(),
 		},
 		Timings:             qp.Timings(),
 		Level:               qp.Level(),
@@ -1783,6 +1789,12 @@ func (s *Service) handleExpvar(w http.ResponseWriter, r *http.Request, qp QueryP
 	fmt.Fprintf(w, "{\n")
 	first := true
 	expvar.Do(func(kv expvar.KeyValue) {
+		if kv.Key == "cmdline" {
+			// The expvar package always publishes the command line used to
+			// launch the process. It is never served, as it may reveal
+			// details of the node's configuration.
+			return
+		}
 		if qp.Key() != "" && qp.Key() != kv.Key {
 			return
 		}
@@ -1795,8 +1807,14 @@ func (s *Service) handleExpvar(w http.ResponseWriter, r *http.Request, qp QueryP
 	fmt.Fprintf(w, "\n}\n")
 }
 
-// handlePprof serves pprof information over HTTP.
+// handlePprof serves pprof information over HTTP, if enabled. If it is not
+// enabled the pprof paths do not exist as far as any client can tell.
 func (s *Service) handlePprof(w http.ResponseWriter, r *http.Request) {
+	if !s.EnablePprof {
+		w.WriteHeader(http.StatusNotFound)
+		return
+	}
+
 	if !s.CheckRequestPerm(r, auth.PermStatus) {
 		w.WriteHeader(http.StatusUnauthorized)
 		return
@@ -1944,6 +1962,7 @@ func (s *Service) runQueue() {
 				Request: &proto.Request{
 					Statements:  req.Objects,
 					Transaction: s.DefaultQueueTx,
+					PinTime:     true,
 				},
 			}
 			stats.Add(numQueuedExecutionsStmtsRx, int64(len(req.Objects)))
@@ -2160,10 +2179,7 @@ func kubernetesHint() bool {
 func executeRequestFromStrings(s []string, timings, tx bool) *proto.ExecuteRequest {
 	stmts := make([]*proto.Statement, len(s))
 	for i := range s {
-		stmts[i] = &proto.Statement{
-			Sql: s[i],
-		}
-
+		stmts[i] = newStatement(s[i])
 	}
 	return &proto.ExecuteRequest{
 		Request: &proto.Request{

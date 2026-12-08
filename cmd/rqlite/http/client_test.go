@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"testing"
+	"time"
 )
 
 func TestClient_QueryWhenAllAvailable(t *testing.T) {
@@ -158,5 +159,29 @@ func TestClient_BasicAuthIsForwarded(t *testing.T) {
 
 	if res.StatusCode != http.StatusUnauthorized {
 		t.Errorf("expected unauthorized status")
+	}
+}
+
+func TestClient_WithMinTimeout(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		timeout time.Duration
+		min     time.Duration
+		want    time.Duration
+	}{
+		{name: "shorter timeout is raised", timeout: 30 * time.Second, min: 120 * time.Second, want: 120 * time.Second},
+		{name: "longer timeout is kept", timeout: 10 * time.Minute, min: 120 * time.Second, want: 10 * time.Minute},
+		{name: "no timeout is kept", timeout: 0, min: 120 * time.Second, want: 0},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			client := NewClient(&http.Client{Timeout: tt.timeout}, []string{"localhost:4001"})
+			got := client.WithMinTimeout(tt.min)
+			if got.Timeout != tt.want {
+				t.Fatalf("unexpected timeout: got %s, want %s", got.Timeout, tt.want)
+			}
+			if client.Timeout != tt.timeout {
+				t.Fatalf("receiver timeout was modified: got %s, want %s", client.Timeout, tt.timeout)
+			}
+		})
 	}
 }
