@@ -31,12 +31,6 @@ type statusResponse struct {
 }
 
 func backup(ctx *cli.Context, client *httpcl.Client, filename string) error {
-	fd, err := os.OpenFile(filename, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644)
-	if err != nil {
-		return err
-	}
-	defer fd.Close()
-
 	u := fmt.Sprintf("%sdb/backup", client.Prefix)
 	resp, err := client.Get(u)
 	if err != nil {
@@ -51,6 +45,12 @@ func backup(ctx *cli.Context, client *httpcl.Client, filename string) error {
 		return fmt.Errorf("server responded with: %s", resp.Status)
 	}
 
+	fd, err := os.OpenFile(filename, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644)
+	if err != nil {
+		return err
+	}
+	defer fd.Close()
+
 	if _, err := io.Copy(fd, resp.Body); err != nil {
 		return err
 	}
@@ -60,12 +60,6 @@ func backup(ctx *cli.Context, client *httpcl.Client, filename string) error {
 }
 
 func dump(ctx *cli.Context, client *httpcl.Client, filename string, tables []string) error {
-	fd, err := os.OpenFile(filename, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644)
-	if err != nil {
-		return err
-	}
-	defer fd.Close()
-
 	queryStr := url.Values{}
 	queryStr.Set("fmt", "sql")
 	if len(tables) > 0 {
@@ -85,6 +79,12 @@ func dump(ctx *cli.Context, client *httpcl.Client, filename string, tables []str
 	if resp.StatusCode != http.StatusOK {
 		return fmt.Errorf("server responded with: %s", resp.Status)
 	}
+
+	fd, err := os.OpenFile(filename, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644)
+	if err != nil {
+		return err
+	}
+	defer fd.Close()
 
 	if _, err := io.Copy(fd, resp.Body); err != nil {
 		return err
