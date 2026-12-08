@@ -1103,7 +1103,7 @@ func Test_SingleNodeSnapshot_StagedWALThenRestore(t *testing.T) {
 
 	// Install and restore a snapshot of a different database, as a leader
 	// would send. It contains an empty table foo, in WAL mode.
-	streamer, err := snapshot.NewSnapshotStreamer(mustCopyFileToTempFile(filepath.Join("testdata", "wal-enabled.sqlite")))
+	streamer, err := snapshot.NewSnapshotStreamer(mustCopyFileToTempFile(t, filepath.Join("testdata", "wal-enabled.sqlite")))
 	if err != nil {
 		t.Fatalf("failed to create snapshot streamer: %s", err.Error())
 	}
@@ -1154,6 +1154,93 @@ func Test_SingleNodeSnapshot_StagedWALThenRestore(t *testing.T) {
 	// and checks the integrity of the result.
 	if _, _, err := s.Reap(); err != nil {
 		t.Fatalf("failed to reap snapshots: %s", err.Error())
+	}
+}
+
+// Test_SingleNodeSnapshot_FullFailsAfterCheckpoint tests that a full snapshot
+// attempt which cannot complete because the Snapshot directory is inaccesible
+// when checking what type of snaphot is needed, doesn't lose data when
+// the directory is accessible again.
+//
+// See https://github.com/rqlite/rqlite/issues/3106
+func Test_SingleNodeSnapshot_FullFailsAfterCheckpoint(t *testing.T) {
+	s, ln := mustNewStore(t)
+	defer ln.Close()
+
+	if err := s.Open(); err != nil {
+		t.Fatalf("failed to open single-node store: %s", err.Error())
+	}
+	defer s.Close(true)
+	s.NoSnapshotOnClose = true
+	if err := s.Bootstrap(NewServer(s.ID(), s.Addr(), true)); err != nil {
+		t.Fatalf("failed to bootstrap single-node store: %s", err.Error())
+	}
+	if _, err := s.WaitForLeader(10 * time.Second); err != nil {
+		t.Fatalf("Error waiting for leader: %s", err)
+	}
+
+	// Rows are large enough that later inserts don't rewrite the pages holding
+	// earlier rows.
+	insert := func(from, to int) {
+		t.Helper()
+		var stmts []string
+		for i := from; i <= to; i++ {
+			stmts = append(stmts, fmt.Sprintf(`INSERT INTO foo(id, name) VALUES(%d, hex(zeroblob(200)))`, i))
+		}
+		mustExecute(t, s, stmts)
+	}
+	mustExecute(t, s, []string{`CREATE TABLE foo (id INTEGER NOT NULL PRIMARY KEY, name TEXT)`})
+	insert(1, 100)
+	if err := s.Snapshot(0); err != nil {
+		t.Fatalf("failed to snapshot store: %s", err.Error())
+	}
+	insert(101, 112)
+
+	// Make the Snapshot Store's directory impossible to list, as a transient
+	// error such as running out of file descriptors would, and snapshot.
+	hidden := s.snapshotDir + ".hidden"
+	if err := fsutil.Rename(s.snapshotDir, hidden); err != nil {
+		t.Fatalf("failed to move snapshot directory: %s", err.Error())
+	}
+	if err := os.WriteFile(s.snapshotDir, nil, 0644); err != nil {
+		t.Fatalf("failed to create file in place of snapshot directory: %s", err.Error())
+	}
+	if err := s.Snapshot(0); err == nil {
+		t.Fatalf("expected snapshot to fail while the snapshot directory cannot be listed")
+	}
+	if err := fsutil.Remove(s.snapshotDir); err != nil {
+		t.Fatalf("failed to remove file in place of snapshot directory: %s", err.Error())
+	}
+	if err := fsutil.Rename(hidden, s.snapshotDir); err != nil {
+		t.Fatalf("failed to restore snapshot directory: %s", err.Error())
+	}
+
+	// The directory can be listed again, so the next snapshot succeeds.
+	insert(113, 300)
+	if err := s.Snapshot(0); err != nil {
+		t.Fatalf("failed to snapshot store: %s", err.Error())
+	}
+
+	// Restart the node from the Snapshot Store. Every row must be present.
+	if err := s.Close(true); err != nil {
+		t.Fatalf("failed to close single-node store: %s", err.Error())
+	}
+	if err := s.ForceSnapshotRestore(); err != nil {
+		t.Fatalf("failed to force snapshot restore: %s", err.Error())
+	}
+	if err := s.Open(); err != nil {
+		t.Fatalf("failed to open single-node store: %s", err.Error())
+	}
+	if _, err := s.WaitForLeader(10 * time.Second); err != nil {
+		t.Fatalf("Error waiting for leader: %s", err)
+	}
+	query := queryRequestFromString("SELECT COUNT(*) FROM foo", false, false, false)
+	rows, _, _, err := s.Query(context.Background(), query)
+	if err != nil {
+		t.Fatalf("failed to query single node: %s", err.Error())
+	}
+	if exp, got := `[{"columns":["COUNT(*)"],"types":["integer"],"values":[[300]]}]`, asJSON(rows); exp != got {
+		t.Fatalf("unexpected results after restore from Snapshot Store\nexp: %s\ngot: %s", exp, got)
 	}
 }
 

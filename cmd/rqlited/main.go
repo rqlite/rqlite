@@ -525,6 +525,7 @@ func startHTTPService(cfg *Config, str *store.Store, cltr *cluster.Client, credS
 	s.DefaultQueueBatchSz = cfg.WriteQueueBatchSz
 	s.DefaultQueueTimeout = cfg.WriteQueueTimeout
 	s.DefaultQueueTx = cfg.WriteQueueTx
+	s.EnablePprof = cfg.HTTPPprof
 	s.BuildInfo = map[string]any{
 		"commit":             cmd.Commit,
 		"version":            cmd.Version,
@@ -773,7 +774,8 @@ func networkCheckJoinAddrs(joinAddrs []string) error {
 	if len(joinAddrs) > 0 {
 		log.Println("checking that supplied join addresses are not incorrectly set to the HTTP(S) addresses")
 		if addr, ok := httpd.AnyServingHTTP(joinAddrs); ok {
-			return fmt.Errorf("join address %s is serving HTTP traffic. Make sure you're joining via the Raft address", addr)
+			return fmt.Errorf(`join address '%s' serves HTTP, not Raft. `+
+				`Pass the target node's Raft address instead (default port 4002)`, addr)
 		}
 	}
 	return nil

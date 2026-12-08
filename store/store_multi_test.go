@@ -358,6 +358,187 @@ func Test_MultiNodeSimple(t *testing.T) {
 	testFn2(t, s1)
 }
 
+// Test_MultiNode_TimePinned tests that INSERTs which result in SQLite inserting a timestamp
+// result in the same timestamp on each node. This is to check that the timestamp stored in
+// the Raft log entry pins the SQLite time on each node during the write.
+func Test_MultiNode_TimePinned(t *testing.T) {
+	s0, ln := mustNewStore(t)
+	defer ln.Close()
+
+	if err := s0.Open(); err != nil {
+		t.Fatalf("failed to open single-node store: %s", err.Error())
+	}
+	defer s0.Close(true)
+	if err := s0.Bootstrap(NewServer(s0.ID(), s0.Addr(), true)); err != nil {
+		t.Fatalf("failed to bootstrap single-node store: %s", err.Error())
+	}
+	if _, err := s0.WaitForLeader(10 * time.Second); err != nil {
+		t.Fatalf("Error waiting for leader: %s", err)
+	}
+
+	// Write some data, with the request built as it would be had it been
+	// received by the HTTP layer: each statement carries the time it was
+	// received, and the request asks for that time to be pinned. The current
+	// time is read by a column default and, in the last statement, by a
+	// time function which is passed 'now' as a parameter.
+	er := executeRequestFromStrings([]string{
+		`CREATE TABLE foo (id INTEGER PRIMARY KEY, name TEXT, TIMESTAMP DATETIME DEFAULT(datetime('subsec')))`,
+		`INSERT INTO foo (id, name) VALUES (1, 'fiona')`,
+		`CREATE TABLE bar (id INTEGER PRIMARY KEY, ts TEXT)`,
+		`INSERT INTO bar (id, ts) VALUES (1, datetime(?, 'subsec'))`,
+	}, false, false)
+	er.Request.Statements[3].Parameters = []*proto.Parameter{{Value: &proto.Parameter_S{S: "now"}}}
+	er.Request.PinTime = true
+	for _, stmt := range er.Request.Statements {
+		stmt.Timestamp = &proto.Timestamp{UnixNano: time.Now().UnixNano()}
+	}
+	results, _, err := s0.Execute(context.Background(), er)
+	if err != nil {
+		t.Fatalf("failed to execute on single node: %s", err.Error())
+	}
+	for i, result := range results {
+		if result.GetE() == nil || result.GetE().GetError() != "" {
+			t.Fatalf("statement %d failed: %s", i, asJSON(result))
+		}
+	}
+
+	// Fire up another node, have it join, and apply the SQL statements.
+	time.Sleep(100 * time.Millisecond) // Ensure a little time passes.
+	s1, ln1 := mustNewStore(t)
+	defer ln1.Close()
+
+	if err := s1.Open(); err != nil {
+		t.Fatalf("failed to open single-node store: %s", err.Error())
+	}
+	defer s1.Close(true)
+	if err := s0.Join(joinRequest(s1.ID(), s1.Addr(), true)); err != nil {
+		t.Fatalf("failed to join single-node store: %s", err.Error())
+	}
+	if _, err := s1.WaitForLeader(10 * time.Second); err != nil {
+		t.Fatalf("Error waiting for leader: %s", err)
+	}
+
+	// Since the timestamps are pinned via the Raft log entry, the row on each node should be identical.
+	testPoll(t, func() bool {
+		return s0.DBAppliedIndex() == s1.DBAppliedIndex()
+	}, 100*time.Millisecond, 3*time.Second)
+	queryFn := func(t *testing.T, s *Store) string {
+		t.Helper()
+		qr := queryRequestFromStrings([]string{"SELECT * FROM foo", "SELECT * FROM bar"}, false, false, false)
+		qr.Level = proto.ConsistencyLevel_NONE
+		r, _, _, err := s.Query(context.Background(), qr)
+		if err != nil {
+			t.Fatalf("failed to query single node: %s", err.Error())
+		}
+		return asJSON(r)
+	}
+
+	r0 := queryFn(t, s0)
+	r1 := queryFn(t, s1)
+	if r0 != r1 {
+		t.Fatalf(`"rows don't match: "%s" and "%s"`, r0, r1)
+	}
+}
+
+// Test_MultiNode_TimePinnedAtCommit checks that Execute and Request use the
+// final statement's timestamp for writes that SQLite performs during commit.
+// The statement-level pin ends when the final statement returns. But, for
+// example, FTS5 flushes its index later, during commit, firing a trigger
+// that inserts an audit row. Without a pin around commit, the row's
+// CURRENT_TIMESTAMP default reads each the local node's wall clock, so nodes
+// could diverge in terms of data.
+func Test_MultiNode_TimePinnedAtCommit(t *testing.T) {
+	openStore := func(t *testing.T) *Store {
+		t.Helper()
+		s, ln := mustNewStore(t)
+		t.Cleanup(func() { ln.Close() })
+		if err := s.Open(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { s.Close(true) })
+		return s
+	}
+
+	for _, api := range []string{"Execute", "Request"} {
+		t.Run(api, func(t *testing.T) {
+			leader := openStore(t)
+			if err := leader.Bootstrap(NewServer(leader.ID(), leader.Addr(), true)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := leader.WaitForLeader(10 * time.Second); err != nil {
+				t.Fatal(err)
+			}
+
+			// FTS5 flushes its index during commit. An insert into its shadow table
+			// then fires this trigger, which reads SQLite's clock via the audit default.
+			for _, r := range mustExecute(t, leader, []string{
+				`CREATE TABLE audit (source TEXT, ts TEXT DEFAULT CURRENT_TIMESTAMP)`,
+				`CREATE VIRTUAL TABLE ft USING fts5(body)`,
+				`CREATE TRIGGER on_flush AFTER INSERT ON ft_idx BEGIN
+					INSERT INTO audit(source) VALUES ('commit');
+				END`,
+			}) {
+				if r.GetE() == nil || r.GetE().GetError() != "" {
+					t.Fatalf("create audit schema: %s", asJSON(r))
+				}
+			}
+
+			er := executeRequestFromStrings([]string{
+				`INSERT INTO ft(body) VALUES ('apple')`,
+				`INSERT INTO audit(source) VALUES ('statement')`,
+				"", // A skipped statement must not change the commit time.
+			}, false, true)
+			er.Request.PinTime = true
+			er.Request.Statements[0].Timestamp = &proto.Timestamp{UnixNano: time.Date(2001, 1, 1, 0, 0, 0, 0, time.UTC).UnixNano()}
+			er.Request.Statements[1].Timestamp = &proto.Timestamp{UnixNano: time.Date(2002, 1, 1, 0, 0, 0, 0, time.UTC).UnixNano()}
+
+			var results []*proto.ExecuteQueryResponse
+			var idx uint64
+			var err error
+			if api == "Execute" {
+				results, idx, err = leader.Execute(t.Context(), er)
+			} else {
+				results, _, idx, err = leader.Request(t.Context(), &proto.ExecuteQueryRequest{Request: er.Request})
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, r := range results {
+				if r.GetE() == nil || r.GetE().GetError() != "" {
+					t.Fatalf("execute transaction: %s", asJSON(r))
+				}
+			}
+
+			// Let CURRENT_TIMESTAMP advance by a full second before replay.
+			time.Sleep(time.Second)
+			follower := openStore(t)
+			if err := leader.Join(joinRequest(follower.ID(), follower.Addr(), true)); err != nil {
+				t.Fatal(err)
+			}
+			testPoll(t, func() bool { return follower.DBAppliedIndex() >= idx }, 50*time.Millisecond, 5*time.Second)
+			if leader.numSnapshots.Load() != 0 {
+				t.Fatal("expected follower to replay the transaction from the Raft log")
+			}
+
+			qr := queryRequestFromString("SELECT source, ts FROM audit ORDER BY source", false, false, false)
+			qr.Level = proto.ConsistencyLevel_NONE
+			const want = `[["commit","2002-01-01 00:00:00"],["statement","2002-01-01 00:00:00"]]`
+			for role, node := range map[string]*Store{"leader": leader, "follower": follower} {
+				rows, _, _, err := node.Query(t.Context(), qr)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(rows) != 1 || rows[0].Error != "" {
+					t.Fatalf("query audit on %s: %s", role, asJSON(rows))
+				}
+				if got := asJSON(rows[0].Values); got != want {
+					t.Errorf("audit on %s: got %s, want %s", role, got, want)
+				}
+			}
+		})
+	}
+}
+
 // Test_MultiNodeNode_CommitIndexes tests that the commit indexes are
 // correctly updated as nodes join and leave the cluster, and as
 // commands are committed through the Raft log.
@@ -1157,9 +1338,9 @@ func Test_MultiNodeStoreAutoRestoreBootstrap(t *testing.T) {
 	s2, ln2 := mustNewStore(t)
 	defer ln2.Close()
 
-	path0 := mustCopyFileToTempFile(filepath.Join("testdata", "load.sqlite"))
-	path1 := mustCopyFileToTempFile(filepath.Join("testdata", "load.sqlite"))
-	path2 := mustCopyFileToTempFile(filepath.Join("testdata", "load.sqlite"))
+	path0 := mustCopyFileToTempFile(t, filepath.Join("testdata", "load.sqlite"))
+	path1 := mustCopyFileToTempFile(t, filepath.Join("testdata", "load.sqlite"))
+	path2 := mustCopyFileToTempFile(t, filepath.Join("testdata", "load.sqlite"))
 
 	s0.SetRestorePath(path0)
 	s1.SetRestorePath(path1)

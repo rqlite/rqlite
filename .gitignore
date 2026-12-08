@@ -58,3 +58,7 @@ _testmain.go
 
 # IDEs
 *.vscode
+
+# AI
+.claude
+.codex

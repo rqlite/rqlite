@@ -3,12 +3,9 @@ package plan
 import (
 	"encoding/json"
 	"errors"
-	"os"
 	"path/filepath"
 	"reflect"
 	"testing"
-
-	"github.com/rqlite/rqlite/v10/internal/fsutil"
 )
 
 func TestNewPlan(t *testing.T) {
@@ -268,18 +265,12 @@ func TestFilePersistence(t *testing.T) {
 	p.NReaped = 1
 	p.NCheckpointed = 1
 
-	tmpFile, err := os.CreateTemp("", "plan_test")
-	if err != nil {
-		t.Fatalf("failed to create temp file: %v", err)
-	}
-	defer fsutil.Remove(tmpFile.Name())
-	tmpFile.Close()
-
-	if err := WriteToFile(p, tmpFile.Name()); err != nil {
+	path := filepath.Join(t.TempDir(), "plan_test")
+	if err := WriteToFile(p, path); err != nil {
 		t.Fatalf("WriteToFile failed: %v", err)
 	}
 
-	p2, err := ReadFromFile(tmpFile.Name())
+	p2, err := ReadFromFile(path)
 	if err != nil {
 		t.Fatalf("ReadFromFile failed: %v", err)
 	}

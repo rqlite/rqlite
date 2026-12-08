@@ -840,6 +840,138 @@ class TestEndToEndSnapRestoreCluster(unittest.TestCase):
     if hasattr(self, 'n3'):
       deprovision_node(self.n3)
 
+# The ways a timestamp can be written. Each entry is the SQL expression to
+# insert, and any parameters it needs.
+TIMESTAMPS = [
+  # Explicit timestamps.
+  ("'2024-02-29 12:34:56'", None),
+  ("?", ['2024-02-29 12:34:56']),
+  ("1709210096", None),
+  ("date('2024-02-29 12:34:56')", None),
+  ("time('2024-02-29 12:34:56')", None),
+  ("datetime('2024-02-29 12:34:56', '+1 day')", None),
+  ("datetime(1709210096, 'unixepoch')", None),
+  ("unixepoch('2024-02-29 12:34:56')", None),
+  ("julianday('2024-02-29 12:00:00')", None),
+  ("strftime('%Y-%m-%dT%H:%M:%fZ', '2024-02-29 12:34:56.789')", None),
+  ("timediff('2024-02-29 12:34:56', '2024-01-01')", None),
+
+  # The keywords.
+  ("CURRENT_TIMESTAMP", None),
+  ("CURRENT_DATE", None),
+  ("CURRENT_TIME", None),
+
+  # Each function, given 'now'.
+  ("date('now')", None),
+  ("time('now')", None),
+  ("datetime('now')", None),
+  ("julianday('now')", None),
+  ("unixepoch('now')", None),
+  ("strftime('%s', 'now')", None),
+  ("strftime('%J', 'now')", None),
+  ("strftime('%Y-%m-%dT%H:%M:%fZ', 'now')", None),
+  ("timediff('now', '2000-01-01')", None),
+
+  # No time given, which means 'now'.
+  ("datetime()", None),
+  ("julianday()", None),
+  ("unixepoch()", None),
+  ("strftime('%s')", None),
+
+  # Modifiers.
+  ("datetime('now', 'subsec')", None),
+  ("unixepoch('now', 'subsec')", None),
+  ("datetime('now', '+1 day')", None),
+  ("datetime('now', '-1 hour', '+30 minutes')", None),
+  ("datetime('now', 'start of day')", None),
+  ("datetime('now', 'start of month')", None),
+  ("datetime('now', 'weekday 0')", None),
+  ("datetime('now', 'localtime')", None),
+
+  # One expression feeding another.
+  ("datetime(unixepoch('now'), 'unixepoch')", None),
+  ("datetime(julianday('now'))", None),
+  ("(SELECT datetime('now'))", None),
+
+  # 'now' passed as a parameter.
+  ("datetime(?)", ['now']),
+  ("datetime(:t)", {'t': 'now'}),
+  ("strftime(?, ?)", ['%s', 'now']),
+]
+
+class TestEndToEndTimeFunctions(unittest.TestCase):
+  def test_follower_identical_to_leader(self):
+    '''Test that a follower evaluates the current time exactly as the leader did'''
+    self.n0 = Node(RQLITED_PATH, '0')
+    self.n0.start()
+    self.n0.wait_for_leader()
+
+    # The ts column has no type, so every value is stored and returned exactly
+    # as SQLite evaluated it.
+    j = self.n0.execute('CREATE TABLE stamps (id INTEGER NOT NULL PRIMARY KEY, created DATETIME DEFAULT CURRENT_TIMESTAMP, ts)')
+    self.assertEqual(j, d_("{'results': [{}]}"))
+
+    insert = 'INSERT INTO stamps(ts) VALUES(%s)'
+    n = 0
+    for expr, params in TIMESTAMPS:
+      n += 1
+      j = self.n0.execute(insert % expr, params)
+      self.assertEqual(j, {'results': [{'last_insert_id': n, 'rows_affected': 1}]}, expr)
+
+    # A row which is given no timestamp at all.
+    n += 1
+    j = self.n0.execute('INSERT INTO stamps DEFAULT VALUES')
+    self.assertEqual(j, {'results': [{'last_insert_id': n, 'rows_affected': 1}]})
+
+    # The other ways a write can reach the database.
+    n += 1
+    j = self.n0.execute_queued(insert % "datetime('now')", wait=True)
+    self.assertTrue(is_sequence_number(str(j)))
+
+    n += 1
+    j = self.n0.request(insert % "datetime('now')")
+    self.assertEqual(j, {'results': [{'last_insert_id': n, 'rows_affected': 1}]})
+    written = time.time()
+
+    select = 'SELECT * FROM stamps ORDER BY id'
+    leader = self.n0.query(select)
+    self.assertEqual(len(leader['results'][0]['values']), n)
+
+    # The follower must get every write from the Raft log, and evaluate each
+    # one itself, rather than be handed a copy of the leader's database.
+    self.assertEqual(self.n0.num_snapshots(), 0)
+
+    # Let the clock move on, so that a follower which evaluated the current
+    # time for itself could not arrive at any time the leader did.
+    time.sleep(1.1)
+
+    self.n1 = Node(RQLITED_PATH, '1')
+    self.n1.start(join=self.n0.RaftAddr())
+    self.n1.wait_for_leader()
+    self.assertTrue(self.n1.is_follower())
+    self.n1.wait_for_fsm_index(self.n0.fsm_index())
+    self.assertEqual(self.n1.num_restores(), 0)
+
+    follower = self.n1.query(select, level='none')
+    self.assertEqual(follower, leader)
+
+    # Two nodes can agree on a time which is wrong. If, for example, every node
+    # stored 1970-01-01 00:00:00 as the current time, the check above would
+    # still pass. So spot-check that the last two rows, in both columns, hold a
+    # time within a few seconds of what time it actually was when they were
+    # written.
+    j = self.n1.query('SELECT unixepoch(created), unixepoch(ts) FROM stamps WHERE id > %d' % (n - 2), level='none')
+    self.assertEqual(len(j['results'][0]['values']), 2)
+    for created, ts in j['results'][0]['values']:
+      self.assertAlmostEqual(created, written, delta=5)
+      self.assertAlmostEqual(ts, written, delta=5)
+
+  def tearDown(self):
+    if hasattr(self, 'n0'):
+      deprovision_node(self.n0)
+    if hasattr(self, 'n1'):
+      deprovision_node(self.n1)
+
 class TestShutdown(unittest.TestCase):
   def test_cluster_leader_remove_on_shutdown(self):
     '''Test that removing the leader on shutdown leaves a good cluster'''

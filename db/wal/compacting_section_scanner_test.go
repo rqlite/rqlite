@@ -9,7 +9,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	_ "github.com/mattn/go-sqlite3"
+	_ "github.com/rqlite/go-sqlite3"
 	"github.com/rqlite/rqlite/v10/internal/fsutil"
 )
 

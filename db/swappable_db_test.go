@@ -7,14 +7,13 @@ import (
 	"github.com/rqlite/rqlite/v10/command/proto"
 	"github.com/rqlite/rqlite/v10/internal/fsutil"
 
-	"github.com/mattn/go-sqlite3"
+	"github.com/rqlite/go-sqlite3"
 )
 
 // Test_OpenSwappable_Success tests that OpenSwappable correctly opens a database and returns
 // a valid SwappableDB instance.
 func Test_OpenSwappable_Success(t *testing.T) {
-	path := mustTempPath()
-	defer fsutil.Remove(path)
+	path := mustTempPath(t)
 
 	// Attempt to open a swappable database
 	swappableDB, err := OpenSwappable(path, NewConfig(ConnConfig{}, false))
@@ -60,8 +59,7 @@ func Test_OpenSwappable_InvalidPath(t *testing.T) {
 // Test_SwapSuccess tests that the Swap function successfully swaps the underlying database.
 func Test_SwapSuccess(t *testing.T) {
 	// Create a new database with content
-	srcPath := mustTempPath()
-	defer fsutil.Remove(srcPath)
+	srcPath := mustTempPath(t)
 	srcDB, err := Open(srcPath, false, false)
 	if err != nil {
 		t.Fatalf("failed to open source database: %s", err)
@@ -71,8 +69,7 @@ func Test_SwapSuccess(t *testing.T) {
 	mustExecute(srcDB, `INSERT INTO foo(name) VALUES("test")`)
 
 	// Create a SwappableDB with an empty database
-	swappablePath := mustTempPath()
-	defer fsutil.Remove(swappablePath)
+	swappablePath := mustTempPath(t)
 	swappableDB, err := OpenSwappable(swappablePath, NewConfig(ConnConfig{}, false))
 	if err != nil {
 		t.Fatalf("failed to open swappable database: %s", err)
@@ -83,6 +80,7 @@ func Test_SwapSuccess(t *testing.T) {
 	if err := srcDB.Close(); err != nil {
 		t.Fatalf("failed to close source database pre-swap: %s", err)
 	}
+	clockName := swappableDB.db.writer.clock.Name()
 	if err := swappableDB.Swap(srcPath); err != nil {
 		t.Fatalf("failed to swap database: %s", err)
 	}
@@ -95,12 +93,21 @@ func Test_SwapSuccess(t *testing.T) {
 	if exp, got := `[{"columns":["id","name"],"types":["integer","text"],"values":[[1,"test"]]}]`, asJSON(rows); exp != got {
 		t.Fatalf("unexpected results after swap, expected %s, got %s", exp, got)
 	}
+
+	// The clock of the database which was swapped out must be gone. If it is,
+	// the name it was registered under can be registered again.
+	clock, err := sqlite3.RegisterClockVFS(clockName)
+	if err != nil {
+		t.Fatalf("clock still registered after swap: %s", err)
+	}
+	if err := clock.Unregister(); err != nil {
+		t.Fatalf("failed to unregister clock: %s", err)
+	}
 }
 
 func Test_SwapSuccess_ForeignKeys(t *testing.T) {
 	// Create a new database and confirm foreign key support is enabled
-	srcPath := mustTempPath()
-	defer fsutil.Remove(srcPath)
+	srcPath := mustTempPath(t)
 	srcDB, err := Open(srcPath, false, false)
 	if err != nil {
 		t.Fatalf("failed to open source database: %s", err)
@@ -113,8 +120,7 @@ func Test_SwapSuccess_ForeignKeys(t *testing.T) {
 	}
 
 	// Create a SwappableDB with an empty database
-	swappablePath := mustTempPath()
-	defer fsutil.Remove(swappablePath)
+	swappablePath := mustTempPath(t)
 	swappableDB, err := OpenSwappable(swappablePath, NewConfig(ConnConfig{ForeignKeys: true}, false))
 	if err != nil {
 		t.Fatalf("failed to open swappable database: %s", err)
@@ -143,8 +149,7 @@ func Test_SwapSuccess_ForeignKeys(t *testing.T) {
 // after a swap, since the swapped-in database is opened with the same configuration.
 func Test_SwapSuccess_Hooks(t *testing.T) {
 	// Create the database to be swapped in.
-	srcPath := mustTempPath()
-	defer fsutil.Remove(srcPath)
+	srcPath := mustTempPath(t)
 	srcDB, err := Open(srcPath, false, false)
 	if err != nil {
 		t.Fatalf("failed to open source database: %s", err)
@@ -165,8 +170,7 @@ func Test_SwapSuccess_Hooks(t *testing.T) {
 		commits++
 		return true
 	}
-	swappablePath := mustTempPath()
-	defer fsutil.Remove(swappablePath)
+	swappablePath := mustTempPath(t)
 	swappableDB, err := OpenSwappable(swappablePath, cfg)
 	if err != nil {
 		t.Fatalf("failed to open swappable database: %s", err)
@@ -208,8 +212,7 @@ func Test_OpenSwappable_HooksPerRole(t *testing.T) {
 		return nil
 	}
 
-	path := mustTempPath()
-	defer fsutil.Remove(path)
+	path := mustTempPath(t)
 	db, err := OpenSwappable(path, cfg)
 	if err != nil {
 		t.Fatalf("failed to open swappable database: %s", err)
@@ -250,8 +253,7 @@ func Test_OpenSwappable_HooksPerRole(t *testing.T) {
 // with an invalid SQLite file.
 func Test_SwapInvalidSQLiteFile(t *testing.T) {
 	// Create a SwappableDB with an empty database
-	swappablePath := mustTempPath()
-	defer fsutil.Remove(swappablePath)
+	swappablePath := mustTempPath(t)
 	swappableDB, err := OpenSwappable(swappablePath, NewConfig(ConnConfig{}, false))
 	if err != nil {
 		t.Fatalf("failed to open swappable database: %s", err)
@@ -259,8 +261,7 @@ func Test_SwapInvalidSQLiteFile(t *testing.T) {
 	defer swappableDB.Close()
 
 	// Create an invalid SQLite file
-	invalidSQLiteFilePath := mustTempPath()
-	defer fsutil.Remove(invalidSQLiteFilePath)
+	invalidSQLiteFilePath := mustTempPath(t)
 	file, err := os.Create(invalidSQLiteFilePath)
 	if err != nil {
 		t.Fatalf("failed to create invalid SQLite file: %s", err)

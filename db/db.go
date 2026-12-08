@@ -17,7 +17,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/mattn/go-sqlite3"
+	"github.com/rqlite/go-sqlite3"
 	command "github.com/rqlite/rqlite/v10/command/proto"
 	"github.com/rqlite/rqlite/v10/db/humanize"
 	"github.com/rqlite/rqlite/v10/internal/fsutil"
@@ -675,11 +675,6 @@ func (db *DB) OptimizeWithMask(mask int) error {
 // Vacuum runs a VACUUM on the database.
 func (db *DB) Vacuum() error {
 	return db.execOnWriter("VACUUM")
-}
-
-// VacuumInto VACUUMs the database into the file at path.
-func (db *DB) VacuumInto(path string) error {
-	return db.execOnWriter(fmt.Sprintf("VACUUM INTO '%s'", strings.ReplaceAll(path, "'", "''")))
 }
 
 // execOnWriter runs a statement that returns no rows on the read-write

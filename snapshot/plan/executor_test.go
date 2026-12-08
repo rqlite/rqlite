@@ -308,7 +308,9 @@ func TestExecutor_CopyFile(t *testing.T) {
 	}
 
 	// Test idempotency: remove src, CopyFile again -> should succeed.
-	fsutil.Remove(src)
+	if err := fsutil.Remove(src); err != nil {
+		t.Fatalf("failed to remove source file: %v", err)
+	}
 	if err := e.CopyFile(src, dst); err != nil {
 		t.Fatalf("CopyFile idempotency failed: %v", err)
 	}
@@ -323,7 +325,9 @@ func TestExecutor_CopyFile(t *testing.T) {
 	}
 
 	// Test error: both src and dst missing.
-	fsutil.Remove(dst)
+	if err := fsutil.Remove(dst); err != nil {
+		t.Fatalf("failed to remove destination file: %v", err)
+	}
 	if err := e.CopyFile(src, dst); err == nil {
 		t.Fatalf("CopyFile should fail when both src and dst are missing")
 	}

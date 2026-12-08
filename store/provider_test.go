@@ -6,7 +6,6 @@ import (
 	"time"
 
 	command "github.com/rqlite/rqlite/v10/command/proto"
-	"github.com/rqlite/rqlite/v10/internal/fsutil"
 	"github.com/rqlite/rqlite/v10/internal/rarchive"
 )
 
@@ -46,8 +45,7 @@ func test_SingleNodeProvide(t *testing.T, vacuum, compress bool) {
 		t.Fatalf("unexpected results for query\nexp: %s\ngot: %s", exp, got)
 	}
 
-	tmpFd := mustCreateTempFD()
-	defer fsutil.Remove(tmpFd.Name())
+	tmpFd := mustCreateTempFD(t)
 	defer tmpFd.Close()
 	provider := NewProvider(s0, vacuum, compress)
 	if err := provider.Provide(tmpFd); err != nil {
@@ -128,8 +126,6 @@ func Test_SingleNodeProvideLastIndex(t *testing.T) {
 		t.Fatalf("Error waiting for leader: %s", err)
 	}
 
-	tmpFile := mustCreateTempFile()
-	defer fsutil.Remove(tmpFile)
 	provider := NewProvider(s, false, false)
 
 	lm, err := provider.LastIndex()
@@ -243,8 +239,6 @@ func Test_SingleNodeProvideLastIndex_Restart(t *testing.T) {
 		t.Fatalf("Error waiting for leader: %s", err)
 	}
 
-	tmpFile := mustCreateTempFile()
-	defer fsutil.Remove(tmpFile)
 	provider := NewProvider(s, false, false)
 
 	er := executeRequestFromStrings([]string{

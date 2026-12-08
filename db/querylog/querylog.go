@@ -6,18 +6,30 @@ import (
 	"sync"
 	"time"
 
-	"github.com/mattn/go-sqlite3"
+	"github.com/rqlite/go-sqlite3"
 )
 
 // QueryLogger logs SQL statements and their durations using SQLite trace_v2.
 // Safe for concurrent use.
+//
+// SQLite says when a statement starts and when it ends, but the duration is
+// measured here. SQLite measures it using the time it sees as the current
+// time, and that time may be pinned, in which case it does not advance while
+// the statement runs.
 type QueryLogger struct {
 	logger        *log.Logger
 	minDuration   time.Duration
 	noExpandedSQL bool
+	now           func() time.Time
 
 	mu      sync.Mutex
-	pending map[traceKey]string
+	pending map[traceKey]pendingStmt
+}
+
+// pendingStmt is a statement which has started but not yet ended.
+type pendingStmt struct {
+	sql   string
+	start time.Time
 }
 
 // New creates a QueryLogger from cfg.
@@ -52,14 +64,19 @@ func (ql *QueryLogger) TraceHook(info sqlite3.TraceInfo) int {
 
 		key := traceKey{ConnHandle: info.ConnHandle, StmtHandle: info.StmtHandle}
 		ql.mu.Lock()
-		ql.pending[key] = sqlText
+		// Trigger subprograms emit more STMT events with the outer
+		// statement's handle. Keep its SQL and original start time until
+		// PROFILE reports that the whole statement has finished.
+		if _, pending := ql.pending[key]; !pending {
+			ql.pending[key] = pendingStmt{sql: sqlText, start: ql.now()}
+		}
 		ql.mu.Unlock()
 
 	case sqlite3.TraceProfile:
 		key := traceKey{ConnHandle: info.ConnHandle, StmtHandle: info.StmtHandle}
 
 		ql.mu.Lock()
-		sql, ok := ql.pending[key]
+		stmt, ok := ql.pending[key]
 		if ok {
 			delete(ql.pending, key)
 		}
@@ -71,12 +88,12 @@ func (ql *QueryLogger) TraceHook(info sqlite3.TraceInfo) int {
 			return 0
 		}
 
-		dur := time.Duration(info.RunTimeNanosec)
+		dur := ql.now().Sub(stmt.start)
 		if dur < ql.minDuration {
 			return 0
 		}
 
-		ql.logger.Printf("%s (%s)", sql, dur)
+		ql.logger.Printf("%s (%s)", stmt.sql, dur)
 	}
 
 	return 0
@@ -100,7 +117,8 @@ func newWithLogger(cfg *Config, l *log.Logger) *QueryLogger {
 		logger:        l,
 		minDuration:   minDur,
 		noExpandedSQL: noExpanded,
-		pending:       make(map[traceKey]string),
+		now:           time.Now,
+		pending:       make(map[traceKey]pendingStmt),
 	}
 }
 

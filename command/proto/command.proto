@@ -4,6 +4,10 @@ package command;
 
 option go_package = "github.com/rqlite/rqlite/v10/command/proto";
 
+message Timestamp {
+	int64 unix_nano = 1;
+}
+
 message SQLiteErrorCodes {
 	int32 code = 1;
 	int32 extended_code = 2;
@@ -35,17 +39,19 @@ message Parameter {
 message Statement {
 	string sql = 1;
 	repeated Parameter parameters = 2;
-	bool forceQuery = 3;
-	bool forceStall = 4;
+	bool force_query = 3;
+	bool force_stall = 4;
 	bool sql_explain = 5;
+	Timestamp timestamp = 6;
 }
 
 message Request {
 	bool transaction = 1;
 	repeated Statement statements = 2;
-	int64 dbTimeout = 3;
-	bool rollbackOnError = 4;
-	bool qualifyColumns = 5;
+	int64 db_timeout = 3;
+	bool rollback_on_error = 4;
+	bool qualify_columns = 5;
+	bool pin_time = 6;
 }
 
 enum ConsistencyLevel {
