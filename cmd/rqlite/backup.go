@@ -10,11 +10,17 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/mkideal/cli"
 	httpcl "github.com/rqlite/rqlite/v10/cmd/rqlite/http"
 	"github.com/rqlite/rqlite/v10/internal/fsutil"
 )
+
+// backupTimeout is the minimum time allowed for a backup or dump to complete.
+// Receiving a whole database can take far longer than a normal request, so
+// these requests get at least this long, even if the HTTP timeout is shorter.
+const backupTimeout = 120 * time.Second
 
 type restoreResponse struct {
 	Results []*Result `json:"results"`
@@ -34,7 +40,7 @@ type statusResponse struct {
 
 func backup(ctx *cli.Context, client *httpcl.Client, filename string) error {
 	u := fmt.Sprintf("%sdb/backup", client.Prefix)
-	resp, err := client.Get(u)
+	resp, err := client.WithMinTimeout(backupTimeout).Get(u)
 	if err != nil {
 		return err
 	}
@@ -63,7 +69,7 @@ func dump(ctx *cli.Context, client *httpcl.Client, filename string, tables []str
 	}
 	u := fmt.Sprintf("%sdb/backup?%s", client.Prefix, queryStr.Encode())
 
-	resp, err := client.Get(u)
+	resp, err := client.WithMinTimeout(backupTimeout).Get(u)
 	if err != nil {
 		return err
 	}
