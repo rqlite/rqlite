@@ -13,6 +13,7 @@ This release significantly improves how rqlite handles SQL which uses [non-deter
 - [PR #3118](https://github.com/rqlite/rqlite/pull/3118): Shell shouldn't write backup file until backup has succeeded. Thanks @1akashkalita
 - [PR #3119](https://github.com/rqlite/rqlite/pull/3119): Shell should write backup file atomically.
 - [PR #3120](https://github.com/rqlite/rqlite/pull/3120): Shell backup and dump time out after 120 seconds.
+- [PR #3077](https://github.com/rqlite/rqlite/pull/3077): Record the latest configuration entry log index in the Store.
 
 ## v10.8.1 (November 28th 2026)
 This release further restricts the use of `ATTACH` and `VACUUM INTO` so that users with _execute_ permission cannot use those commands to access files outside the database. This change represents important security-related hardening and upgrading is recommended.
