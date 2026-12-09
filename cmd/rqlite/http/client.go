@@ -276,7 +276,7 @@ func (c *Client) setBasicAuth(req *http.Request) error {
 	if c.creds == "" {
 		return nil
 	}
-	creds := strings.Split(c.creds, ":")
+	creds := strings.SplitN(c.creds, ":", 2)
 	if len(creds) != 2 {
 		return fmt.Errorf("invalid Basic Auth credential format")
 	}

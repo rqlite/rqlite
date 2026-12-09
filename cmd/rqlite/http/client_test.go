@@ -185,3 +185,41 @@ func TestClient_WithMinTimeout(t *testing.T) {
 		})
 	}
 }
+
+func TestClient_BasicAuthPassword(t *testing.T) {
+	for _, password := range []string{"doe", "p:a:ss", ""} {
+		t.Run(password, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				user, pass, ok := r.BasicAuth()
+				if !ok || user != "john" || pass != password {
+					w.WriteHeader(http.StatusUnauthorized)
+					return
+				}
+				w.WriteHeader(http.StatusOK)
+			}))
+			defer server.Close()
+			u, err := url.Parse(server.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			client := NewClient(server.Client(), []string{u.Host}, WithBasicAuth("john:"+password))
+			for _, direct := range []bool{false, true} {
+				t.Run(map[bool]string{false: "hosted", true: "direct"}[direct], func(t *testing.T) {
+					var resp *http.Response
+					if direct {
+						resp, err = client.GetDirect(server.URL)
+					} else {
+						resp, err = client.Get("/")
+					}
+					if err != nil {
+						t.Fatalf("direct=%v: %v", direct, err)
+					}
+					resp.Body.Close()
+					if resp.StatusCode != http.StatusOK {
+						t.Fatalf("direct=%v: status %d", direct, resp.StatusCode)
+					}
+				})
+			}
+		})
+	}
+}
