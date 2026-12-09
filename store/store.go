@@ -414,6 +414,7 @@ type Store struct {
 
 	logger *log.Logger
 
+	joinMu          sync.Mutex
 	notifyMu        sync.Mutex
 	BootstrapExpect int
 	bootstrapped    bool
@@ -2177,7 +2178,12 @@ func (s *Store) Notify(nr *proto.NotifyRequest) error {
 // A joining node replaces at most one node. If its ID matches one node and
 // its address matches another, ErrJoinReplacesMultiple is returned and the
 // cluster is left unchanged.
+//
+// Join calls must be serialized, so are protected internally by a mutex.
 func (s *Store) Join(jr *proto.JoinRequest) error {
+	s.joinMu.Lock()
+	defer s.joinMu.Unlock()
+
 	if !s.open.Is() {
 		return ErrNotOpen
 	}
