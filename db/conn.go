@@ -214,6 +214,13 @@ func (c *Conn) executeStmt(ctx context.Context, stmt *command.Statement, pinTime
 			Q: rows,
 		}
 	} else {
+		changesBefore, err := c.totalChanges()
+		if err != nil {
+			response.Result = &command.ExecuteQueryResponse_E{
+				E: newExecuteResultError(err),
+			}
+			return response, err
+		}
 		result, err := eq.ExecContext(ctx, stmt.Sql, parameters...)
 		if err != nil {
 			response.Result = &command.ExecuteQueryResponse_E{
@@ -243,6 +250,22 @@ func (c *Conn) executeStmt(ctx context.Context, stmt *command.Statement, pinTime
 			}
 			return response, err
 		}
+
+		// SQLite keeps the last insert ID and the rows-affected count on the
+		// connection, and only a statement which changes rows updates them.
+		// After any other statement they still hold the values left by an
+		// earlier statement, which are not part of this statement's result.
+		changesAfter, err := c.totalChanges()
+		if err != nil {
+			response.Result = &command.ExecuteQueryResponse_E{
+				E: newExecuteResultError(err),
+			}
+			return response, err
+		}
+		if changesAfter == changesBefore {
+			lid, ra = 0, 0
+		}
+
 		tf := float64(0)
 		if xTime {
 			tf = time.Since(start).Seconds()
@@ -257,6 +280,23 @@ func (c *Conn) executeStmt(ctx context.Context, stmt *command.Statement, pinTime
 		}
 	}
 	return response, nil
+}
+
+// totalChanger is a driver connection which counts the rows changed on it.
+type totalChanger interface {
+	TotalChanges() int64
+}
+
+// totalChanges returns the number of rows inserted, updated, or deleted on
+// this connection since it was opened. Only a statement which changes rows
+// moves the count.
+func (c *Conn) totalChanges() (int64, error) {
+	var n int64
+	err := c.conn.Raw(func(driverConn any) error {
+		n = driverConn.(totalChanger).TotalChanges()
+		return nil
+	})
+	return n, err
 }
 
 type queryer interface {

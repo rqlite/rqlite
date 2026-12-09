@@ -2552,7 +2552,7 @@ COMMIT;
 	if err != nil {
 		t.Fatalf("failed to start new transaction after SQL error: %s", err.Error())
 	}
-	if asJSON(rer) != `[{"last_insert_id":1}]` {
+	if asJSON(rer) != `[{}]` {
 		t.Fatalf("expected no results after starting new transaction, got %s", asJSON(rer))
 	}
 

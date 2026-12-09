@@ -405,6 +405,10 @@ func (c *errorTestConn) ExecContext(_ context.Context, query string, _ []driver.
 	c.statements++
 	return errorTestResult{}, c.statementErr
 }
+
+// TotalChanges counts one row for each statement, as errorTestResult does.
+func (c *errorTestConn) TotalChanges() int64 { return int64(c.statements) }
+
 func (c *errorTestConn) QueryContext(context.Context, string, []driver.NamedValue) (driver.Rows, error) {
 	c.statements++
 	return &errorTestRows{conn: c}, c.statementErr
