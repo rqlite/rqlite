@@ -1,3 +1,8 @@
+## v10.9.1 (December 9th 2026)
+This releases fixes the `row_affected` count in a response when a _Data Description Statement_ e.g. `CREATE TABLE` folllows a _Data Manipulation Statement_ e.g. `INSERT`.
+### Implementation changes and bug fixes
+- [PR #3129](https://github.com/rqlite/rqlite/pull/3129): Truncate history file before writing it. Fixes issue [#3127](https://github.com/rqlite/rqlite/issues/3127). Thanks @neilotoole
+
 ## v10.9.0 (December 8th 2026)
 This release significantly improves how rqlite handles SQL which uses [non-deterministic time functions](https://rqlite.io/docs/api/non-deterministic/), such as `datetime('now')`. Instead of rewriting SQL statements rqlite now **records the time at which it receives each statement, and every node has SQLite use that time when it executes the statement**, so the current time evaluates to exactly the same value across the cluster. In addition to keeping all previous time behaviour in place, schema defaults such as `DEFAULT CURRENT_TIMESTAMP` are now set correctly too, holding the same value on every node.
 
