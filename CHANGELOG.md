@@ -1,5 +1,5 @@
 ## v10.9.1 (December 9th 2026)
-This releases fixes the `row_affected` count in a response when a _Data Description Statement_ e.g. `CREATE TABLE` folllows a _Data Manipulation Statement_ e.g. `INSERT`.
+This releases fixes the `row_affected` count in a response when a _Data Description Statement_ e.g. `CREATE TABLE` follows a _Data Manipulation Statement_ e.g. `INSERT`. This was due to a quirk of SQLite which was passing through to the HTTP API.
 ### Implementation changes and bug fixes
 - [PR #3129](https://github.com/rqlite/rqlite/pull/3129): Track _total changes_ count when setting _rows affected_ count. Fixes issue [#3127](https://github.com/rqlite/rqlite/issues/3127). Thanks @neilotoole
 
