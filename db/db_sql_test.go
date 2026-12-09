@@ -46,6 +46,40 @@ func Test_TableCreation(t *testing.T) {
 	testQ()
 }
 
+// Test_TableCreation_Inserts_DDL tests that data-decription commands following
+// INSERTS (or any other DML statement) don't get the "rows affected" count due
+// to the INSERTS.
+// See https://github.com/rqlite/rqlite/issues/3127
+func Test_TableCreation_Inserts_DDL(t *testing.T) {
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
+	defer db.Close()
+
+	r, err := db.ExecuteStringStmt("CREATE TABLE foo (id INTEGER PRIMARY KEY, n INTEGER)")
+	if err != nil {
+		t.Fatalf("failed to create table: %s", err.Error())
+	}
+	if exp, got := `[{}]`, asJSON(r); exp != got {
+		t.Fatalf("unexpected results for query, expected %s, got %s", exp, got)
+	}
+
+	res, err := db.ExecuteStringStmt(`INSERT INTO foo(n) VALUES(1),(2),(3),(4),(5),(6)`)
+	if err != nil {
+		t.Fatalf("error executing insertion into table: %s", err.Error())
+	}
+	if exp, got := `[{"last_insert_id":6,"rows_affected":6}]`, asJSON(res); exp != got {
+		t.Fatalf("unexpected results for query, expected %s, got %s", exp, got)
+	}
+
+	res, err = db.ExecuteStringStmt(`CREATE TABLE bar (id INTEGER)`)
+	if err != nil {
+		t.Fatalf("error executing insertion into table: %s", err.Error())
+	}
+	if exp, got := `[{}]`, asJSON(res); exp != got {
+		t.Fatalf("unexpected results for query, expected %s, got %s", exp, got)
+	}
+
+}
+
 // Test_TableCreationFK ensures foreign key constraints work
 func Test_TableCreationFK(t *testing.T) {
 	createTableFoo := "CREATE TABLE foo (id INTEGER NOT NULL PRIMARY KEY, name TEXT)"

@@ -1105,7 +1105,7 @@ func Test_DBOptimize(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to create index: %s", err.Error())
 	}
-	if exp, got := `[{"last_insert_id":100,"rows_affected":1}]`, asJSON(r); exp != got { // 100 because of the 100 records already in the table.
+	if exp, got := `[{}]`, asJSON(r); exp != got {
 		t.Fatalf("unexpected results for query, expected %s, got %s", exp, got)
 	}
 	for range 100 {
