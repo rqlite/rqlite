@@ -1,4 +1,4 @@
-## v10.9.0 (unreleased)
+## v10.9.0 (December 8th 2026)
 This release significantly improves how rqlite handles SQL which uses [non-deterministic time functions](https://rqlite.io/docs/api/non-deterministic/), such as `datetime('now')`. Instead of rewriting SQL statements rqlite now **records the time at which it receives each statement, and every node has SQLite use that time when it executes the statement**, so the current time evaluates to exactly the same value across the cluster. In addition to keeping all previous time behaviour in place, schema defaults such as `DEFAULT CURRENT_TIMESTAMP` are now set correctly too, holding the same value on every node.
 
 ### New features
