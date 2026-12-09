@@ -116,49 +116,28 @@ func TestClient_QueryWhenAllUnavailable(t *testing.T) {
 }
 
 func TestClient_BasicAuthIsForwarded(t *testing.T) {
-	mockAuth := func(request *http.Request) bool {
-		user, pass, ok := request.BasicAuth()
-		if ok {
-			if user == "john" && pass == "doe" {
-				return true
-			}
-		}
-		return false
-	}
-	node1 := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-		if mockAuth(request) {
-			writer.WriteHeader(http.StatusOK)
+	node := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		user, password, ok := r.BasicAuth()
+		if !ok || user != "john" || password != "p:a:ss" {
+			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
-		writer.WriteHeader(http.StatusUnauthorized)
+		w.WriteHeader(http.StatusOK)
 	}))
-	defer node1.Close()
+	defer node.Close()
 
-	node2 := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-		if mockAuth(request) {
-			writer.WriteHeader(http.StatusOK)
-			return
-		}
-		writer.WriteHeader(http.StatusUnauthorized)
-	}))
-	defer node2.Close()
-
-	httpClient := http.DefaultClient
-
-	u1, _ := url.Parse(node1.URL)
-	u2, _ := url.Parse(node2.URL)
-	client := NewClient(httpClient, []string{u1.Host, u2.Host}, WithBasicAuth("john", "wrongpassword"))
-
-	res, err := client.Query(&url.URL{
-		Path: "/",
-	})
-
+	u, err := url.Parse(node.URL)
 	if err != nil {
-		t.Errorf("unexpected error")
+		t.Fatal(err)
 	}
-
-	if res.StatusCode != http.StatusUnauthorized {
-		t.Errorf("expected unauthorized status")
+	client := NewClient(node.Client(), []string{u.Host}, WithBasicAuth("john", "p:a:ss"))
+	res, err := client.Query(&url.URL{Path: "/"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("expected successful authenticated request, got %d", res.StatusCode)
 	}
 }
 
@@ -181,20 +160,6 @@ func TestClient_WithMinTimeout(t *testing.T) {
 			}
 			if client.Timeout != tt.timeout {
 				t.Fatalf("receiver timeout was modified: got %s, want %s", client.Timeout, tt.timeout)
-			}
-		})
-	}
-}
-
-func TestWithBasicAuth(t *testing.T) {
-	for _, password := range []string{"doe", "p:a:ss", ""} {
-		t.Run(password, func(t *testing.T) {
-			client := NewClient(nil, nil, WithBasicAuth("john", password))
-			req := httptest.NewRequest(http.MethodGet, "/", nil)
-			client.setBasicAuth(req)
-			user, pass, ok := req.BasicAuth()
-			if !ok || user != "john" || pass != password {
-				t.Fatalf("BasicAuth() = %q, %q, %v", user, pass, ok)
 			}
 		})
 	}

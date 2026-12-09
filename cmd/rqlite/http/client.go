@@ -47,11 +47,9 @@ type Client struct {
 	hosts  []string
 	Prefix string
 
-	// Basic authentication is enabled by WithBasicAuth.
-	username  string
-	password  string
-	basicAuth bool
-	logger    *log.Logger
+	username string
+	password string
+	logger   *log.Logger
 
 	// currentHost keeps track of the last available host
 	currentHost int
@@ -100,11 +98,11 @@ func WithLogger(logger *log.Logger) ConfigFunc {
 }
 
 // WithBasicAuth adds basic authentication behaviour to the client's request.
+// An empty username disables basic authentication.
 func WithBasicAuth(username, password string) ConfigFunc {
 	return func(client *Client) {
 		client.username = username
 		client.password = password
-		client.basicAuth = true
 	}
 }
 
@@ -271,7 +269,7 @@ func (c *Client) requestFollowRedirect(method string, urlStr string, body io.Rea
 }
 
 func (c *Client) setBasicAuth(req *http.Request) {
-	if c.basicAuth {
+	if c.username != "" {
 		req.SetBasicAuth(c.username, c.password)
 	}
 }
