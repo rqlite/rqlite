@@ -66,19 +66,28 @@ type NodeTransport struct {
 	lastAppendEntriesRxTime rsync.AtomicTime
 	commandCommitIndex      atomic.Uint64
 	leaderCommitIndex       atomic.Uint64
-	done                    chan struct{}
-	closeOnce               sync.Once
-	logger                  *log.Logger
+
+	dstCh chan raft.RPC
+	srcCh <-chan raft.RPC
+	done  chan struct{}
+
+	closeOnce sync.Once
+	logger    *log.Logger
 }
 
 // NewNodeTransport returns an initialized NodeTransport.
 func NewNodeTransport(transport *raft.NetworkTransport, compressSnap bool) *NodeTransport {
-	return &NodeTransport{
+	n := &NodeTransport{
 		NetworkTransport: transport,
 		compressSnap:     compressSnap,
+		dstCh:            make(chan raft.RPC),
+		srcCh:            transport.Consumer(),
 		done:             make(chan struct{}),
 		logger:           log.New(os.Stderr, "[transport] ", log.LstdFlags),
 	}
+
+	n.consume(n.dstCh, n.srcCh, n.done)
+	return n
 }
 
 // LastAppendEntriesRxTime returns the last time we received an AppendEntriesRPC.
@@ -162,8 +171,20 @@ func (n *NodeTransport) AppendEntries(id raft.ServerID, target raft.ServerAddres
 
 // Consumer returns a channel of RPC requests to be consumed.
 func (n *NodeTransport) Consumer() <-chan raft.RPC {
-	ch := make(chan raft.RPC)
-	srcCh := n.NetworkTransport.Consumer()
+	return n.dstCh
+}
+
+// Stats returns the current stats of the transport.
+func (n *NodeTransport) Stats() map[string]any {
+	return map[string]any{
+		"last_append_entries_rx_time": n.LastAppendEntriesRxTime(),
+		"command_commit_index":        n.CommandCommitIndex(),
+		"leader_commit_index":         n.LeaderCommitIndex(),
+		"compress_snap":               n.compressSnap,
+	}
+}
+
+func (n *NodeTransport) consume(dstCh chan raft.RPC, srcCh <-chan raft.RPC, done chan struct{}) {
 	go func() {
 		for {
 			select {
@@ -203,22 +224,11 @@ func (n *NodeTransport) Consumer() <-chan raft.RPC {
 						n.LocalAddr(), cmd.ID, cmd.Addr)
 				}
 				select {
-				case ch <- rpc:
-				case <-n.done:
+				case dstCh <- rpc:
+				case <-done:
 					return
 				}
 			}
 		}
 	}()
-	return ch
-}
-
-// Stats returns the current stats of the transport.
-func (n *NodeTransport) Stats() map[string]any {
-	return map[string]any{
-		"last_append_entries_rx_time": n.LastAppendEntriesRxTime(),
-		"command_commit_index":        n.CommandCommitIndex(),
-		"leader_commit_index":         n.LeaderCommitIndex(),
-		"compress_snap":               n.compressSnap,
-	}
 }
