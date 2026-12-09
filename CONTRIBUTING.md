@@ -12,6 +12,9 @@ Issues are never explicitly assigned to individuals. If you wish to work on issu
 ## Use of Coding Agents
 Coding Agents are fine to use, but any PR that appears to be "AI slop" or generated without any apparent thought by the actual programmer, may be closed without comment. If you open an issue or PR that includes analysis by a Coding Agent please state up front that it is agent-generated.
 
+### Inactive PRs
+If the author of an AI-generated doesn't engage with comments on the PR, the PR may be closed. Any finding may be addressed in a different form, but there is no guarantee of credit in the CHANGELOG in the case the author is not actually engaging meaningfully with the rqlite codebase.
+
 ### What is valuable
 The value of PRs has decreased significantly. Producing code is now cheap, and PRs are a poor signal for understanding. But some things remain valuable.
 - A feature request that explains what value it would deliver and why it is coherent with the existing feature set.
