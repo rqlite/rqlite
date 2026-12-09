@@ -116,28 +116,51 @@ func TestClient_QueryWhenAllUnavailable(t *testing.T) {
 }
 
 func TestClient_BasicAuthIsForwarded(t *testing.T) {
-	node := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		user, password, ok := r.BasicAuth()
-		if !ok || user != "john" || password != "p:a:ss" {
-			w.WriteHeader(http.StatusUnauthorized)
+	mockAuth := func(request *http.Request) bool {
+		user, pass, ok := request.BasicAuth()
+		if ok {
+			if user == "john" && pass == "p:a:ss" {
+				return true
+			}
+		}
+		return false
+	}
+	node1 := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if mockAuth(request) {
+			writer.WriteHeader(http.StatusOK)
 			return
 		}
-		w.WriteHeader(http.StatusOK)
+		writer.WriteHeader(http.StatusUnauthorized)
 	}))
-	defer node.Close()
+	defer node1.Close()
 
-	u, err := url.Parse(node.URL)
+	node2 := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if mockAuth(request) {
+			writer.WriteHeader(http.StatusOK)
+			return
+		}
+		writer.WriteHeader(http.StatusUnauthorized)
+	}))
+	defer node2.Close()
+
+	httpClient := http.DefaultClient
+
+	u1, _ := url.Parse(node1.URL)
+	u2, _ := url.Parse(node2.URL)
+	client := NewClient(httpClient, []string{u1.Host, u2.Host}, WithBasicAuth("john", "p:a:ss"))
+
+	res, err := client.Query(&url.URL{
+		Path: "/",
+	})
+
 	if err != nil {
 		t.Fatal(err)
 	}
-	client := NewClient(node.Client(), []string{u.Host}, WithBasicAuth("john", "p:a:ss"))
-	res, err := client.Query(&url.URL{Path: "/"})
-	if err != nil {
-		t.Fatal(err)
-	}
+
 	defer res.Body.Close()
+
 	if res.StatusCode != http.StatusOK {
-		t.Fatalf("expected successful authenticated request, got %d", res.StatusCode)
+		t.Errorf("expected successful authenticated request")
 	}
 }
 
