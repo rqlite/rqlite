@@ -367,8 +367,9 @@ type Store struct {
 	snapshotWDone  chan struct{}
 
 	// Snapshotting synchronization and management
-	snapshotSync *rsync.SyncChannels
-	snapshotCAS  *rsync.CheckAndSet
+	userSnapshotMu sync.Mutex
+	snapshotSync   *rsync.SyncChannels
+	snapshotCAS    *rsync.CheckAndSet
 
 	// Latest log entry index actually reflected by the FSM. Due to Raft code
 	// these values are not updated automatically after a Snapshot-restore.
@@ -3103,6 +3104,9 @@ func (s *Store) observe() (closeCh, doneCh chan struct{}) {
 // Finally, once this function returns, the trailing log configuration value
 // is reset to the value set at Store creation.
 func (s *Store) Snapshot(n uint64) (retError error) {
+	s.userSnapshotMu.Lock()
+	defer s.userSnapshotMu.Unlock()
+
 	defer func() {
 		if retError != nil && retError != ErrNothingNewToSnapshot && retError != ErrNoWALToSnapshot {
 			stats.Add(numUserSnapshotsFailed, 1)
