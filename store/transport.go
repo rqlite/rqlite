@@ -68,7 +68,7 @@ type NodeTransport struct {
 	leaderCommitIndex       atomic.Uint64
 
 	dstCh chan raft.RPC
-	srcCh chan raft.RPC
+	srcCh <-chan raft.RPC
 	done  chan struct{}
 
 	closeOnce sync.Once
@@ -81,7 +81,7 @@ func NewNodeTransport(transport *raft.NetworkTransport, compressSnap bool) *Node
 		NetworkTransport: transport,
 		compressSnap:     compressSnap,
 		dstCh:            make(chan raft.RPC),
-		srcCh:            make(chan raft.RPC),
+		srcCh:            transport.Consumer(),
 		done:             make(chan struct{}),
 		logger:           log.New(os.Stderr, "[transport] ", log.LstdFlags),
 	}
