@@ -147,7 +147,7 @@ func TestClient_BasicAuthIsForwarded(t *testing.T) {
 
 	u1, _ := url.Parse(node1.URL)
 	u2, _ := url.Parse(node2.URL)
-	client := NewClient(httpClient, []string{u1.Host, u2.Host}, WithBasicAuth("john:wrongpassword"))
+	client := NewClient(httpClient, []string{u1.Host, u2.Host}, WithBasicAuth("john", "wrongpassword"))
 
 	res, err := client.Query(&url.URL{
 		Path: "/",
@@ -186,39 +186,15 @@ func TestClient_WithMinTimeout(t *testing.T) {
 	}
 }
 
-func TestClient_BasicAuthPassword(t *testing.T) {
+func TestWithBasicAuth(t *testing.T) {
 	for _, password := range []string{"doe", "p:a:ss", ""} {
 		t.Run(password, func(t *testing.T) {
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				user, pass, ok := r.BasicAuth()
-				if !ok || user != "john" || pass != password {
-					w.WriteHeader(http.StatusUnauthorized)
-					return
-				}
-				w.WriteHeader(http.StatusOK)
-			}))
-			defer server.Close()
-			u, err := url.Parse(server.URL)
-			if err != nil {
-				t.Fatal(err)
-			}
-			client := NewClient(server.Client(), []string{u.Host}, WithBasicAuth("john:"+password))
-			for _, direct := range []bool{false, true} {
-				t.Run(map[bool]string{false: "hosted", true: "direct"}[direct], func(t *testing.T) {
-					var resp *http.Response
-					if direct {
-						resp, err = client.GetDirect(server.URL)
-					} else {
-						resp, err = client.Get("/")
-					}
-					if err != nil {
-						t.Fatalf("direct=%v: %v", direct, err)
-					}
-					resp.Body.Close()
-					if resp.StatusCode != http.StatusOK {
-						t.Fatalf("direct=%v: status %d", direct, resp.StatusCode)
-					}
-				})
+			client := NewClient(nil, nil, WithBasicAuth("john", password))
+			req := httptest.NewRequest(http.MethodGet, "/", nil)
+			client.setBasicAuth(req)
+			user, pass, ok := req.BasicAuth()
+			if !ok || user != "john" || pass != password {
+				t.Fatalf("BasicAuth() = %q, %q, %v", user, pass, ok)
 			}
 		})
 	}

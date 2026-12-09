@@ -8,7 +8,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"strings"
 	"time"
 )
 
@@ -48,9 +47,11 @@ type Client struct {
 	hosts  []string
 	Prefix string
 
-	// creds stores the http basic authentication username and password
-	creds  string
-	logger *log.Logger
+	// Basic authentication is enabled by WithBasicAuth.
+	username  string
+	password  string
+	basicAuth bool
+	logger    *log.Logger
 
 	// currentHost keeps track of the last available host
 	currentHost int
@@ -99,9 +100,11 @@ func WithLogger(logger *log.Logger) ConfigFunc {
 }
 
 // WithBasicAuth adds basic authentication behaviour to the client's request.
-func WithBasicAuth(creds string) ConfigFunc {
+func WithBasicAuth(username, password string) ConfigFunc {
 	return func(client *Client) {
-		client.creds = creds
+		client.username = username
+		client.password = password
+		client.basicAuth = true
 	}
 }
 
@@ -146,9 +149,7 @@ func (c *Client) GetDirect(u string) (resp *http.Response, err error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := c.setBasicAuth(req); err != nil {
-		return nil, err
-	}
+	c.setBasicAuth(req)
 	return c.Client.Do(req)
 }
 
@@ -243,10 +244,7 @@ func (c *Client) requestFollowRedirect(method string, urlStr string, body io.Rea
 			return nil, err
 		}
 		maps.Copy(req.Header, headers)
-		err = c.setBasicAuth(req)
-		if err != nil {
-			return nil, err
-		}
+		c.setBasicAuth(req)
 
 		resp, err := c.Client.Do(req)
 		if err != nil {
@@ -272,14 +270,8 @@ func (c *Client) requestFollowRedirect(method string, urlStr string, body io.Rea
 	}
 }
 
-func (c *Client) setBasicAuth(req *http.Request) error {
-	if c.creds == "" {
-		return nil
+func (c *Client) setBasicAuth(req *http.Request) {
+	if c.basicAuth {
+		req.SetBasicAuth(c.username, c.password)
 	}
-	creds := strings.SplitN(c.creds, ":", 2)
-	if len(creds) != 2 {
-		return fmt.Errorf("invalid Basic Auth credential format")
-	}
-	req.SetBasicAuth(creds[0], creds[1])
-	return nil
 }
