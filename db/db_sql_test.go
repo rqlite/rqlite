@@ -46,7 +46,11 @@ func Test_TableCreation(t *testing.T) {
 	testQ()
 }
 
-func Test_TableCreation_Inserts(t *testing.T) {
+// Test_TableCreation_Inserts_DDL tests that data-decription commands following
+// INSERTS (or any other DML statement) don't get the "rows affected" count due
+// to the INSERTS.
+// See https://github.com/rqlite/rqlite/issues/3127
+func Test_TableCreation_Inserts_DDL(t *testing.T) {
 	db, _ := mustCreateOnDiskDatabaseWAL(t)
 	defer db.Close()
 
