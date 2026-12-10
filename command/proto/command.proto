@@ -43,6 +43,7 @@ message Statement {
 	bool force_stall = 4;
 	bool sql_explain = 5;
 	Timestamp timestamp = 6;
+	bytes seed = 7;
 }
 
 message Request {
