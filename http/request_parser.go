@@ -26,6 +26,8 @@ var (
 	ErrUnsupportedType = errors.New("unsupported type")
 )
 
+const seedLength = 32
+
 // ParseRequest generates a set of Statements by decoding the data read
 // from the given io.Reader. Each Statement is stamped with the time on this
 // node at the moment it is generated.
@@ -156,9 +158,9 @@ func ParseRequest(r io.Reader) ([]*command.Statement, error) {
 }
 
 // newStatement returns a Statement for the given SQL, stamped with the
-// current time on this node populated with a 32-byte seed.
+// current time on this node populated with a seed.
 func newStatement(sql string) (*command.Statement, error) {
-	seed := make([]byte, 32)
+	seed := make([]byte, seedLength)
 	if _, err := rand.Read(seed); err != nil {
 		return nil, err
 	}
