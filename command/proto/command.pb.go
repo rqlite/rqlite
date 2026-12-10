@@ -647,6 +647,7 @@ type Statement struct {
 	ForceStall    bool                   `protobuf:"varint,4,opt,name=force_stall,json=forceStall,proto3" json:"force_stall,omitempty"`
 	SqlExplain    bool                   `protobuf:"varint,5,opt,name=sql_explain,json=sqlExplain,proto3" json:"sql_explain,omitempty"`
 	Timestamp     *Timestamp             `protobuf:"bytes,6,opt,name=timestamp,proto3" json:"timestamp,omitempty"`
+	Seed          []byte                 `protobuf:"bytes,7,opt,name=seed,proto3" json:"seed,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -719,6 +720,13 @@ func (x *Statement) GetSqlExplain() bool {
 func (x *Statement) GetTimestamp() *Timestamp {
 	if x != nil {
 		return x.Timestamp
+	}
+	return nil
+}
+
+func (x *Statement) GetSeed() []byte {
+	if x != nil {
+		return x.Seed
 	}
 	return nil
 }
@@ -2454,7 +2462,7 @@ const file_command_proto_rawDesc = "" +
 	"\x01y\x18\x04 \x01(\fH\x00R\x01y\x12\x0e\n" +
 	"\x01s\x18\x05 \x01(\tH\x00R\x01s\x12\x12\n" +
 	"\x04name\x18\x06 \x01(\tR\x04nameB\a\n" +
-	"\x05value\"\xe6\x01\n" +
+	"\x05value\"\xfa\x01\n" +
 	"\tStatement\x12\x10\n" +
 	"\x03sql\x18\x01 \x01(\tR\x03sql\x122\n" +
 	"\n" +
@@ -2466,7 +2474,8 @@ const file_command_proto_rawDesc = "" +
 	"forceStall\x12\x1f\n" +
 	"\vsql_explain\x18\x05 \x01(\bR\n" +
 	"sqlExplain\x120\n" +
-	"\ttimestamp\x18\x06 \x01(\v2\x12.command.TimestampR\ttimestamp\"\xee\x01\n" +
+	"\ttimestamp\x18\x06 \x01(\v2\x12.command.TimestampR\ttimestamp\x12\x12\n" +
+	"\x04seed\x18\a \x01(\fR\x04seed\"\xee\x01\n" +
 	"\aRequest\x12 \n" +
 	"\vtransaction\x18\x01 \x01(\bR\vtransaction\x122\n" +
 	"\n" +

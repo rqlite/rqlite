@@ -1,6 +1,7 @@
 package http
 
 import (
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -63,7 +64,11 @@ func ParseRequest(r io.Reader) ([]*command.Statement, error) {
 		s, ok := t.(string)
 		if ok {
 			// Simple string statement.
-			stmts = append(stmts, newStatement(s))
+			stmt, err := newStatement(s)
+			if err != nil {
+				return nil, err
+			}
+			stmts = append(stmts, stmt)
 		} else if t == json.Delim('[') {
 			// It's parameterized. We need to parse the array of objects, the
 			// first of which is the SQL string, and the rest are the parameters.
@@ -94,7 +99,10 @@ func ParseRequest(r io.Reader) ([]*command.Statement, error) {
 				return nil, ErrInvalidRequest
 			}
 
-			stmt := newStatement(sql)
+			stmt, err := newStatement(sql)
+			if err != nil {
+				return nil, err
+			}
 			if len(items) == 1 {
 				stmts = append(stmts, stmt)
 				continue
@@ -148,12 +156,17 @@ func ParseRequest(r io.Reader) ([]*command.Statement, error) {
 }
 
 // newStatement returns a Statement for the given SQL, stamped with the
-// current time on this node.
-func newStatement(sql string) *command.Statement {
+// current time on this node populated with a 32-byte seed.
+func newStatement(sql string) (*command.Statement, error) {
+	seed := make([]byte, 32)
+	if _, err := rand.Read(seed); err != nil {
+		return nil, err
+	}
 	return &command.Statement{
 		Sql:       sql,
 		Timestamp: &command.Timestamp{UnixNano: time.Now().UnixNano()},
-	}
+		Seed:      seed,
+	}, nil
 }
 
 func makeParameter(name string, i any) (*command.Parameter, error) {

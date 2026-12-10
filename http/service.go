@@ -927,7 +927,11 @@ func (s *Service) handleLoad(w http.ResponseWriter, r *http.Request, qp QueryPar
 	} else {
 		// No JSON structure expected for this API, just a bunch of SQL statements.
 		queries := []string{string(b)}
-		er := executeRequestFromStrings(queries, qp.Timings(), false)
+		er, err := executeRequestFromStrings(queries, qp.Timings(), false)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
 		er.Request.RollbackOnError = true
 		er.Request.PinTime = !qp.NoRewriteTime()
 
@@ -1542,7 +1546,12 @@ func (s *Service) execute(w http.ResponseWriter, r *http.Request, qp QueryParams
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		stmts = []*proto.Statement{newStatement(string(body))}
+		stmt, err := newStatement(string(body))
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		stmts = []*proto.Statement{stmt}
 	} else {
 		stmts, err = ParseRequest(r.Body)
 		if err != nil {
@@ -2176,10 +2185,14 @@ func kubernetesHint() bool {
 }
 
 // executeRequestFromStrings converts a slice of strings into a proto.ExecuteRequest.
-func executeRequestFromStrings(s []string, timings, tx bool) *proto.ExecuteRequest {
+func executeRequestFromStrings(s []string, timings, tx bool) (*proto.ExecuteRequest, error) {
 	stmts := make([]*proto.Statement, len(s))
 	for i := range s {
-		stmts[i] = newStatement(s[i])
+		stmt, err := newStatement(s[i])
+		if err != nil {
+			return nil, err
+		}
+		stmts[i] = stmt
 	}
 	return &proto.ExecuteRequest{
 		Request: &proto.Request{
@@ -2187,7 +2200,7 @@ func executeRequestFromStrings(s []string, timings, tx bool) *proto.ExecuteReque
 			Transaction: tx,
 		},
 		Timings: timings,
-	}
+	}, nil
 }
 
 func makeCredentials(r *http.Request) *clstrPB.Credentials {
