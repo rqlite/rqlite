@@ -1,6 +1,7 @@
 ## v10.9.2 (unreleased)
 ### Implementation changes and bug fixes
 - [PR #3130](https://github.com/rqlite/rqlite/pull/3130): Add a field to Command proto for bytes-based seed value and seed it.
+- [PR #3132](https://github.com/rqlite/rqlite/pull/3132): SQL-format backups of a database with virtual tables, such as FTS5 and R*Tree tables, can be loaded. Fixes issue [#3131](https://github.com/rqlite/rqlite/issues/3131). Thanks @JiaPengShang
 
 ## v10.9.1 (December 9th 2026)
 This releases fixes the `row_affected` count in a response when a _Data Description Statement_ e.g. `CREATE TABLE` follows a _Data Manipulation Statement_ e.g. `INSERT`. This was due to a quirk of SQLite which was passing through to the HTTP API.
