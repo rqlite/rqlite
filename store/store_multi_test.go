@@ -945,125 +945,166 @@ func Test_MultiNodeSnapshot_ErrorMessage(t *testing.T) {
 // cases would be due to truly unexpected errors, but are handled similarly - keep the WAL until the
 // next snapshot, and include it in that snapshot.
 func Test_MultiNodeSnapshot_BlockedSnapshot(t *testing.T) {
-	// Fire up first node and write one record.
-	s0, ln := mustNewStore(t)
-	s0.NoSnapshotOnClose = true
-	s0.SnapshotReapThreshold = 20
-	defer ln.Close()
-	if err := s0.Open(); err != nil {
-		t.Fatalf("failed to open single-node store: %s", err.Error())
-	}
-	defer s0.Close(true)
-	if err := s0.Bootstrap(NewServer(s0.ID(), s0.Addr(), true)); err != nil {
-		t.Fatalf("failed to bootstrap single-node store: %s", err.Error())
-	}
-	if _, err := s0.WaitForLeader(10 * time.Second); err != nil {
-		t.Fatalf("Error waiting for leader: %s", err)
-	}
-	er := executeRequestFromString(`CREATE TABLE foo (id INTEGER NOT NULL PRIMARY KEY, name TEXT)`, false, false)
-	_, _, err := s0.Execute(context.Background(), er)
-	if err != nil {
-		t.Fatalf("failed to execute on single node: %s", err.Error())
-	}
-
-	// Create a convenience function to insert a record.
-	insertRecord := func(s *Store, n int) {
-		t.Helper()
-		stmts := make([]string, 0, n)
-		for range n {
-			stmts = append(stmts, `INSERT INTO foo(name) VALUES("fiona")`)
-		}
-		er = executeRequestFromStrings(stmts, false, false)
-		_, _, err = s.Execute(context.Background(), er)
-		if err != nil {
-			t.Fatalf("failed to execute on single node: %s", err.Error())
-		}
+	tests := []struct {
+		name           string
+		advance        func(t *testing.T, s *Store, insertRecord func(*Store, int))
+		trailingLogs   uint64
+		expectedJSON   string
+		requireRestore bool
+	}{
+		{
+			name: "mutating_write",
+			advance: func(t *testing.T, s *Store, insertRecord func(*Store, int)) {
+				insertRecord(s, 1)
+			},
+			trailingLogs: 0,
+			expectedJSON: `[{"columns":["COUNT(*)"],"types":["integer"],"values":[[1001]]}]`,
+		},
+		{
+			// A non-mutating command advances past the config entry while leaving the live WAL empty;
+			// trailingLogs=1 forces the joining node to restore from the persisted snapshot chain.
+			name: "non_mutating_command",
+			advance: func(t *testing.T, s *Store, _ func(*Store, int)) {
+				mustNoop(s, "advance-past-config")
+				if fsutil.PathExistsWithData(s.walPath) {
+					t.Fatalf("expected live SQLite WAL to be empty before persisting staged WAL")
+				}
+			},
+			trailingLogs:   1,
+			expectedJSON:   `[{"columns":["COUNT(*)"],"types":["integer"],"values":[[1000]]}]`,
+			requireRestore: true,
+		},
 	}
 
-	// Snapshot first node, then insert records.
-	if err := s0.Snapshot(0); err != nil {
-		t.Fatalf("failed to snapshot single-node store: %s", err.Error())
-	}
-	insertRecord(s0, 1000) // Need a larger number to ensure multiple pages are modified and bring out the issue.
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// Fire up first node and write one record.
+			s0, ln := mustNewStore(t)
+			s0.NoSnapshotOnClose = true
+			s0.SnapshotReapThreshold = 20
+			defer ln.Close()
+			if err := s0.Open(); err != nil {
+				t.Fatalf("failed to open single-node store: %s", err.Error())
+			}
+			defer s0.Close(true)
+			if err := s0.Bootstrap(NewServer(s0.ID(), s0.Addr(), true)); err != nil {
+				t.Fatalf("failed to bootstrap single-node store: %s", err.Error())
+			}
+			if _, err := s0.WaitForLeader(10 * time.Second); err != nil {
+				t.Fatalf("Error waiting for leader: %s", err)
+			}
+			er := executeRequestFromString(`CREATE TABLE foo (id INTEGER NOT NULL PRIMARY KEY, name TEXT)`, false, false)
+			_, _, err := s0.Execute(context.Background(), er)
+			if err != nil {
+				t.Fatalf("failed to execute on single node: %s", err.Error())
+			}
 
-	// Fire up second node.
-	s1, ln1 := mustNewStore(t)
-	defer ln1.Close()
-	if err := s1.Open(); err != nil {
-		t.Fatalf("failed to open single-node store: %s", err.Error())
-	}
-	defer s1.Close(true)
-	if err := s0.Join(joinRequest(s1.ID(), s1.Addr(), true)); err != nil {
-		t.Fatalf("failed to join single-node store: %s", err.Error())
-	}
-	if _, err := s1.WaitForLeader(10 * time.Second); err != nil {
-		t.Fatalf("Error waiting for leader: %s", err)
-	}
+			// Create a convenience function to insert a record.
+			insertRecord := func(s *Store, n int) {
+				t.Helper()
+				stmts := make([]string, 0, n)
+				for range n {
+					stmts = append(stmts, `INSERT INTO foo(name) VALUES("fiona")`)
+				}
+				er = executeRequestFromStrings(stmts, false, false)
+				_, _, err = s.Execute(context.Background(), er)
+				if err != nil {
+					t.Fatalf("failed to execute on single node: %s", err.Error())
+				}
+			}
 
-	// Snapshotting should fail due to the config-change record at the head of the log.
-	err = s0.Snapshot(0)
-	if err == nil {
-		t.Fatalf("expected error when snapshotting multi-node store immediately after joining")
-	}
-	if !strings.Contains(err.Error(), "wait until the configuration entry at") {
-		t.Fatalf("expected error to contain 'wait until the configuration entry at', got %s", err.Error())
-	}
+			// Snapshot first node, then insert records.
+			if err := s0.Snapshot(0); err != nil {
+				t.Fatalf("failed to snapshot single-node store: %s", err.Error())
+			}
+			insertRecord(s0, 1000) // Need a larger number to ensure multiple pages are modified and bring out the issue.
 
-	// Since Snapshotting failed, confirm that there is a WAL file in the staging directory.
-	files, err := s0.StagedWALs()
-	if err != nil {
-		t.Fatalf("failed to list WAL files: %s", err.Error())
-	}
-	if len(files) != 1 {
-		t.Fatalf("expected WAL file in staging directory, found none")
-	}
+			// Fire up second node.
+			s1, ln1 := mustNewStore(t)
+			defer ln1.Close()
+			if err := s1.Open(); err != nil {
+				t.Fatalf("failed to open single-node store: %s", err.Error())
+			}
+			defer s1.Close(true)
+			if err := s0.Join(joinRequest(s1.ID(), s1.Addr(), true)); err != nil {
+				t.Fatalf("failed to join single-node store: %s", err.Error())
+			}
+			if _, err := s1.WaitForLeader(10 * time.Second); err != nil {
+				t.Fatalf("Error waiting for leader: %s", err)
+			}
 
-	// Insert another record into the cluster.
-	insertRecord(s0, 1)
+			// Snapshotting should fail due to the config-change record at the head of the log.
+			err = s0.Snapshot(0)
+			if err == nil {
+				t.Fatalf("expected error when snapshotting multi-node store immediately after joining")
+			}
+			if !strings.Contains(err.Error(), "wait until the configuration entry at") {
+				t.Fatalf("expected error to contain 'wait until the configuration entry at', got %s", err.Error())
+			}
 
-	// Should be two records in database.
-	qr := queryRequestFromString("SELECT COUNT(*) FROM foo", false, false, false)
-	qr.Level = proto.ConsistencyLevel_STRONG
-	r, _, _, err := s0.Query(context.Background(), qr)
-	if err != nil {
-		t.Fatalf("failed to query single node: %s", err.Error())
-	}
-	if exp, got := `[{"columns":["COUNT(*)"],"types":["integer"],"values":[[1001]]}]`, asJSON(r); exp != got {
-		t.Fatalf("unexpected results for query\nexp: %s\ngot: %s", exp, got)
-	}
+			// Since Snapshotting failed, confirm that there is a WAL file in the staging directory.
+			files, err := s0.StagedWALs()
+			if err != nil {
+				t.Fatalf("failed to list WAL files: %s", err.Error())
+			}
+			if len(files) != 1 {
+				t.Fatalf("expected WAL file in staging directory, found none")
+			}
 
-	// Snapshotting should work now.
-	if err := s0.Snapshot(0); err != nil {
-		t.Fatalf("failed to snapshot single-node store: %s", err.Error())
-	}
+			tc.advance(t, s0, insertRecord)
 
-	// Fire up third node, which will join and catch up via the snapshot.
-	s2, ln2 := mustNewStore(t)
-	defer ln2.Close()
-	if err := s2.Open(); err != nil {
-		t.Fatalf("failed to open single-node store: %s", err.Error())
-	}
-	defer s2.Close(true)
-	if err := s0.Join(joinRequest(s2.ID(), s2.Addr(), true)); err != nil {
-		t.Fatalf("failed to join single-node store: %s", err.Error())
-	}
-	if _, err := s2.WaitForLeader(10 * time.Second); err != nil {
-		t.Fatalf("Error waiting for leader: %s", err)
-	}
+			qr := queryRequestFromString("SELECT COUNT(*) FROM foo", false, false, false)
+			qr.Level = proto.ConsistencyLevel_STRONG
+			r, _, _, err := s0.Query(context.Background(), qr)
+			if err != nil {
+				t.Fatalf("failed to query single node: %s", err.Error())
+			}
+			if got := asJSON(r); tc.expectedJSON != got {
+				t.Fatalf("unexpected results for query\nexp: %s\ngot: %s", tc.expectedJSON, got)
+			}
 
-	// Check that the joining node eventually gets the right records.
-	testPoll(t, func() bool {
-		qr := queryRequestFromString("SELECT COUNT(*) FROM foo", false, true, false)
-		qr.Level = proto.ConsistencyLevel_NONE
-		r, _, _, err := s2.Query(context.Background(), qr)
-		if err != nil {
-			t.Fatalf("failed to query single node: %s", err.Error())
-		}
-		if exp, got := `[{"columns":["COUNT(*)"],"types":["integer"],"values":[[1001]]}]`, asJSON(r); exp != got {
-			return false
-		}
-		return true
-	}, 100*time.Millisecond, 5*time.Second)
+			// Snapshotting should work now and drain the staged WAL directory.
+			if err := s0.Snapshot(tc.trailingLogs); err != nil {
+				t.Fatalf("failed to snapshot single-node store: %s", err.Error())
+			}
+			files, err = s0.StagedWALs()
+			if err != nil {
+				t.Fatalf("failed to list staged WALs after snapshot: %s", err.Error())
+			}
+			if len(files) != 0 {
+				t.Fatalf("expected staging directory to be empty after snapshot, got %d files", len(files))
+			}
+
+			// Fire up third node, which will join and catch up via the snapshot.
+			beforeRestores := stats.Get(numRestores).(*expvar.Int).Value()
+			s2, ln2 := mustNewStore(t)
+			defer ln2.Close()
+			if err := s2.Open(); err != nil {
+				t.Fatalf("failed to open single-node store: %s", err.Error())
+			}
+			defer s2.Close(true)
+			if err := s0.Join(joinRequest(s2.ID(), s2.Addr(), true)); err != nil {
+				t.Fatalf("failed to join single-node store: %s", err.Error())
+			}
+			if _, err := s2.WaitForLeader(10 * time.Second); err != nil {
+				t.Fatalf("Error waiting for leader: %s", err)
+			}
+
+			// Check that the joining node eventually gets the right records.
+			testPoll(t, func() bool {
+				if tc.requireRestore && stats.Get(numRestores).(*expvar.Int).Value() <= beforeRestores {
+					return false
+				}
+				qr := queryRequestFromString("SELECT COUNT(*) FROM foo", false, true, false)
+				qr.Level = proto.ConsistencyLevel_NONE
+				r, _, _, err := s2.Query(context.Background(), qr)
+				if err != nil {
+					t.Fatalf("failed to query single node: %s", err.Error())
+				}
+				return asJSON(r) == tc.expectedJSON
+			}, 100*time.Millisecond, 5*time.Second)
+		})
+	}
 }
 
 func Test_MultiNodeDBAppliedIndex(t *testing.T) {
