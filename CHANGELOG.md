@@ -7,6 +7,7 @@ This release significantly improves how rqlite handles SQL which uses [non-deter
 ### Implementation changes and bug fixes
 - [PR #3130](https://github.com/rqlite/rqlite/pull/3130): Add a field to Command proto for bytes-based seed value and seed it.
 - [PR #3133](https://github.com/rqlite/rqlite/pull/3133): Upgrade to SQLite driver v1.60.
+- [PR #3136](https://github.com/rqlite/rqlite/pull/3136): Encode SQLite REAL infinities in HTTP query results. Fixes issue [#3135](https://github.com/rqlite/rqlite/issues/3135). Thanks @Twiink
 
 ## v10.9.1 (December 9th 2026)
 This releases fixes the `row_affected` count in the HTTP API response when a _Data Description Statement_ e.g. `CREATE TABLE` follows a _Data Manipulation Statement_ e.g. `INSERT`. This was due to a quirk of SQLite which was passing through to the HTTP API.
