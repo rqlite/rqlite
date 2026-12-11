@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"strings"
+	"strconv"
 	"time"
 )
 
@@ -33,7 +33,7 @@ func (d Duration) MarshalJSON() ([]byte, error) {
 	return json.Marshal(time.Duration(d).String())
 }
 
-// UnmarshalJSON unmarshals the duration from a string or a float64
+// UnmarshalJSON unmarshals the duration from a string or a number.
 func (d *Duration) UnmarshalJSON(b []byte) error {
 	var v any
 	if !json.Valid(b) {
@@ -46,19 +46,22 @@ func (d *Duration) UnmarshalJSON(b []byte) error {
 	}
 	switch value := v.(type) {
 	case json.Number:
-		if !strings.ContainsAny(string(value), ".eE") {
-			n, err := value.Int64()
-			if err != nil {
-				return err
-			}
+		if n, err := strconv.Atoi(string(value)); err == nil {
 			*d = Duration(n)
-		} else {
-			n, err := value.Float64()
-			if err != nil || n < 1 || n >= 1<<63 {
-				return ErrInvalidInterval
-			}
-			*d = Duration(time.Duration(n))
+			break
 		}
+		// On 32-bit systems, a duration may exceed the range of int.
+		if strconv.IntSize == 32 {
+			if n, err := value.Int64(); err == nil {
+				*d = Duration(n)
+				break
+			}
+		}
+		n, err := value.Float64()
+		if err != nil || n < 1 || n >= 1<<63 {
+			return ErrInvalidInterval
+		}
+		*d = Duration(time.Duration(n))
 	case string:
 		tmp, err := time.ParseDuration(value)
 		if err != nil {
