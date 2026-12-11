@@ -882,6 +882,9 @@ func Test_DB_SeededRandom_SameOnEveryDatabase(t *testing.T) {
 								Parameters: []*command.Parameter{{Value: &command.Parameter_I{I: 16}}},
 							},
 							{Sql: `INSERT INTO foo(id) VALUES (3)`},
+							// A value is generated for each of the three rows
+							// already in the table, adding rows 4, 5 and 6.
+							{Sql: `INSERT INTO foo(r2) SELECT random() FROM foo`},
 						},
 					}
 					var responses []*command.ExecuteQueryResponse
@@ -904,8 +907,14 @@ func Test_DB_SeededRandom_SameOnEveryDatabase(t *testing.T) {
 
 					// The sequence runs on from one statement to the next, so no
 					// two rows were given the same value by the column default.
-					if exp, got := `[[3]]`, asJSON(mustQuery(db, `SELECT COUNT(DISTINCT r1) FROM foo`)[0].GetValues()); exp != got {
+					if exp, got := `[[6]]`, asJSON(mustQuery(db, `SELECT COUNT(DISTINCT r1) FROM foo`)[0].GetValues()); exp != got {
 						t.Fatalf("column default did not give each row its own value, expected %s, got %s", exp, got)
+					}
+
+					// Nor were any two rows given the same value by the INSERT
+					// which generates a value for each row it selects.
+					if exp, got := `[[3]]`, asJSON(mustQuery(db, `SELECT COUNT(DISTINCT r2) FROM foo WHERE id > 3`)[0].GetValues()); exp != got {
+						t.Fatalf("INSERT ... SELECT did not give each row its own value, expected %s, got %s", exp, got)
 					}
 				}
 				if foo[0] != foo[1] {
