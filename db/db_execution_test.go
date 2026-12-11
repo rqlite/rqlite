@@ -687,6 +687,238 @@ func Test_DB_PinnedTime_CurrentDefaults(t *testing.T) {
 	}
 }
 
+// zeroSeedBlob1 and zeroSeedBlob2 are the first and second 8 bytes of the
+// sequence generated from a seed of 32 zero bytes. They are the start of the
+// ChaCha20 keystream for an all-zero key and nonce, as published in RFC 8439.
+const (
+	zeroSeedBlob1 = "76B8E0ADA0F13D90"
+	zeroSeedBlob2 = "405D6AE55386BD28"
+)
+
+// Test_DB_Request_SeededRandom tests that a request which asks for its seed
+// to be used gets the random values fixed by that seed, as one sequence
+// running through its statements.
+func Test_DB_Request_SeededRandom(t *testing.T) {
+	for _, tx := range []bool{false, true} {
+		t.Run(fmt.Sprintf("tx=%t", tx), func(t *testing.T) {
+			db, _ := mustCreateOnDiskDatabaseWAL(t)
+			defer db.Close()
+
+			responses, err := db.Request(&command.Request{
+				Transaction: tx,
+				PinRandom:   true,
+				RandomSeed:  make([]byte, 32),
+				Statements: []*command.Statement{
+					{Sql: `SELECT hex(randomblob(8))`},
+					{Sql: `SELECT hex(randomblob(8))`},
+				},
+			}, false)
+			if err != nil {
+				t.Fatalf("failed to request: %s", err)
+			}
+			if exp, got := `[["`+zeroSeedBlob1+`"]]`, asJSON(responses[0].GetQ().GetValues()); exp != got {
+				t.Fatalf("unexpected value from first statement, expected %s, got %s", exp, got)
+			}
+			if exp, got := `[["`+zeroSeedBlob2+`"]]`, asJSON(responses[1].GetQ().GetValues()); exp != got {
+				t.Fatalf("unexpected value from second statement, expected %s, got %s", exp, got)
+			}
+		})
+	}
+}
+
+// Test_DB_Request_RandomNotSeeded tests that a request gets real random
+// values if it does not ask for its seed to be used, or has no seed.
+func Test_DB_Request_RandomNotSeeded(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		pinRandom bool
+		seed      []byte
+	}{
+		{"seed not asked for", false, make([]byte, 32)},
+		{"no seed", true, nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			db, _ := mustCreateOnDiskDatabaseWAL(t)
+			defer db.Close()
+
+			responses, err := db.Request(&command.Request{
+				PinRandom:  tt.pinRandom,
+				RandomSeed: tt.seed,
+				Statements: []*command.Statement{
+					{Sql: `SELECT hex(randomblob(8))`},
+				},
+			}, false)
+			if err != nil {
+				t.Fatalf("failed to request: %s", err)
+			}
+			if got := asJSON(responses[0].GetQ().GetValues()); got == `[["`+zeroSeedBlob1+`"]]` {
+				t.Fatalf("request was incorrectly seeded, got %s", got)
+			}
+		})
+	}
+}
+
+// Test_DB_Query_RandomNotSeeded tests that a query, which runs on a
+// read-only connection, gets real random values whatever it asks for.
+func Test_DB_Query_RandomNotSeeded(t *testing.T) {
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
+	defer db.Close()
+
+	rows, err := db.Query(&command.Request{
+		PinRandom:  true,
+		RandomSeed: make([]byte, 32),
+		Statements: []*command.Statement{
+			{Sql: `SELECT hex(randomblob(8))`},
+		},
+	}, false)
+	if err != nil {
+		t.Fatalf("failed to query: %s", err)
+	}
+	if got := asJSON(rows[0].GetValues()); got == `[["`+zeroSeedBlob1+`"]]` {
+		t.Fatalf("query was incorrectly seeded, got %s", got)
+	}
+}
+
+// Test_DB_SeededRandom_SeedRemoved tests that the seed does not outlast the
+// request it was for, whether that request succeeded or failed.
+func Test_DB_SeededRandom_SeedRemoved(t *testing.T) {
+	for _, api := range []string{"execute", "request"} {
+		for _, sql := range []string{`INSERT INTO foo(id) VALUES (1)`, `INSERT INTO nonexistent(id) VALUES (1)`} {
+			t.Run(api+"/"+sql, func(t *testing.T) {
+				db, _ := mustCreateOnDiskDatabaseWAL(t)
+				defer db.Close()
+				mustExecute(db, `CREATE TABLE foo (id INTEGER PRIMARY KEY)`)
+
+				// This request uses none of the sequence. If its seed were left
+				// in place the query below would get the start of the sequence.
+				req := &command.Request{
+					PinRandom:  true,
+					RandomSeed: make([]byte, 32),
+					Statements: []*command.Statement{{Sql: sql}},
+				}
+				var err error
+				if api == "execute" {
+					_, err = db.Execute(req, false)
+				} else {
+					_, err = db.Request(req, false)
+				}
+				if err != nil {
+					t.Fatalf("failed to %s: %s", api, err)
+				}
+
+				responses, err := db.Request(&command.Request{
+					Statements: []*command.Statement{{Sql: `SELECT hex(randomblob(8))`}},
+				}, false)
+				if err != nil {
+					t.Fatalf("failed to request: %s", err)
+				}
+				if got := asJSON(responses[0].GetQ().GetValues()); got == `[["`+zeroSeedBlob1+`"]]` {
+					t.Fatalf("seed was still in place after the request, got %s", got)
+				}
+			})
+		}
+	}
+}
+
+// Test_DB_SeededRandom_InvalidSeed tests that a request which asks for a
+// seed of the wrong length to be used fails, and runs none of its statements.
+// Inside this package a seed is an array, so a seed of the wrong length does
+// not compile. But a request carries its seed as bytes, of any length, and
+// this is the check made when those bytes are turned into a seed.
+func Test_DB_SeededRandom_InvalidSeed(t *testing.T) {
+	for _, api := range []string{"execute", "request"} {
+		t.Run(api, func(t *testing.T) {
+			db, _ := mustCreateOnDiskDatabaseWAL(t)
+			defer db.Close()
+			mustExecute(db, `CREATE TABLE foo (id INTEGER PRIMARY KEY)`)
+
+			req := &command.Request{
+				PinRandom:  true,
+				RandomSeed: make([]byte, 31),
+				Statements: []*command.Statement{{Sql: `INSERT INTO foo(id) VALUES (1)`}},
+			}
+			var err error
+			if api == "execute" {
+				_, err = db.Execute(req, false)
+			} else {
+				_, err = db.Request(req, false)
+			}
+			if !errors.Is(err, ErrInvalidRandomSeed) {
+				t.Fatalf("expected ErrInvalidRandomSeed, got %v", err)
+			}
+			if exp, got := `[[0]]`, asJSON(mustQuery(db, `SELECT COUNT(*) FROM foo`)[0].GetValues()); exp != got {
+				t.Fatalf("statement ran despite the invalid seed, expected %s, got %s", exp, got)
+			}
+		})
+	}
+}
+
+// Test_DB_SeededRandom_SameOnEveryDatabase tests that two databases which
+// run the same request with the same seed end up holding the same random
+// values, wherever in the statements those values are generated.
+func Test_DB_SeededRandom_SameOnEveryDatabase(t *testing.T) {
+	for _, api := range []string{"execute", "request"} {
+		for _, tx := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/tx=%t", api, tx), func(t *testing.T) {
+				var foo, log [2]string
+				for i := range 2 {
+					db, _ := mustCreateOnDiskDatabaseWAL(t)
+					defer db.Close()
+
+					// A random value is generated by a column default, by a
+					// trigger, and by the INSERT statements themselves.
+					mustExecute(db, `CREATE TABLE foo (id INTEGER PRIMARY KEY, r1 INTEGER DEFAULT (random()), r2 INTEGER, r3 BLOB)`)
+					mustExecute(db, `CREATE TABLE log (id INTEGER, r INTEGER)`)
+					mustExecute(db, `CREATE TRIGGER trg AFTER INSERT ON foo BEGIN INSERT INTO log VALUES (NEW.id, random()); END`)
+
+					req := &command.Request{
+						Transaction: tx,
+						PinRandom:   true,
+						RandomSeed:  []byte("0123456789abcdef0123456789abcdef"),
+						Statements: []*command.Statement{
+							{Sql: `INSERT INTO foo(id, r2) VALUES (1, random())`},
+							{
+								Sql:        `INSERT INTO foo(id, r3) VALUES (2, randomblob(?))`,
+								Parameters: []*command.Parameter{{Value: &command.Parameter_I{I: 16}}},
+							},
+							{Sql: `INSERT INTO foo(id) VALUES (3)`},
+						},
+					}
+					var responses []*command.ExecuteQueryResponse
+					var err error
+					if api == "execute" {
+						responses, err = db.Execute(req, false)
+					} else {
+						responses, err = db.Request(req, false)
+					}
+					if err != nil {
+						t.Fatalf("failed to %s: %s", api, err)
+					}
+					for j, r := range responses {
+						if r.GetE().GetError() != "" {
+							t.Fatalf("statement %d failed: %s", j, r.GetE().GetError())
+						}
+					}
+					foo[i] = asJSON(mustQuery(db, `SELECT id, r1, r2, hex(r3) FROM foo ORDER BY id`)[0].GetValues())
+					log[i] = asJSON(mustQuery(db, `SELECT id, r FROM log ORDER BY id`)[0].GetValues())
+
+					// The sequence runs on from one statement to the next, so no
+					// two rows were given the same value by the column default.
+					if exp, got := `[[3]]`, asJSON(mustQuery(db, `SELECT COUNT(DISTINCT r1) FROM foo`)[0].GetValues()); exp != got {
+						t.Fatalf("column default did not give each row its own value, expected %s, got %s", exp, got)
+					}
+				}
+				if foo[0] != foo[1] {
+					t.Fatalf("rows of foo differ between the databases:\n%s\n%s", foo[0], foo[1])
+				}
+				if log[0] != log[1] {
+					t.Fatalf("rows of log differ between the databases:\n%s\n%s", log[0], log[1])
+				}
+			})
+		}
+	}
+}
+
 func Test_DB_ExecuteMutationReturning(t *testing.T) {
 	db, _ := mustCreateOnDiskDatabaseWAL(t)
 	defer db.Close()

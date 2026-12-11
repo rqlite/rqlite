@@ -844,7 +844,7 @@ func Test_SingleNodeQueryTimeout(t *testing.T) {
 	}
 }
 
-func Test_SingleNodeRewriteRandom(t *testing.T) {
+func Test_SingleNodeRANDOM(t *testing.T) {
 	node := mustNewLeaderNode("leader1")
 	defer node.Deprovision()
 

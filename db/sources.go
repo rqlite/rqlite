@@ -30,6 +30,10 @@ type pool struct {
 	// nil if they were opened without one.
 	clock *sqlite3.ClockVFS
 
+	// seededRandom is whether the connections were opened with random
+	// functions which can be seeded.
+	seededRandom bool
+
 	mu        sync.Mutex
 	borrowers int // Includes acquisitions which are still waiting for a connection.
 	closed    bool
@@ -53,6 +57,7 @@ func (p *pool) acquire(ctx context.Context) (*Conn, error) {
 	}
 	c := newConn(conn, p.logger)
 	c.clock = p.clock
+	c.seededRandom = p.seededRandom
 	c.release = p.release
 	return c, nil
 }
@@ -157,7 +162,7 @@ func openWriter(cfg *ConnConfig, path string, wal bool, logger *log.Logger) (ret
 	sqlDB := sql.OpenDB(cfg.connector(dsn))
 	sqlDB.SetConnMaxLifetime(0)
 	sqlDB.SetMaxOpenConns(1) // Serialize writes on a single connection.
-	w := &writer{pool: pool{sqlDB: sqlDB, dsn: dsn, logger: logger, clock: clock}}
+	w := &writer{pool: pool{sqlDB: sqlDB, dsn: dsn, logger: logger, clock: clock, seededRandom: cfg.SeededRandom}}
 	defer func() {
 		if retErr != nil {
 			w.close()
@@ -214,7 +219,7 @@ func openReaderPool(cfg *ConnConfig, path string, wal bool, logger *log.Logger) 
 	sqlDB := sql.OpenDB(cfg.connector(dsn))
 	sqlDB.SetConnMaxIdleTime(30 * time.Second)
 	sqlDB.SetConnMaxLifetime(0)
-	return &readerPool{pool{sqlDB: sqlDB, dsn: dsn, logger: logger}}
+	return &readerPool{pool{sqlDB: sqlDB, dsn: dsn, logger: logger, seededRandom: cfg.SeededRandom}}
 }
 
 // setMaxConns sets the maximum number of read-only connections. See
