@@ -1391,6 +1391,13 @@ func normalizeRowParameters(row []any, types []string) ([]*command.Parameter, er
 		case time.Time:
 			rfc3339, err := val.MarshalText()
 			if err != nil {
+				// The driver can interpret an integer in a date column as Unix
+				// seconds even when that puts the year outside RFC 3339's range.
+				// In that case Unix() recovers the original SQLite integer.
+				if year := val.Year(); year < 0 || year > 9999 {
+					values[i] = &command.Parameter{Value: &command.Parameter_I{I: val.Unix()}}
+					continue
+				}
 				return nil, err
 			}
 			values[i] = &command.Parameter{

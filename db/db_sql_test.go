@@ -565,6 +565,29 @@ func Test_DB_SQLiteTimeTypes(t *testing.T) {
 	}
 }
 
+func Test_DB_SQLiteTimeIntegerOutOfRange(t *testing.T) {
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
+	defer db.Close()
+
+	mustExecute(db, "CREATE TABLE people(born DATETIME)")
+	mustExecute(db, "INSERT INTO people VALUES (1005436800000), (-487641600000)")
+
+	r, err := db.Execute(&command.Request{Statements: []*command.Statement{
+		{Sql: "INSERT INTO people VALUES (487641600000) RETURNING born", ForceQuery: true},
+	}}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := asJSON(r), `[{"columns":["born"],"types":["datetime"],"values":[[487641600000]]}]`; got != want {
+		t.Errorf("INSERT RETURNING got %s, want %s", got, want)
+	}
+
+	rows := mustQuery(db, "SELECT born FROM people ORDER BY rowid")
+	if got, want := asJSON(rows), `[{"columns":["born"],"types":["datetime"],"values":[["2001-11-11T00:00:00Z"],[-487641600000],[487641600000]]}]`; got != want {
+		t.Errorf("SELECT got %s, want %s", got, want)
+	}
+}
+
 func Test_DB_SQLiteRandomBlob(t *testing.T) {
 	db, _ := mustCreateOnDiskDatabaseWAL(t)
 	defer db.Close()
