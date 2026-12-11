@@ -5,6 +5,7 @@ This release significantly improves how rqlite handles SQL which uses [non-deter
 - [PR #3134](https://github.com/rqlite/rqlite/pull/3134): Make `RANDOM()` and `RANDOMBLOB()` deterministic by seeding SQLite's random functions during statement execution.
 
 ### Implementation changes and bug fixes
+- [PR #3139](https://github.com/rqlite/rqlite/pull/3139): Tighter detection of EXPLAIN and RETURNING.
 - [PR #3140](https://github.com/rqlite/rqlite/pull/3140): Upgrade dependencies.
 - [PR #3130](https://github.com/rqlite/rqlite/pull/3130): Add a field to Command proto for bytes-based seed value and seed it.
 - [PR #3132](https://github.com/rqlite/rqlite/pull/3132): SQL-format backups of a database with virtual tables can be loaded. Fixes issue [#3131](https://github.com/rqlite/rqlite/issues/3131). Thanks @JiaPengShang

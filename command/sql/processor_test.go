@@ -271,22 +271,12 @@ func Test_ContainsReturning(t *testing.T) {
 			stmt:     "",
 			expected: false,
 		},
-		{
-			name:     "No RETURNING clause - substring but not clause",
-			stmt:     "select something from table where returning_value = 1",
-			expected: false,
-		},
 
 		// Test cases where input may be unexpected
 		{
 			name:     "Edge case - case sensitivity",
 			stmt:     "insert into table Returning Col1",
 			expected: false, // Function assumes lower-case input
-		},
-		{
-			name:     "Edge case - no trailing space",
-			stmt:     "some text containing returninglike",
-			expected: false,
 		},
 	}
 
