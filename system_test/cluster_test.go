@@ -174,8 +174,7 @@ func Test_MultiNodeCluster(t *testing.T) {
 	}
 }
 
-// Test_MultiNodeClusterRANDOM tests operation of RANDOM() SQL rewriting. It checks that a rewritten
-// statement is sent to follower.
+// Test_MultiNodeClusterRANDOM tests that RANDOM() evaluates to the same value on every node.
 func Test_MultiNodeClusterRANDOM(t *testing.T) {
 	node1 := mustNewLeaderNode("leader1")
 	defer node1.Deprovision()
@@ -218,8 +217,8 @@ func Test_MultiNodeClusterRANDOM(t *testing.T) {
 		node1.Noop("some_id")
 	}
 
-	// Check that row is *exactly* the same on each node. This could only happen if RANDOM was
-	// rewritten by the Leader before committing to the Raft log.
+	// Check that row is *exactly* the same on each node. This could only happen if each node
+	// used the same seed when it executed the statement.
 	tFn := func() bool {
 		r1, err := node1.QueryNoneConsistency("SELECT * FROM foo")
 		if err != nil {
@@ -231,7 +230,9 @@ func Test_MultiNodeClusterRANDOM(t *testing.T) {
 		}
 		return r1 == r2
 	}
-	trueOrTimeout(tFn, 10*time.Second)
+	if !trueOrTimeout(tFn, 10*time.Second) {
+		t.Fatalf("row is not the same on each node")
+	}
 }
 
 // Test_MultiNodeCluster_TimeDate tests that a statement which reads the current

@@ -1502,9 +1502,10 @@ func (s *Service) queuedExecute(w http.ResponseWriter, r *http.Request, qp Query
 		}
 	}
 	if !qp.NoParse() {
-		// Time is not rewritten, as queued statements are always executed
-		// with the time they carry.
-		if err := sql.Process(stmts, !qp.NoRewriteRandom(), false); err != nil {
+		// Neither time nor random functions are rewritten, as queued
+		// statements are always executed with the time they carry, and with
+		// the seed of the request they end up in.
+		if err := sql.Process(stmts, false, false); err != nil {
 			http.Error(w, fmt.Sprintf("SQL rewrite: %s", err.Error()), http.StatusInternalServerError)
 			return
 		}
@@ -1564,9 +1565,10 @@ func (s *Service) execute(w http.ResponseWriter, r *http.Request, qp QueryParams
 	}
 	stats.Add(numExecuteStmtsRx, int64(len(stmts)))
 	if !qp.NoParse() {
-		// Time is not rewritten. The request instead asks for each statement
-		// to be executed with the time it carries.
-		if err := sql.Process(stmts, !qp.NoRewriteRandom(), false); err != nil {
+		// Neither time nor random functions are rewritten. The request
+		// instead asks for each statement to be executed with the time it
+		// carries, and for its seed to be used.
+		if err := sql.Process(stmts, false, false); err != nil {
 			http.Error(w, fmt.Sprintf("SQL rewrite: %s", err.Error()), http.StatusInternalServerError)
 			return
 		}
@@ -1739,9 +1741,10 @@ func (s *Service) handleRequest(w http.ResponseWriter, r *http.Request, qp Query
 	stats.Add(numRequestStmtsRx, int64(len(stmts)))
 
 	if !qp.NoParse() {
-		// Time is not rewritten. The request instead asks for each statement
-		// to be executed with the time it carries.
-		if err := sql.Process(stmts, !qp.NoRewriteRandom(), false); err != nil {
+		// Neither time nor random functions are rewritten. The request
+		// instead asks for each statement to be executed with the time it
+		// carries, and for its seed to be used.
+		if err := sql.Process(stmts, false, false); err != nil {
 			http.Error(w, fmt.Sprintf("SQL rewrite: %s", err.Error()), http.StatusInternalServerError)
 			return
 		}

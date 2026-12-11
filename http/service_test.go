@@ -754,8 +754,8 @@ func Test_WritesPinTime(t *testing.T) {
 }
 
 // Test_WritesSeedRandom tests that every request sent to /db/execute and
-// /db/request reaches the Store carrying a seed of its own, and asks for the
-// seed to be used unless told otherwise.
+// /db/request reaches the Store with its statements unmodified, carrying a
+// seed of its own, and asks for the seed to be used unless told otherwise.
 func Test_WritesSeedRandom(t *testing.T) {
 	var req *command.Request
 	m := &MockStore{leaderAddr: "foo:1234"}
@@ -776,8 +776,9 @@ func Test_WritesSeedRandom(t *testing.T) {
 	defer s.Close()
 	host := fmt.Sprintf("http://%s", s.Addr().String())
 
-	jsonBody := `["INSERT INTO foo(name) VALUES('fiona')"]`
-	textBody := `INSERT INTO foo(name) VALUES('fiona')`
+	const sql = `INSERT INTO foo VALUES(random(), randomblob(16))`
+	jsonBody := fmt.Sprintf(`[%q]`, sql)
+	textBody := sql
 
 	var lastSeed []byte
 	for _, tt := range []struct {
@@ -817,6 +818,9 @@ func Test_WritesSeedRandom(t *testing.T) {
 
 			if req == nil {
 				t.Fatalf("no request reached the Store")
+			}
+			if len(req.Statements) != 1 || req.Statements[0].Sql != sql {
+				t.Fatalf("statement was changed, exp %s, got %v", sql, req.Statements)
 			}
 			if req.PinRandom != tt.pinRandom {
 				t.Fatalf("wrong PinRandom on request, exp %t, got %t", tt.pinRandom, req.PinRandom)
