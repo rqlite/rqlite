@@ -210,6 +210,16 @@ func Test_MultiNode_LeaderObservations(t *testing.T) {
 func Test_MultiNodeSimple(t *testing.T) {
 	s0, ln := mustNewStore(t)
 	defer ln.Close()
+	s1, ln1 := mustNewStore(t)
+	defer ln1.Close()
+
+	// This test expects one leader and fixed commit indexes. Use Raft's
+	// default timeouts so a brief CI stall doesn't trigger an election.
+	for _, s := range []*Store{s0, s1} {
+		s.HeartbeatTimeout = 0
+		s.ElectionTimeout = 0
+		s.LeaderLeaseTimeout = 0
+	}
 
 	if err := s0.Open(); err != nil {
 		t.Fatalf("failed to open single-node store: %s", err.Error())
@@ -221,9 +231,6 @@ func Test_MultiNodeSimple(t *testing.T) {
 	if _, err := s0.WaitForLeader(10 * time.Second); err != nil {
 		t.Fatalf("Error waiting for leader: %s", err)
 	}
-
-	s1, ln1 := mustNewStore(t)
-	defer ln1.Close()
 
 	if err := s1.Open(); err != nil {
 		t.Fatalf("failed to open single-node store: %s", err.Error())
