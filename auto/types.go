@@ -1,8 +1,10 @@
 package auto
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"time"
 )
 
@@ -34,12 +36,27 @@ func (d Duration) MarshalJSON() ([]byte, error) {
 // UnmarshalJSON unmarshals the duration from a string or a float64
 func (d *Duration) UnmarshalJSON(b []byte) error {
 	var v any
-	if err := json.Unmarshal(b, &v); err != nil {
+
+	dec := json.NewDecoder(bytes.NewReader(b))
+	dec.UseNumber()
+	if err := dec.Decode(&v); err != nil {
 		return err
 	}
 	switch value := v.(type) {
-	case float64:
-		*d = Duration(time.Duration(value))
+	case json.Number:
+		if _, err := strconv.Atoi(string(value)); err == nil {
+			n, err := value.Int64()
+			if err != nil {
+				return err
+			}
+			*d = Duration(n)
+			break
+		}
+		n, err := value.Float64()
+		if err != nil || n < 1 || n >= 1<<63 {
+			return ErrInvalidInterval
+		}
+		*d = Duration(time.Duration(n))
 	case string:
 		tmp, err := time.ParseDuration(value)
 		if err != nil {
