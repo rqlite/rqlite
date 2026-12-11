@@ -1269,6 +1269,8 @@ func Test_MultiNodeJoinRemove(t *testing.T) {
 func Test_MultiNodeStepdown(t *testing.T) {
 	s0, ln0 := mustNewStore(t)
 	defer ln0.Close()
+	// Raft uses the outgoing leader's election timeout as the transfer deadline.
+	s0.ElectionTimeout = 10 * time.Second
 	if err := s0.Open(); err != nil {
 		t.Fatalf("failed to open single-node store: %s", err.Error())
 	}
