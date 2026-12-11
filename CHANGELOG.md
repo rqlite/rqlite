@@ -1,4 +1,7 @@
-## v10.9.2 (unreleased)
+## v10.10.0 (unreleased)
+### New features
+- [PR #3134](https://github.com/rqlite/rqlite/pull/3134): Make `RANDOM()` and `RANDOMBLOB()` deterministic by seeding SQLite's random functions during statement execution.
+
 ### Implementation changes and bug fixes
 - [PR #3130](https://github.com/rqlite/rqlite/pull/3130): Add a field to Command proto for bytes-based seed value and seed it.
 - [PR #3133](https://github.com/rqlite/rqlite/pull/3133): Upgrade to SQLite driver v1.60.
