@@ -203,13 +203,17 @@ type Config struct {
 }
 
 // NewConfig returns a configuration which opens the writer and the readers
-// with the same connection policy, except that the readers cannot attach
-// other database files.
+// with the same connection policy, with two exceptions. The readers cannot
+// attach other database files, and only the writer has random functions
+// which can be seeded.
 func NewConfig(cfg ConnConfig, wal bool) *Config {
+	writerCfg := cfg
+	writerCfg.SeededRandom = true
 	readerCfg := cfg
 	readerCfg.DisableAttach = true
+	readerCfg.SeededRandom = false
 	return &Config{
-		Writer:  cfg,
+		Writer:  writerCfg,
 		Readers: readerCfg,
 		WAL:     wal,
 	}
