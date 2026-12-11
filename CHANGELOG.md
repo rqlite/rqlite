@@ -6,6 +6,7 @@ This release significantly improves how rqlite handles SQL which uses [non-deter
 
 ### Implementation changes and bug fixes
 - [PR #3130](https://github.com/rqlite/rqlite/pull/3130): Add a field to Command proto for bytes-based seed value and seed it.
+- [PR #3132](https://github.com/rqlite/rqlite/pull/3132): SQL-format backups of a database with virtual tables, such as FTS5 and R*Tree tables, can be loaded. Fixes issue [#3131](https://github.com/rqlite/rqlite/issues/3131). Thanks @JiaPengShang
 - [PR #3133](https://github.com/rqlite/rqlite/pull/3133): Upgrade to SQLite driver v1.60.
 - [PR #3136](https://github.com/rqlite/rqlite/pull/3136): Encode SQLite REAL infinities in HTTP query results. Fixes issue [#3135](https://github.com/rqlite/rqlite/issues/3135). Thanks @Twiink
 

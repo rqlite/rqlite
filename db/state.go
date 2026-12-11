@@ -590,8 +590,10 @@ func ReplayWAL(path string, wals []string, deleteMode bool) error {
 // DumpTablesReq returns a command.Request that will dump the schema of the
 // given tables, or all tables if none are specified. Table names are matched
 // regardless of case, as SQLite matches them, and as the indexes and triggers
-// of the tables are matched. This form protects against SQL injection by using
-// parameterized queries.
+// of the tables are matched. A virtual table keeps its data in shadow tables,
+// each named for the virtual table followed by an underscore and a suffix, so
+// when a virtual table is given its shadow tables are dumped with it. This form
+// protects against SQL injection by using parameterized queries.
 //
 // The returned object does not have the Transaction flag set.
 func DumpTablesReq(tables ...string) *command.Request {
@@ -612,15 +614,24 @@ func DumpTablesReq(tables ...string) *command.Request {
 	// the comparison of that stored name with the requested names
 	// case-insensitive, so the requested names are matched the same way SQLite
 	// matches them in a statement.
-	var sb strings.Builder
-	sb.WriteString(`SELECT "name", "type", "sql" FROM sqlite_master WHERE "sql" NOT NULL AND type='table' AND name COLLATE NOCASE IN (`)
+	//
+	// The names are numbered parameters, since each is used twice: once to
+	// match a table, and once to match the virtual table a shadow table
+	// belongs to.
+	var names strings.Builder
 	for i := range tables {
 		if i > 0 {
-			sb.WriteString(", ")
+			names.WriteString(", ")
 		}
-		sb.WriteString("?")
+		fmt.Fprintf(&names, "?%d", i+1)
 	}
-	sb.WriteString(") ORDER BY name")
+
+	var sb strings.Builder
+	sb.WriteString(`SELECT "name", "type", "sql" FROM sqlite_master AS o WHERE "sql" NOT NULL AND type='table' AND (name COLLATE NOCASE IN (`)
+	sb.WriteString(names.String())
+	sb.WriteString(`) OR EXISTS (SELECT 1 FROM sqlite_master AS v WHERE v.name COLLATE NOCASE IN (`)
+	sb.WriteString(names.String())
+	sb.WriteString(`) AND v.sql LIKE 'CREATE VIRTUAL TABLE%' AND substr(o.name, 1, length(v.name)+1) = v.name || '_')) ORDER BY name`)
 
 	parameters := make([]*command.Parameter, len(tables))
 	for i, table := range tables {

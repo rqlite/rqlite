@@ -641,8 +641,17 @@ func (c *Conn) Request(ctx context.Context, req *command.Request, xTime bool) (e
 // This function can be called when changes to the database are in flight.
 // It returns the number of bytes written to w, even when it returns an error.
 //
+// A virtual table keeps its data in ordinary tables of its own, its shadow
+// tables, and CREATE VIRTUAL TABLE both creates those tables and puts rows in
+// them. The dump carries the shadow tables and their data like any other
+// table, so it must not also carry a CREATE VIRTUAL TABLE statement to run, nor
+// the rows read from the virtual table itself: loading it would then create
+// and fill the shadow tables twice, and fail. Instead the dump adds the virtual
+// table directly to the schema table, which is how the sqlite3 shell dumps one.
+//
 // When table names are given, the dump carries those tables and their data, plus
-// the indexes and triggers that belong to them. Views are written out as they
+// the indexes and triggers that belong to them. A virtual table brings its
+// shadow tables with it. Views are written out as they
 // are, filtered or not, so a view that reads from a table the dump does not
 // carry is created but cannot be queried. The dump itself still loads, since
 // SQLite resolves the tables a view reads from when the view is used, not when it
@@ -686,6 +695,7 @@ func (c *Conn) Dump(w io.Writer, tableNames ...string) (n int, retErr error) {
 		return 0, err
 	}
 	row := rows[0]
+	writableSchema := false
 	for _, v := range row.Values {
 		table := v.Parameters[0].GetS()
 
@@ -696,6 +706,22 @@ func (c *Conn) Dump(w io.Writer, tableNames ...string) (n int, retErr error) {
 		} else if table == "sqlite_stat1" {
 			stmt = `ANALYZE "sqlite_master";`
 		} else if strings.HasPrefix(table, "sqlite_") {
+			continue
+		} else if sql := v.Parameters[2].GetS(); strings.HasPrefix(sql, "CREATE VIRTUAL TABLE") {
+			// SQLite always stores the statement of a virtual table starting
+			// with these words, however it was written when the table was created.
+			if !writableSchema {
+				if _, err := cw.Write([]byte("PRAGMA writable_schema=ON;\n")); err != nil {
+					return 0, err
+				}
+				writableSchema = true
+			}
+			quote := func(s string) string { return strings.ReplaceAll(s, "'", "''") }
+			if _, err := cw.Write(fmt.Appendf(nil,
+				"INSERT INTO sqlite_schema(type,name,tbl_name,rootpage,sql)VALUES('table','%s','%s',0,'%s');\n",
+				quote(table), quote(table), quote(sql))); err != nil {
+				return 0, err
+			}
 			continue
 		} else {
 			stmt = v.Parameters[2].GetS()
@@ -739,6 +765,16 @@ func (c *Conn) Dump(w io.Writer, tableNames ...string) (n int, retErr error) {
 	}
 	for _, o := range objs.Filter(tableNames) {
 		if _, err := cw.Write(fmt.Appendf(nil, "%s;\n", o.sql)); err != nil {
+			return 0, err
+		}
+	}
+
+	if writableSchema {
+		// The sqlite3 shell writes OFF here, which leaves the connection
+		// that loads the dump unable to find the virtual tables until the
+		// database is next opened. RESET also stops writes to the schema
+		// table, and makes that connection read the schema again.
+		if _, err := cw.Write([]byte("PRAGMA writable_schema=RESET;\n")); err != nil {
 			return 0, err
 		}
 	}

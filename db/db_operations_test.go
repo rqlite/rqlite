@@ -1531,6 +1531,59 @@ func Test_DB_DumpSelectedTables_Case(t *testing.T) {
 	}
 }
 
+// Test_DB_DumpVirtualTable tests that a dump of a database holding a virtual
+// table loads into an empty database, and that the virtual table can then be
+// searched and written to. It does so for a dump of the whole database, and
+// for a dump of the virtual table alone.
+func Test_DB_DumpVirtualTable(t *testing.T) {
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
+	defer db.Close()
+
+	mustExecute(db, `CREATE VIRTUAL TABLE docs USING fts5(body)`)
+	mustExecute(db, `INSERT INTO docs(body) VALUES('hello raft')`)
+
+	tests := []struct {
+		name   string
+		tables []string
+	}{
+		{"full dump", nil},
+		{"virtual table only", []string{"docs"}},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf strings.Builder
+			if _, err := db.Dump(&buf, tc.tables...); err != nil {
+				t.Fatalf("dump: %s", err.Error())
+			}
+
+			newDB, _ := mustCreateOnDiskDatabaseWAL(t)
+			defer newDB.Close()
+
+			resps, err := newDB.ExecuteStringStmt(buf.String())
+			if err != nil {
+				t.Fatalf("loading dump: %s", err.Error())
+			}
+			for _, r := range resps {
+				if r.GetE().GetError() != "" {
+					t.Fatalf("loading dump: %s\ndump:\n%s", r.GetE().GetError(), buf.String())
+				}
+			}
+
+			rows := mustQuery(newDB, `SELECT rowid, body FROM docs WHERE docs MATCH 'raft'`)
+			if exp, got := `[{"columns":["rowid","body"],"types":["integer","text"],"values":[[1,"hello raft"]]}]`, asJSON(rows); exp != got {
+				t.Fatalf("search of loaded virtual table: got %s, want %s", got, exp)
+			}
+
+			mustExecute(newDB, `INSERT INTO docs(body) VALUES('hello sqlite')`)
+			rows = mustQuery(newDB, `SELECT rowid, body FROM docs WHERE docs MATCH 'hello' ORDER BY rowid`)
+			if exp, got := `[{"columns":["rowid","body"],"types":["integer","text"],"values":[[1,"hello raft"],[2,"hello sqlite"]]}]`, asJSON(rows); exp != got {
+				t.Fatalf("search of loaded virtual table after insert: got %s, want %s", got, exp)
+			}
+		})
+	}
+}
+
 // mustCreateDumpSchemaFixture creates a database holding three tables, an index
 // and a trigger per table, and a view.
 func mustCreateDumpSchemaFixture(t *testing.T) (*DB, string) {
