@@ -16,6 +16,10 @@ import (
 	"github.com/rqlite/rqlite/v10/internal/progress"
 )
 
+// ErrInvalidRandomSeed is returned when a request asks for its seed to be
+// used, and the seed is not the length a seed must be.
+var ErrInvalidRandomSeed = errors.New("invalid random seed")
+
 // Conn is one connection to the database, and the unit of work: every
 // statement runs on a connection, and a connection runs one thing at a time.
 // Whether a connection can write is fixed when it is opened. Close returns
@@ -28,6 +32,11 @@ type Conn struct {
 	// connection. It is nil if that time cannot be set, which is the case
 	// for every read-only connection.
 	clock *sqlite3.ClockVFS
+
+	// seededRandom is whether the random values SQLite generates on this
+	// connection can be fixed by a seed. It is false for every read-only
+	// connection.
+	seededRandom bool
 
 	release   func() error
 	closeOnce sync.Once
@@ -49,6 +58,44 @@ func (c *Conn) Close() error {
 	return c.closeErr
 }
 
+// randomSeed returns the seed of the request as the array a connection is
+// seeded with. A request carries its seed as bytes, which can be of any
+// length, so this is the one place the length has to be checked as the
+// request is executed. From here on the compiler checks it.
+func randomSeed(req *command.Request) ([sqlite3.RandomSeedSize]byte, error) {
+	if len(req.RandomSeed) != sqlite3.RandomSeedSize {
+		return [sqlite3.RandomSeedSize]byte{}, fmt.Errorf("%w: length is %d bytes, must be %d",
+			ErrInvalidRandomSeed, len(req.RandomSeed), sqlite3.RandomSeedSize)
+	}
+	return [sqlite3.RandomSeedSize]byte(req.RandomSeed), nil
+}
+
+// seedRandom sets the seed for the values random() and randomblob() return
+// on this connection, and starts their sequence afresh. The seed remains in
+// place until unseedRandom is called.
+func (c *Conn) seedRandom(seed [sqlite3.RandomSeedSize]byte) error {
+	err := c.conn.Raw(func(driverConn any) error {
+		return driverConn.(*sqlite3.SQLiteConn).SeedRandom(seed)
+	})
+	if err != nil {
+		// The other nodes may well have set the seed, so the request must
+		// not fail here as if it had failed on every node.
+		return &FatalError{err: fmt.Errorf("failed to set random seed: %w", err)}
+	}
+	return nil
+}
+
+// unseedRandom removes the seed, so random() and randomblob() return real
+// random values on this connection again.
+func (c *Conn) unseedRandom() {
+	err := c.conn.Raw(func(driverConn any) error {
+		return driverConn.(*sqlite3.SQLiteConn).UnseedRandom()
+	})
+	if err != nil {
+		c.logger.Printf("failed to remove random seed: %s", err)
+	}
+}
+
 type execerQueryer interface {
 	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
 	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
@@ -68,6 +115,20 @@ func (c *Conn) Execute(ctx context.Context, req *command.Request, xTime bool) (a
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, time.Duration(req.DbTimeout))
 		defer cancel()
+	}
+
+	// The seed is set once for the whole request, so the random values
+	// SQLite generates run as one sequence through every statement, and
+	// through the commit if there is one.
+	if req.PinRandom && len(req.RandomSeed) != 0 && c.seededRandom {
+		seed, err := randomSeed(req)
+		if err != nil {
+			return nil, err
+		}
+		if err := c.seedRandom(seed); err != nil {
+			return nil, err
+		}
+		defer c.unseedRandom()
 	}
 
 	eqer := execerQueryer(c.conn)
@@ -474,6 +535,20 @@ func (c *Conn) Request(ctx context.Context, req *command.Request, xTime bool) (e
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, time.Duration(req.DbTimeout))
 		defer cancel()
+	}
+
+	// The seed is set once for the whole request, so the random values
+	// SQLite generates run as one sequence through every statement, and
+	// through the commit if there is one.
+	if req.PinRandom && len(req.RandomSeed) != 0 && c.seededRandom {
+		seed, err := randomSeed(req)
+		if err != nil {
+			return nil, err
+		}
+		if err := c.seedRandom(seed); err != nil {
+			return nil, err
+		}
+		defer c.unseedRandom()
 	}
 
 	var err error

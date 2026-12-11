@@ -647,7 +647,6 @@ type Statement struct {
 	ForceStall    bool                   `protobuf:"varint,4,opt,name=force_stall,json=forceStall,proto3" json:"force_stall,omitempty"`
 	SqlExplain    bool                   `protobuf:"varint,5,opt,name=sql_explain,json=sqlExplain,proto3" json:"sql_explain,omitempty"`
 	Timestamp     *Timestamp             `protobuf:"bytes,6,opt,name=timestamp,proto3" json:"timestamp,omitempty"`
-	Seed          []byte                 `protobuf:"bytes,7,opt,name=seed,proto3" json:"seed,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -724,13 +723,6 @@ func (x *Statement) GetTimestamp() *Timestamp {
 	return nil
 }
 
-func (x *Statement) GetSeed() []byte {
-	if x != nil {
-		return x.Seed
-	}
-	return nil
-}
-
 type Request struct {
 	state           protoimpl.MessageState `protogen:"open.v1"`
 	Transaction     bool                   `protobuf:"varint,1,opt,name=transaction,proto3" json:"transaction,omitempty"`
@@ -739,6 +731,8 @@ type Request struct {
 	RollbackOnError bool                   `protobuf:"varint,4,opt,name=rollback_on_error,json=rollbackOnError,proto3" json:"rollback_on_error,omitempty"`
 	QualifyColumns  bool                   `protobuf:"varint,5,opt,name=qualify_columns,json=qualifyColumns,proto3" json:"qualify_columns,omitempty"`
 	PinTime         bool                   `protobuf:"varint,6,opt,name=pin_time,json=pinTime,proto3" json:"pin_time,omitempty"`
+	RandomSeed      []byte                 `protobuf:"bytes,7,opt,name=random_seed,json=randomSeed,proto3" json:"random_seed,omitempty"`
+	PinRandom       bool                   `protobuf:"varint,8,opt,name=pin_random,json=pinRandom,proto3" json:"pin_random,omitempty"`
 	unknownFields   protoimpl.UnknownFields
 	sizeCache       protoimpl.SizeCache
 }
@@ -811,6 +805,20 @@ func (x *Request) GetQualifyColumns() bool {
 func (x *Request) GetPinTime() bool {
 	if x != nil {
 		return x.PinTime
+	}
+	return false
+}
+
+func (x *Request) GetRandomSeed() []byte {
+	if x != nil {
+		return x.RandomSeed
+	}
+	return nil
+}
+
+func (x *Request) GetPinRandom() bool {
+	if x != nil {
+		return x.PinRandom
 	}
 	return false
 }
@@ -2462,7 +2470,7 @@ const file_command_proto_rawDesc = "" +
 	"\x01y\x18\x04 \x01(\fH\x00R\x01y\x12\x0e\n" +
 	"\x01s\x18\x05 \x01(\tH\x00R\x01s\x12\x12\n" +
 	"\x04name\x18\x06 \x01(\tR\x04nameB\a\n" +
-	"\x05value\"\xfa\x01\n" +
+	"\x05value\"\xe6\x01\n" +
 	"\tStatement\x12\x10\n" +
 	"\x03sql\x18\x01 \x01(\tR\x03sql\x122\n" +
 	"\n" +
@@ -2474,8 +2482,7 @@ const file_command_proto_rawDesc = "" +
 	"forceStall\x12\x1f\n" +
 	"\vsql_explain\x18\x05 \x01(\bR\n" +
 	"sqlExplain\x120\n" +
-	"\ttimestamp\x18\x06 \x01(\v2\x12.command.TimestampR\ttimestamp\x12\x12\n" +
-	"\x04seed\x18\a \x01(\fR\x04seed\"\xee\x01\n" +
+	"\ttimestamp\x18\x06 \x01(\v2\x12.command.TimestampR\ttimestamp\"\xae\x02\n" +
 	"\aRequest\x12 \n" +
 	"\vtransaction\x18\x01 \x01(\bR\vtransaction\x122\n" +
 	"\n" +
@@ -2485,7 +2492,11 @@ const file_command_proto_rawDesc = "" +
 	"db_timeout\x18\x03 \x01(\x03R\tdbTimeout\x12*\n" +
 	"\x11rollback_on_error\x18\x04 \x01(\bR\x0frollbackOnError\x12'\n" +
 	"\x0fqualify_columns\x18\x05 \x01(\bR\x0equalifyColumns\x12\x19\n" +
-	"\bpin_time\x18\x06 \x01(\bR\apinTime\"\x81\x02\n" +
+	"\bpin_time\x18\x06 \x01(\bR\apinTime\x12\x1f\n" +
+	"\vrandom_seed\x18\a \x01(\fR\n" +
+	"randomSeed\x12\x1d\n" +
+	"\n" +
+	"pin_random\x18\b \x01(\bR\tpinRandom\"\x81\x02\n" +
 	"\fQueryRequest\x12*\n" +
 	"\arequest\x18\x01 \x01(\v2\x10.command.RequestR\arequest\x12\x18\n" +
 	"\atimings\x18\x02 \x01(\bR\atimings\x12/\n" +

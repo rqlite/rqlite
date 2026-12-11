@@ -43,7 +43,6 @@ message Statement {
 	bool force_stall = 4;
 	bool sql_explain = 5;
 	Timestamp timestamp = 6;
-	bytes seed = 7;
 }
 
 message Request {
@@ -53,6 +52,8 @@ message Request {
 	bool rollback_on_error = 4;
 	bool qualify_columns = 5;
 	bool pin_time = 6;
+	bytes random_seed = 7;
+	bool pin_random = 8;
 }
 
 enum ConsistencyLevel {

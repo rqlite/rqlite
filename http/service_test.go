@@ -753,6 +753,90 @@ func Test_WritesPinTime(t *testing.T) {
 	}
 }
 
+// Test_WritesSeedRandom tests that every request sent to /db/execute and
+// /db/request reaches the Store with its statements unmodified, carrying a
+// seed of its own, and asks for the seed to be used unless told otherwise.
+func Test_WritesSeedRandom(t *testing.T) {
+	var req *command.Request
+	m := &MockStore{leaderAddr: "foo:1234"}
+	m.executeFn = func(er *command.ExecuteRequest) ([]*command.ExecuteQueryResponse, uint64, error) {
+		req = er.Request
+		return nil, 0, nil
+	}
+	m.requestFn = func(eqr *command.ExecuteQueryRequest) ([]*command.ExecuteQueryResponse, uint64, uint64, error) {
+		req = eqr.Request
+		return nil, 0, 0, nil
+	}
+	c := &mockClusterService{}
+
+	s := New("127.0.0.1:0", m, c, proxy.New(m, c), nil)
+	if err := s.Start(); err != nil {
+		t.Fatalf("failed to start service")
+	}
+	defer s.Close()
+	host := fmt.Sprintf("http://%s", s.Addr().String())
+
+	const sql = `INSERT INTO foo VALUES(random(), randomblob(16))`
+	jsonBody := fmt.Sprintf(`[%q]`, sql)
+	textBody := sql
+
+	var lastSeed []byte
+	for _, tt := range []struct {
+		path        string
+		contentType string
+		pinRandom   bool
+	}{
+		{"/db/execute", "application/json", true},
+		{"/db/execute?norwrandom", "application/json", false},
+		{"/db/execute?noparse", "application/json", true},
+		{"/db/execute?noparse&norwrandom", "application/json", false},
+		{"/db/execute", "text/plain", true},
+		{"/db/execute?norwrandom", "text/plain", false},
+		// Queued requests are always seeded.
+		{"/db/execute?queue&wait", "application/json", true},
+		{"/db/execute?queue&wait&norwrandom", "application/json", true},
+		{"/db/request", "application/json", true},
+		{"/db/request?norwrandom", "application/json", false},
+		{"/db/request?noparse", "application/json", true},
+		{"/db/request?noparse&norwrandom", "application/json", false},
+	} {
+		t.Run(tt.path+" "+tt.contentType, func(t *testing.T) {
+			body := jsonBody
+			if tt.contentType == "text/plain" {
+				body = textBody
+			}
+
+			req = nil
+			resp, err := http.Post(host+tt.path, tt.contentType, strings.NewReader(body))
+			if err != nil {
+				t.Fatalf("failed to make request: %s", err)
+			}
+			resp.Body.Close()
+			if resp.StatusCode != http.StatusOK {
+				t.Fatalf("failed to get expected StatusOK, got %d", resp.StatusCode)
+			}
+
+			if req == nil {
+				t.Fatalf("no request reached the Store")
+			}
+			if len(req.Statements) != 1 || req.Statements[0].Sql != sql {
+				t.Fatalf("statement was changed, exp %s, got %v", sql, req.Statements)
+			}
+			if req.PinRandom != tt.pinRandom {
+				t.Fatalf("wrong PinRandom on request, exp %t, got %t", tt.pinRandom, req.PinRandom)
+			}
+			// The request carries a seed whether or not it is to be used.
+			if len(req.RandomSeed) != 32 {
+				t.Fatalf("wrong seed length on request, exp 32, got %d", len(req.RandomSeed))
+			}
+			if bytes.Equal(req.RandomSeed, lastSeed) {
+				t.Fatalf("request has the same seed as the request before it")
+			}
+			lastSeed = req.RandomSeed
+		})
+	}
+}
+
 func Test_QueryTimeBehaviorUnchanged(t *testing.T) {
 	const query = "SELECT datetime('now', 'subsec')"
 	for _, level := range []string{"none", "weak", "linearizable", "strong", "auto"} {
@@ -775,6 +859,9 @@ func Test_QueryTimeBehaviorUnchanged(t *testing.T) {
 				}
 				if got.Request.PinTime {
 					t.Fatal("/db/query enabled time pinning")
+				}
+				if got.Request.PinRandom {
+					t.Fatal("/db/query enabled random seeding")
 				}
 				stmt := got.Request.Statements[0]
 				if stmt.GetTimestamp().GetUnixNano() == 0 {
@@ -1027,6 +1114,14 @@ func Test_LoadOK(t *testing.T) {
 		t.Fatalf("request does not ask for the time to be pinned")
 	}
 
+	// The request also carries a seed, and asks for it to be used.
+	if len(req.RandomSeed) != 32 {
+		t.Fatalf("wrong seed length on request, exp 32, got %d", len(req.RandomSeed))
+	}
+	if !req.PinRandom {
+		t.Fatalf("request does not ask for the seed to be used")
+	}
+
 	// The request does not ask for it if told not to.
 	resp, err = client.Post(host+"/db/load?norwtime", "application/octet-stream", strings.NewReader("SELECT"))
 	if err != nil {
@@ -1038,6 +1133,18 @@ func Test_LoadOK(t *testing.T) {
 	}
 	if req.PinTime {
 		t.Fatalf("request asks for the time to be pinned though told not to")
+	}
+
+	resp, err = client.Post(host+"/db/load?norwrandom", "application/octet-stream", strings.NewReader("SELECT"))
+	if err != nil {
+		t.Fatalf("failed to make load request")
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("failed to get expected StatusOK for load, got %d, %s", resp.StatusCode, mustReadBody(t, resp))
+	}
+	if req.PinRandom {
+		t.Fatalf("request asks for the seed to be used though told not to")
 	}
 }
 
