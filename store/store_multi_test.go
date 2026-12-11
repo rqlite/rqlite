@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"expvar"
+	"net"
 	"path/filepath"
 	"reflect"
 	"sort"
@@ -1074,7 +1075,17 @@ func Test_MultiNodeSnapshot_BlockedSnapshot(t *testing.T) {
 }
 
 func Test_MultiNodeDBAppliedIndex(t *testing.T) {
-	s0, ln0 := mustNewStore(t)
+	// This test expects s0 to stay leader throughout. Use Raft's default
+	// timeouts so a brief CI stall doesn't trigger an election.
+	newStore := func() (*Store, net.Listener) {
+		s, ln := mustNewStore(t)
+		s.HeartbeatTimeout = 0
+		s.ElectionTimeout = 0
+		s.LeaderLeaseTimeout = 0
+		return s, ln
+	}
+
+	s0, ln0 := newStore()
 	defer ln0.Close()
 	if err := s0.Open(); err != nil {
 		t.Fatalf("failed to open single-node store: %s", err.Error())
@@ -1088,7 +1099,7 @@ func Test_MultiNodeDBAppliedIndex(t *testing.T) {
 	}
 
 	// Join a second node to the first.
-	s1, ln1 := mustNewStore(t)
+	s1, ln1 := newStore()
 	defer ln1.Close()
 	if err := s1.Open(); err != nil {
 		t.Fatalf("failed to open single-node store: %s", err.Error())
@@ -1128,7 +1139,7 @@ func Test_MultiNodeDBAppliedIndex(t *testing.T) {
 
 	// Create a third node, make sure it joins the cluster, and check that the DBAppliedIndex
 	// is correct.
-	s2, ln2 := mustNewStore(t)
+	s2, ln2 := newStore()
 	defer ln2.Close()
 	if err := s2.Open(); err != nil {
 		t.Fatalf("failed to open single-node store: %s", err.Error())
@@ -1153,7 +1164,7 @@ func Test_MultiNodeDBAppliedIndex(t *testing.T) {
 	if err := s0.Snapshot(1); err != nil {
 		t.Fatalf("failed to snapshot single-node store: %s", err.Error())
 	}
-	s3, ln3 := mustNewStore(t)
+	s3, ln3 := newStore()
 	defer ln3.Close()
 	if err := s3.Open(); err != nil {
 		t.Fatalf("failed to open single-node store: %s", err.Error())
