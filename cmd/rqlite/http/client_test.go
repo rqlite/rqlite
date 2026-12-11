@@ -119,7 +119,7 @@ func TestClient_BasicAuthIsForwarded(t *testing.T) {
 	mockAuth := func(request *http.Request) bool {
 		user, pass, ok := request.BasicAuth()
 		if ok {
-			if user == "john" && pass == "doe" {
+			if user == "john" && pass == "p:a:ss" {
 				return true
 			}
 		}
@@ -147,18 +147,20 @@ func TestClient_BasicAuthIsForwarded(t *testing.T) {
 
 	u1, _ := url.Parse(node1.URL)
 	u2, _ := url.Parse(node2.URL)
-	client := NewClient(httpClient, []string{u1.Host, u2.Host}, WithBasicAuth("john:wrongpassword"))
+	client := NewClient(httpClient, []string{u1.Host, u2.Host}, WithBasicAuth("john", "p:a:ss"))
 
 	res, err := client.Query(&url.URL{
 		Path: "/",
 	})
 
 	if err != nil {
-		t.Errorf("unexpected error")
+		t.Fatal(err)
 	}
 
-	if res.StatusCode != http.StatusUnauthorized {
-		t.Errorf("expected unauthorized status")
+	defer res.Body.Close()
+
+	if res.StatusCode != http.StatusOK {
+		t.Errorf("expected successful authenticated request")
 	}
 }
 
