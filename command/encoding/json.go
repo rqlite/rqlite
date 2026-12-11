@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 
 	"github.com/rqlite/rqlite/v10/command/proto"
@@ -276,7 +277,16 @@ func NewValuesFromQueryValues(dest [][]any, v []*proto.Values, bytesAsArray bool
 			case *proto.Parameter_I:
 				rowValues[p] = w.I
 			case *proto.Parameter_D:
-				rowValues[p] = w.D
+				// JSON cannot represent SQLite REAL infinities as numbers.
+				// Use the same string values as the CDC encoder.
+				switch {
+				case math.IsInf(w.D, 1):
+					rowValues[p] = "Infinity"
+				case math.IsInf(w.D, -1):
+					rowValues[p] = "-Infinity"
+				default:
+					rowValues[p] = w.D
+				}
 			case *proto.Parameter_B:
 				rowValues[p] = w.B
 			case *proto.Parameter_Y:
