@@ -1391,12 +1391,20 @@ func normalizeRowParameters(row []any, types []string) ([]*command.Parameter, er
 		case time.Time:
 			rfc3339, err := val.MarshalText()
 			if err != nil {
-				return nil, err
-			}
-			values[i] = &command.Parameter{
-				Value: &command.Parameter_S{
-					S: string(rfc3339),
-				},
+				// A time can't be formatted if its year is outside 0-9999.
+				// The driver only returns such a time for an integer it read
+				// as Unix seconds, so return that integer, as it was stored.
+				values[i] = &command.Parameter{
+					Value: &command.Parameter_I{
+						I: val.Unix(),
+					},
+				}
+			} else {
+				values[i] = &command.Parameter{
+					Value: &command.Parameter_S{
+						S: string(rfc3339),
+					},
+				}
 			}
 		case nil:
 			continue

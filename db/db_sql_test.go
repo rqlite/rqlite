@@ -563,6 +563,22 @@ func Test_DB_SQLiteTimeTypes(t *testing.T) {
 	if exp, got := `[{"columns":["d","ts","dt"],"types":["date","timestamp","datetime"],"values":[["2004-02-14T00:00:00Z","2004-02-14T07:15:00Z","2021-10-22T19:39:32.016087Z"]]}]`, asJSON(r); exp != got {
 		t.Fatalf("unexpected results for query, expected %s, got %s", exp, got)
 	}
+
+	// Integers are read as Unix timestamps. The third is a time in 1985 in
+	// milliseconds, which is read as seconds, giving a year past 9999. It
+	// can't be formatted as a time so is returned as the integer stored.
+	_, err = db.ExecuteStringStmt(`INSERT INTO foo(d, ts, dt) VALUES(1005436800, 1005436800000, 487641600000)`)
+	if err != nil {
+		t.Fatalf("failed to insert record: %s", err.Error())
+	}
+
+	r, err = db.QueryStringStmt("SELECT d, ts, dt FROM foo")
+	if err != nil {
+		t.Fatalf("failed to query table: %s", err.Error())
+	}
+	if exp, got := `[{"columns":["d","ts","dt"],"types":["date","timestamp","datetime"],"values":[["2004-02-14T00:00:00Z","2004-02-14T07:15:00Z","2021-10-22T19:39:32.016087Z"],["2001-11-11T00:00:00Z","2001-11-11T00:00:00Z",487641600000]]}]`, asJSON(r); exp != got {
+		t.Fatalf("unexpected results for query, expected %s, got %s", exp, got)
+	}
 }
 
 func Test_DB_SQLiteRandomBlob(t *testing.T) {
