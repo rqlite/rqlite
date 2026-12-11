@@ -5,6 +5,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/tls"
 	"encoding/json"
 	"errors"
@@ -204,6 +205,10 @@ const (
 
 	// Default timeout for linearizable reads.
 	defaultLinearTimeout = 10 * time.Second
+
+	// seedLength is the length in bytes of the seed a Request carries for
+	// the random values generated while it is executed.
+	seedLength = 32
 
 	// VersionHTTPHeader is the HTTP header key for the version.
 	VersionHTTPHeader = "X-RQLITE-VERSION"
@@ -927,13 +932,16 @@ func (s *Service) handleLoad(w http.ResponseWriter, r *http.Request, qp QueryPar
 	} else {
 		// No JSON structure expected for this API, just a bunch of SQL statements.
 		queries := []string{string(b)}
-		er, err := executeRequestFromStrings(queries, qp.Timings(), false)
+		seed, err := newSeed()
 		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
+			http.Error(w, fmt.Sprintf("random seed generation: %s", err.Error()), http.StatusInternalServerError)
 			return
 		}
+		er := executeRequestFromStrings(queries, qp.Timings(), false)
 		er.Request.RollbackOnError = true
 		er.Request.PinTime = !qp.NoRewriteTime()
+		er.Request.RandomSeed = seed
+		er.Request.PinRandom = !qp.NoRewriteRandom()
 
 		response, _, addr, resultsErr := s.proxy.Execute(r.Context(), er, makeCredentials(r),
 			qp.Timeout(defaultTimeout), qp.Retries(0), qp.Redirect())
@@ -1546,12 +1554,7 @@ func (s *Service) execute(w http.ResponseWriter, r *http.Request, qp QueryParams
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		stmt, err := newStatement(string(body))
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		stmts = []*proto.Statement{stmt}
+		stmts = []*proto.Statement{newStatement(string(body))}
 	} else {
 		stmts, err = ParseRequest(r.Body)
 		if err != nil {
@@ -1569,6 +1572,12 @@ func (s *Service) execute(w http.ResponseWriter, r *http.Request, qp QueryParams
 		}
 	}
 
+	seed, err := newSeed()
+	if err != nil {
+		http.Error(w, fmt.Sprintf("random seed generation: %s", err.Error()), http.StatusInternalServerError)
+		return
+	}
+
 	// No database timeout is set, even if one was requested. Every node must
 	// reach the same result when it applies a write, and a timeout would let
 	// a slow node fail a write which the other nodes complete.
@@ -1577,6 +1586,8 @@ func (s *Service) execute(w http.ResponseWriter, r *http.Request, qp QueryParams
 			Transaction: qp.Tx(),
 			Statements:  stmts,
 			PinTime:     !qp.NoRewriteTime(),
+			RandomSeed:  seed,
+			PinRandom:   !qp.NoRewriteRandom(),
 		},
 		Timings: qp.Timings(),
 	}
@@ -1741,6 +1752,11 @@ func (s *Service) handleRequest(w http.ResponseWriter, r *http.Request, qp Query
 	resp.Results.BlobsAsArrays = qp.BlobArray()
 	resp.Results.Errors = qp.Errors()
 
+	seed, err := newSeed()
+	if err != nil {
+		http.Error(w, fmt.Sprintf("random seed generation: %s", err.Error()), http.StatusInternalServerError)
+		return
+	}
 	eqr := &proto.ExecuteQueryRequest{
 		Request: &proto.Request{
 			Transaction:    qp.Tx(),
@@ -1748,6 +1764,8 @@ func (s *Service) handleRequest(w http.ResponseWriter, r *http.Request, qp Query
 			DbTimeout:      int64(qp.DBTimeout(0)),
 			QualifyColumns: qp.QualifyColumns(),
 			PinTime:        !qp.NoRewriteTime(),
+			RandomSeed:     seed,
+			PinRandom:      !qp.NoRewriteRandom(),
 		},
 		Timings:             qp.Timings(),
 		Level:               qp.Level(),
@@ -1967,11 +1985,17 @@ func (s *Service) runQueue() {
 		case <-s.closeCh:
 			return
 		case req := <-s.stmtQueue.C:
+			seed, seedErr := newSeed()
+			if seedErr != nil {
+				s.logger.Fatalf("failed to generate random seed: %s", seedErr)
+			}
 			er := &proto.ExecuteRequest{
 				Request: &proto.Request{
 					Statements:  req.Objects,
 					Transaction: s.DefaultQueueTx,
 					PinTime:     true,
+					RandomSeed:  seed,
+					PinRandom:   true,
 				},
 			}
 			stats.Add(numQueuedExecutionsStmtsRx, int64(len(req.Objects)))
@@ -2185,14 +2209,10 @@ func kubernetesHint() bool {
 }
 
 // executeRequestFromStrings converts a slice of strings into a proto.ExecuteRequest.
-func executeRequestFromStrings(s []string, timings, tx bool) (*proto.ExecuteRequest, error) {
+func executeRequestFromStrings(s []string, timings, tx bool) *proto.ExecuteRequest {
 	stmts := make([]*proto.Statement, len(s))
 	for i := range s {
-		stmt, err := newStatement(s[i])
-		if err != nil {
-			return nil, err
-		}
-		stmts[i] = stmt
+		stmts[i] = newStatement(s[i])
 	}
 	return &proto.ExecuteRequest{
 		Request: &proto.Request{
@@ -2200,7 +2220,17 @@ func executeRequestFromStrings(s []string, timings, tx bool) (*proto.ExecuteRequ
 			Transaction: tx,
 		},
 		Timings: timings,
-	}, nil
+	}
+}
+
+// newSeed returns a seed for the random values generated while one Request
+// is executed.
+func newSeed() ([]byte, error) {
+	seed := make([]byte, seedLength)
+	if _, err := rand.Read(seed); err != nil {
+		return nil, err
+	}
+	return seed, nil
 }
 
 func makeCredentials(r *http.Request) *clstrPB.Credentials {
