@@ -6,6 +6,7 @@ This release significantly improves how rqlite handles SQL which uses [non-deter
 
 ### Implementation changes and bug fixes
 - [PR #3130](https://github.com/rqlite/rqlite/pull/3130): Add a field to Command proto for bytes-based seed value and seed it.
+- [PR #3141](https://github.com/rqlite/rqlite/pull/3141): Preserve exact integer nanoseconds in JSON-formatted duration.
 - [PR #3132](https://github.com/rqlite/rqlite/pull/3132): SQL-format backups of a database with virtual tables can be loaded. Fixes issue [#3131](https://github.com/rqlite/rqlite/issues/3131). Thanks @JiaPengShang
 - [PR #3133](https://github.com/rqlite/rqlite/pull/3133): Upgrade to SQLite driver v1.60.
 - [PR #3128](https://github.com/rqlite/rqlite/pull/3128): Allow colons in Basic Auth passwords. Thanks  @1akashkalita
