@@ -207,7 +207,8 @@ const (
 	defaultLinearTimeout = 10 * time.Second
 
 	// seedLength is the length in bytes of the seed a Request carries for
-	// the random values generated while it is executed.
+	// the random values generated while it is executed. The values are
+	// generated from the seed using ChaCha20, which takes a 32-byte key.
 	seedLength = 32
 
 	// VersionHTTPHeader is the HTTP header key for the version.

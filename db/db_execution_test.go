@@ -752,7 +752,7 @@ func Test_DB_Request_RandomNotSeeded(t *testing.T) {
 				t.Fatalf("failed to request: %s", err)
 			}
 			if got := asJSON(responses[0].GetQ().GetValues()); got == `[["`+zeroSeedBlob1+`"]]` {
-				t.Fatalf("request was seeded, got %s", got)
+				t.Fatalf("request was incorrectly seeded, got %s", got)
 			}
 		})
 	}
@@ -775,7 +775,7 @@ func Test_DB_Query_RandomNotSeeded(t *testing.T) {
 		t.Fatalf("failed to query: %s", err)
 	}
 	if got := asJSON(rows[0].GetValues()); got == `[["`+zeroSeedBlob1+`"]]` {
-		t.Fatalf("query was seeded, got %s", got)
+		t.Fatalf("query was incorrectly seeded, got %s", got)
 	}
 }
 
@@ -822,6 +822,9 @@ func Test_DB_SeededRandom_SeedRemoved(t *testing.T) {
 
 // Test_DB_SeededRandom_InvalidSeed tests that a request which asks for a
 // seed of the wrong length to be used fails, and runs none of its statements.
+// Inside this package a seed is an array, so a seed of the wrong length does
+// not compile. But a request carries its seed as bytes, of any length, and
+// this is the check made when those bytes are turned into a seed.
 func Test_DB_SeededRandom_InvalidSeed(t *testing.T) {
 	for _, api := range []string{"execute", "request"} {
 		t.Run(api, func(t *testing.T) {

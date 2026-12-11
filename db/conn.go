@@ -16,6 +16,10 @@ import (
 	"github.com/rqlite/rqlite/v10/internal/progress"
 )
 
+// ErrInvalidRandomSeed is returned when a request asks for its seed to be
+// used, and the seed is not the length a seed must be.
+var ErrInvalidRandomSeed = errors.New("invalid random seed")
+
 // Conn is one connection to the database, and the unit of work: every
 // statement runs on a connection, and a connection runs one thing at a time.
 // Whether a connection can write is fixed when it is opened. Close returns
@@ -54,19 +58,24 @@ func (c *Conn) Close() error {
 	return c.closeErr
 }
 
-// ErrInvalidRandomSeed is returned when a request asks for its seed to be
-// used, and the seed is not the length a seed must be.
-var ErrInvalidRandomSeed = errors.New("invalid random seed")
+// randomSeed returns the seed of the request as the array a connection is
+// seeded with. A request carries its seed as bytes, which can be of any
+// length, so this is the one place the length has to be checked as the
+// request is executed. From here on the compiler checks it.
+func randomSeed(req *command.Request) ([sqlite3.RandomSeedSize]byte, error) {
+	if len(req.RandomSeed) != sqlite3.RandomSeedSize {
+		return [sqlite3.RandomSeedSize]byte{}, fmt.Errorf("%w: length is %d bytes, must be %d",
+			ErrInvalidRandomSeed, len(req.RandomSeed), sqlite3.RandomSeedSize)
+	}
+	return [sqlite3.RandomSeedSize]byte(req.RandomSeed), nil
+}
 
 // seedRandom sets the seed for the values random() and randomblob() return
 // on this connection, and starts their sequence afresh. The seed remains in
 // place until unseedRandom is called.
-func (c *Conn) seedRandom(seed []byte) error {
-	if len(seed) != sqlite3.RandomSeedSize {
-		return fmt.Errorf("%w: length is %d bytes, must be %d", ErrInvalidRandomSeed, len(seed), sqlite3.RandomSeedSize)
-	}
+func (c *Conn) seedRandom(seed [sqlite3.RandomSeedSize]byte) error {
 	err := c.conn.Raw(func(driverConn any) error {
-		return driverConn.(*sqlite3.SQLiteConn).SeedRandom([sqlite3.RandomSeedSize]byte(seed))
+		return driverConn.(*sqlite3.SQLiteConn).SeedRandom(seed)
 	})
 	if err != nil {
 		// The other nodes may well have set the seed, so the request must
@@ -112,7 +121,11 @@ func (c *Conn) Execute(ctx context.Context, req *command.Request, xTime bool) (a
 	// SQLite generates run as one sequence through every statement, and
 	// through the commit if there is one.
 	if req.PinRandom && len(req.RandomSeed) != 0 && c.seededRandom {
-		if err := c.seedRandom(req.RandomSeed); err != nil {
+		seed, err := randomSeed(req)
+		if err != nil {
+			return nil, err
+		}
+		if err := c.seedRandom(seed); err != nil {
 			return nil, err
 		}
 		defer c.unseedRandom()
@@ -528,7 +541,11 @@ func (c *Conn) Request(ctx context.Context, req *command.Request, xTime bool) (e
 	// SQLite generates run as one sequence through every statement, and
 	// through the commit if there is one.
 	if req.PinRandom && len(req.RandomSeed) != 0 && c.seededRandom {
-		if err := c.seedRandom(req.RandomSeed); err != nil {
+		seed, err := randomSeed(req)
+		if err != nil {
+			return nil, err
+		}
+		if err := c.seedRandom(seed); err != nil {
 			return nil, err
 		}
 		defer c.unseedRandom()

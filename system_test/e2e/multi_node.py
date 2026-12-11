@@ -984,6 +984,10 @@ RANDOMS = [
   # The length passed as a parameter.
   ("hex(randomblob(?))", [16]),
   ("hex(randomblob(:n))", {'n': 16}),
+  # The length worked out by an expression, with and without a parameter.
+  ("hex(randomblob(2*8))", None),
+  ("hex(randomblob(?*8))", [2]),
+  ("hex(randomblob(:n*8))", {'n': 2}),
 ]
 
 class TestEndToEndRandomFunctions(unittest.TestCase):
