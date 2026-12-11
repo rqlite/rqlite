@@ -958,6 +958,40 @@ func Test_SingleNode_RETURNING(t *testing.T) {
 	}
 }
 
+func Test_SingleNode_NonFiniteRealResults(t *testing.T) {
+	node := mustNewLeaderNode("node1")
+	defer node.Deprovision()
+
+	if _, err := node.Execute(`CREATE TABLE samples (value REAL)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := node.Execute(`INSERT INTO samples VALUES (-1e999), (1.25), (NULL)`); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("returning", func(t *testing.T) {
+		got, err := node.Execute(`INSERT INTO samples VALUES (1e308 * 10) RETURNING value`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		const want = `{"results":[{"columns":["value"],"types":["real"],"values":[["Infinity"]]}]}`
+		if got != want {
+			t.Fatalf("expected %s, got %s", want, got)
+		}
+	})
+
+	t.Run("query", func(t *testing.T) {
+		got, err := node.Query(`SELECT value FROM samples ORDER BY rowid`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		const want = `{"results":[{"columns":["value"],"types":["real"],"values":[["-Infinity"],[1.25],[null],["Infinity"]]}]}`
+		if got != want {
+			t.Fatalf("expected %s, got %s", want, got)
+		}
+	})
+}
+
 func Test_SingleNode_RETURNING_KeywordAsIdent(t *testing.T) {
 	node := mustNewLeaderNode("leader1")
 	defer node.Deprovision()
