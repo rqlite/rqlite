@@ -1492,7 +1492,7 @@ func Test_MetricsHistory(t *testing.T) {
 	query := url.Values{"at": {"2026-12-12T13:00:01.000000123+01:00"}}
 	for _, tc := range []struct{ path, want string }{
 		{"/metrics/history", `{"id":"node-2","values":[` + firstJSON + "," + secondJSON + `]}`},
-		{"/metrics/history?" + query.Encode(), `{"id":"node-2","values":` + firstJSON + `}`},
+		{"/metrics/history?" + query.Encode(), `{"id":"node-2","values":[` + firstJSON + `]}`},
 	} {
 		req := httptest.NewRequest(http.MethodGet, tc.path, nil)
 		req.SetBasicAuth("reader", "pass")
@@ -1521,6 +1521,7 @@ func Test_MetricsHistoryEmptyAndErrors(t *testing.T) {
 		status int
 	}{
 		{"empty", http.MethodGet, "/metrics/history", empty, http.StatusOK},
+		{"nil slice", http.MethodGet, "/metrics/history", &mockHistoryReader{nodeID: "node-1"}, http.StatusOK},
 		{"reserved parent path", http.MethodGet, "/metrics", empty, http.StatusNotFound},
 		{"no matching sample", http.MethodGet, "/metrics/history?at=2026-12-12T00:00:00Z", empty, http.StatusNotFound},
 		{"empty timestamp", http.MethodGet, "/metrics/history?at=", empty, http.StatusBadRequest},

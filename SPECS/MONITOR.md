@@ -36,7 +36,7 @@ To see how the query count changed over the retained window, run
 curl -sS http://localhost:4001/metrics/history | jq '.values[] | [.timestamp, .values.http.queries]'
 ```
 
-Supply `?at=<RFC3339 timestamp>` to retrieve the newest retained sample at or before a time. The response contains the same `id`, and `values` holds a single sample object with its actual collection timestamp. Fractional seconds are supported. Both forms accept `?pretty` for indented JSON.
+Supply `?at=<RFC3339 timestamp>` to retrieve the newest retained sample at or before a time. The `values` array contains one sample with its actual collection timestamp. Fractional seconds are supported. Both forms accept `?pretty` for indented JSON.
 
 ```sh
 curl -sSG http://localhost:4001/metrics/history --data-urlencode 'at=2026-12-12T12:00:00Z'

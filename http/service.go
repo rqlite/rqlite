@@ -1908,7 +1908,7 @@ func (s *Service) handleMetricsHistory(w http.ResponseWriter, r *http.Request, q
 		return
 	}
 
-	var data any
+	var samples []monitor.Sample
 	if at, ok := qp["at"]; ok {
 		t, err := time.Parse(time.RFC3339Nano, at)
 		if err != nil {
@@ -1920,9 +1920,12 @@ func (s *Service) handleMetricsHistory(w http.ResponseWriter, r *http.Request, q
 			http.Error(w, "no retained sample at or before the requested time", http.StatusNotFound)
 			return
 		}
-		data = sample
+		samples = []monitor.Sample{sample}
 	} else {
-		data = s.History.All()
+		samples = s.History.All()
+		if samples == nil {
+			samples = []monitor.Sample{}
+		}
 	}
 
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -1930,7 +1933,7 @@ func (s *Service) handleMetricsHistory(w http.ResponseWriter, r *http.Request, q
 	if qp.Pretty() {
 		enc.SetIndent("", "    ")
 	}
-	if err := enc.Encode(map[string]any{"id": s.History.NodeID(), "values": data}); err != nil {
+	if err := enc.Encode(map[string]any{"id": s.History.NodeID(), "values": samples}); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 	}
 }
