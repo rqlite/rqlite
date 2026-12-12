@@ -10,7 +10,9 @@ Within that array, each sample has a UTC `timestamp` marking the start of one co
 | `values.raft` | Local Raft `role`, `term`, `commit_index`, and `applied_index`. |
 | `values.store` | Store metrics from `/debug/vars`, including `num_snapshots` and `fsm_apply_duration_us`. |
 | `values.db` | SQLite metrics from `/debug/vars`, including `queries`, `executions`, and `checkpoint_duration_ms`. |
-| `values.runtime` | `num_goroutine`, `num_cpu`, `GOMAXPROCS`, and Go memory and GC statistics under `memstats` (for example, `HeapAlloc` and `NumGC`). |
+| `values.runtime` | `num_goroutine`, `num_cpu`, `GOMAXPROCS`, and selected Go memory and GC statistics under `memstats`. |
+
+The runtime sampler reads eight scalar values from Go's `runtime/metrics` package. The `memstats` fields are `HeapAlloc`, `HeapObjects`, `HeapReleased`, `NextGC`, `NumGC`, `StackInuse`, `Sys`, and `TotalAlloc`. For detailed GC pause and allocation size data, request `/debug/vars?key=memstats` on demand.
 
 The local commit index minus the applied index measures how many committed log entries Raft has yet to send to the FSM. The applied index can advance before SQLite finishes processing an entry. Before the store opens, a sample records `errors.raft` and retains the other sources.
 
@@ -24,7 +26,7 @@ For example, the entry for `store.fsm_apply_duration_us` is
 {"type":"gauge","unit":"us","description":"Time spent applying the most recent log entry in the rqlite FSM."}
 ```
 
-A `counter` accumulates since process start. Compute a rate from differences between samples and their timestamps, treating resets and missing samples as gaps. A `gauge` is a sampled level or last measurement. An `info` field holds descriptive state or structured runtime diagnostics. Units describe the stored value (for example, `By` for bytes, `ms` for milliseconds and `1` for a ratio). An empty unit denotes a plain count, index, or descriptive value. The OTLP expvar exporter uses these same definitions for matching metrics.
+A `counter` accumulates since process start. Compute a rate from differences between samples and their timestamps, treating resets and missing samples as gaps. A `gauge` is a sampled level or last measurement. An `info` field holds descriptive state such as the Raft role. Units describe the stored value (for example, `By` for bytes, `ms` for milliseconds and `1` for a ratio). An empty unit denotes a plain count, index, or descriptive value. The OTLP expvar exporter uses these same definitions for matching metrics.
 
 ## Reading samples
 

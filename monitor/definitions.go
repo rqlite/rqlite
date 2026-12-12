@@ -3,7 +3,7 @@ package monitor
 import "maps"
 
 // Metric types used by the history API. Info covers descriptive values
-// such as the Raft role and Go's structured memory diagnostics.
+// such as the Raft role.
 const (
 	Counter = "counter"
 	Gauge   = "gauge"
@@ -101,41 +101,17 @@ var definitions = map[string]Definition{
 	"raft.role":          {Info, "", "Local Raft role: Follower, Candidate, Leader, or Shutdown."},
 	"raft.term":          {Gauge, "", "Current election term as observed by this node."},
 
-	"runtime.GOMAXPROCS":             {Gauge, "", "Maximum number of CPUs that may execute Go code simultaneously."},
-	"runtime.memstats.Alloc":         {Gauge, "By", "Bytes in allocated Go heap objects, identical to HeapAlloc."},
-	"runtime.memstats.BuckHashSys":   {Gauge, "By", "Memory used for profiling bucket hash tables."},
-	"runtime.memstats.BySize":        {Info, "", "Heap size classes with maximum object size in bytes and cumulative object allocation and free counts."},
-	"runtime.memstats.DebugGC":       {Info, "", "Unused Go runtime debug flag."},
-	"runtime.memstats.EnableGC":      {Info, "", "Go runtime compatibility flag, always true."},
-	"runtime.memstats.Frees":         {Counter, "", "Go heap objects freed since process start."},
-	"runtime.memstats.GCCPUFraction": {Gauge, "1", "Fraction of available Go CPU time spent in garbage collection since process start."},
-	"runtime.memstats.GCSys":         {Gauge, "By", "Memory used for Go garbage collection metadata."},
-	"runtime.memstats.HeapAlloc":     {Gauge, "By", "Bytes in allocated Go heap objects, including unreachable objects awaiting collection."},
-	"runtime.memstats.HeapIdle":      {Gauge, "By", "Heap memory in idle spans."},
-	"runtime.memstats.HeapInuse":     {Gauge, "By", "Heap memory in spans containing at least one object."},
-	"runtime.memstats.HeapObjects":   {Gauge, "", "Number of allocated Go heap objects."},
-	"runtime.memstats.HeapReleased":  {Gauge, "By", "Physical memory returned to the OS from idle heap spans."},
-	"runtime.memstats.HeapSys":       {Gauge, "By", "Virtual memory obtained from the OS for the Go heap."},
-	"runtime.memstats.LastGC":        {Gauge, "ns", "Unix timestamp of the end of the most recent garbage collection, in nanoseconds."},
-	"runtime.memstats.Lookups":       {Counter, "", "Pointer lookups recorded by the Go runtime."},
-	"runtime.memstats.MCacheInuse":   {Gauge, "By", "Memory used for allocated Go thread-cache structures."},
-	"runtime.memstats.MCacheSys":     {Gauge, "By", "Memory obtained from the OS for Go thread-cache structures."},
-	"runtime.memstats.MSpanInuse":    {Gauge, "By", "Memory used for allocated Go span metadata."},
-	"runtime.memstats.MSpanSys":      {Gauge, "By", "Memory obtained from the OS for Go span metadata."},
-	"runtime.memstats.Mallocs":       {Counter, "", "Go heap objects allocated since process start."},
-	"runtime.memstats.NextGC":        {Gauge, "By", "Target heap size for the next garbage collection."},
-	"runtime.memstats.NumForcedGC":   {Counter, "", "Garbage collection cycles explicitly requested through runtime.GC."},
-	"runtime.memstats.NumGC":         {Counter, "", "Completed Go garbage collection cycles."},
-	"runtime.memstats.OtherSys":      {Gauge, "By", "Memory used for miscellaneous off-heap Go runtime allocations."},
-	"runtime.memstats.PauseEnd":      {Info, "ns", "Circular buffer of Unix timestamps for the last pause end in each recent GC cycle."},
-	"runtime.memstats.PauseNs":       {Info, "ns", "Circular buffer of total stop-the-world pause time per recent GC cycle, indexed by cycle number."},
-	"runtime.memstats.PauseTotalNs":  {Counter, "ns", "Total time spent in stop-the-world garbage collection pauses since process start."},
-	"runtime.memstats.StackInuse":    {Gauge, "By", "Memory in stack spans."},
-	"runtime.memstats.StackSys":      {Gauge, "By", "Memory obtained from the OS for stack spans and the OS thread stacks accounted for by Go."},
-	"runtime.memstats.Sys":           {Gauge, "By", "Memory obtained from the OS by the Go runtime, including reserved virtual memory."},
-	"runtime.memstats.TotalAlloc":    {Counter, "By", "Heap bytes allocated since process start, including objects subsequently freed."},
-	"runtime.num_cpu":                {Gauge, "", "Logical CPUs available to the Go process at startup."},
-	"runtime.num_goroutine":          {Gauge, "", "Goroutines currently in the process."},
+	"runtime.GOMAXPROCS":            {Gauge, "", "Maximum number of CPUs that may execute Go code simultaneously."},
+	"runtime.memstats.HeapAlloc":    {Gauge, "By", "Bytes in allocated Go heap objects, including unreachable objects awaiting collection."},
+	"runtime.memstats.HeapObjects":  {Gauge, "", "Number of allocated Go heap objects."},
+	"runtime.memstats.HeapReleased": {Gauge, "By", "Physical memory returned to the OS from idle heap spans."},
+	"runtime.memstats.NextGC":       {Gauge, "By", "Target heap size for the next garbage collection."},
+	"runtime.memstats.NumGC":        {Counter, "", "Completed Go garbage collection cycles."},
+	"runtime.memstats.StackInuse":   {Gauge, "By", "Memory in stack spans."},
+	"runtime.memstats.Sys":          {Gauge, "By", "Memory obtained from the OS by the Go runtime, including reserved virtual memory."},
+	"runtime.memstats.TotalAlloc":   {Counter, "By", "Heap bytes allocated since process start, including objects subsequently freed."},
+	"runtime.num_cpu":               {Gauge, "", "Logical CPUs available to the Go process at startup."},
+	"runtime.num_goroutine":         {Gauge, "", "Goroutines currently in the process."},
 
 	"store.auto_optimize_duration":         {Gauge, "ms", "Duration of the most recently timed automatic SQLite optimization."},
 	"store.auto_vacuum_duration":           {Gauge, "ms", "Duration of the most recently timed automatic SQLite vacuum."},

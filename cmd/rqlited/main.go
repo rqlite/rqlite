@@ -367,7 +367,7 @@ func startMetricsService(ctx context.Context, cfg monitor.Config, str *store.Sto
 	}
 	for name, stats := range map[string]func() (map[string]any, error){
 		"http":    httpd.ExpvarStats,
-		"runtime": runtimeStats,
+		"runtime": monitor.RuntimeStats,
 		"raft":    str.RaftStats,
 		"store":   store.ExpvarStats,
 		"db":      db.ExpvarStats,
@@ -384,17 +384,6 @@ func startMetricsService(ctx context.Context, cfg monitor.Config, str *store.Sto
 		}
 	}()
 	return mon, done, nil
-}
-
-func runtimeStats() (map[string]any, error) {
-	var mem runtime.MemStats
-	runtime.ReadMemStats(&mem)
-	return map[string]any{
-		"num_goroutine": runtime.NumGoroutine(),
-		"num_cpu":       runtime.NumCPU(),
-		"GOMAXPROCS":    runtime.GOMAXPROCS(0),
-		"memstats":      mem,
-	}, nil
 }
 
 func startOTLPMetrics(cfg *Config) (*otlp.Service, error) {
