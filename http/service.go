@@ -200,6 +200,8 @@ const (
 	numRequestStmtsRx                 = "request_stmts_rx"
 	numReadyz                         = "num_readyz"
 	numStatus                         = "num_status"
+	numMetricsHistory                 = "num_metrics_history"
+	numMetricsMetadata                = "num_metrics_metadata"
 	numBackups                        = "backups"
 	numLoad                           = "loads"
 	numBoot                           = "boot"
@@ -285,6 +287,8 @@ func ResetStats() {
 	stats.Add(numRequestStmtsRx, 0)
 	stats.Add(numReadyz, 0)
 	stats.Add(numStatus, 0)
+	stats.Add(numMetricsHistory, 0)
+	stats.Add(numMetricsMetadata, 0)
 	stats.Add(numBackups, 0)
 	stats.Add(numLoad, 0)
 	stats.Add(numBoot, 0)
@@ -563,8 +567,10 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == "/licenses":
 		s.handleLicenses(w, r, params)
 	case r.URL.Path == "/metrics/metadata":
+		stats.Add(numMetricsMetadata, 1)
 		s.handleMetricsMetadata(w, r, params)
 	case r.URL.Path == "/metrics/history":
+		stats.Add(numMetricsHistory, 1)
 		s.handleMetricsHistory(w, r, params)
 	case r.URL.Path == "/debug/vars":
 		s.handleExpvar(w, r, params)

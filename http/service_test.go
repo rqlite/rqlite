@@ -1418,6 +1418,38 @@ func Test_getSubJSON_RejectsTrailingData(t *testing.T) {
 	}
 }
 
+func Test_MetricsRequestCounters(t *testing.T) {
+	s := New("", nil, nil, nil, nil)
+	s.History = &mockHistoryReader{nodeID: "node-1"}
+	for _, tc := range []struct{ path, counter string }{
+		{"/metrics/history", numMetricsHistory},
+		{"/metrics/metadata", numMetricsMetadata},
+	} {
+		before, err := ExpvarStats()
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, httptest.NewRequest(http.MethodGet, tc.path, nil))
+		if w.Code != http.StatusOK {
+			t.Fatalf("%s returned %d", tc.path, w.Code)
+		}
+		after, err := ExpvarStats()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, key := range []string{numMetricsHistory, numMetricsMetadata} {
+			want := before[key].(int64)
+			if key == tc.counter {
+				want++
+			}
+			if after[key] != want {
+				t.Errorf("after %s, %s = %v, want %d", tc.path, key, after[key], want)
+			}
+		}
+	}
+}
+
 func Test_MetricsMetadata(t *testing.T) {
 	s := New("", nil, nil, nil, &mockCredentialStore{aaFunc: func(_, _, perm string) bool {
 		return perm == auth.PermStatus
@@ -1433,6 +1465,8 @@ func Test_MetricsMetadata(t *testing.T) {
 	}
 	for path, want := range map[string]monitor.Definition{
 		"http.queries":                {Type: "counter"},
+		"http.num_metrics_history":    {Type: "counter"},
+		"http.num_metrics_metadata":   {Type: "counter"},
 		"db.checkpoint_duration_ms":   {Type: "gauge", Unit: "ms"},
 		"store.fsm_apply_duration_us": {Type: "gauge", Unit: "us"},
 		"raft.role":                   {Type: "info"},
