@@ -233,7 +233,7 @@ func main() {
 	// We want to start the HTTP server as soon as possible, so the node is responsive and external
 	// systems can see that it's running. We still have to open the Store though, so the node won't
 	// be able to do much until that happens however.
-	httpServ, err := startHTTPService(cfg, str, clstrClient, credStr, pxy)
+	httpServ, err := startHTTPService(cfg, str, clstrClient, credStr, pxy, mon.History())
 	if err != nil {
 		log.Fatalf("failed to start HTTP server: %s", err.Error())
 	}
@@ -526,13 +526,14 @@ func createDiscoService(cfg *Config, str *store.Store) (*disco.Service, error) {
 	return disco.NewService(c, str, disco.VoterSuffrage(!cfg.RaftNonVoter)), nil
 }
 
-func startHTTPService(cfg *Config, str *store.Store, cltr *cluster.Client, credStr *auth.CredentialsStore, pxy *proxy.Proxy) (*httpd.Service, error) {
+func startHTTPService(cfg *Config, str *store.Store, cltr *cluster.Client, credStr *auth.CredentialsStore, pxy *proxy.Proxy, history httpd.HistoryReader) (*httpd.Service, error) {
 	// Create HTTP server and load authentication information.
 	var cs httpd.CredentialStore
 	if credStr != nil {
 		cs = credStr
 	}
 	s := httpd.New(cfg.HTTPAddr, str, cltr, pxy, cs)
+	s.History = history
 
 	s.CACertFile = cfg.HTTPx509CACert
 	s.CertFile = cfg.HTTPx509Cert

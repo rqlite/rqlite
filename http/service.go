@@ -340,6 +340,8 @@ type Service struct {
 
 	BuildInfo map[string]any
 
+	History HistoryReader // Local sample history. Set before Start.
+
 	EnablePprof bool // Whether pprof information is served over HTTP.
 
 	logger *log.Logger
@@ -556,6 +558,8 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.handleReadyz(w, r, params)
 	case r.URL.Path == "/licenses":
 		s.handleLicenses(w, r, params)
+	case r.URL.Path == "/debug/history":
+		s.handleHistory(w, r, params)
 	case r.URL.Path == "/debug/vars":
 		s.handleExpvar(w, r, params)
 	case strings.HasPrefix(r.URL.Path, "/debug/pprof"):
