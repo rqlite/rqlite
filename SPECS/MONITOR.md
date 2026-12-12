@@ -1,8 +1,8 @@
 # Node metrics
 
-`GET /metrics` returns this node's retained samples as a JSON array, oldest first. Each node collects its first sample at startup and samples every 10 seconds. It keeps up to 90 samples from the past 15 minutes in memory. Restarting a node starts a new history. When authentication is enabled, reading history requires the `status` permission.
+`GET /metrics` returns a JSON object with the collecting node's Raft ID in `id` and an array of retained samples in `values`, oldest first. Each node collects its first sample at startup and samples every 10 seconds. It keeps up to 90 samples from the past 15 minutes in memory. Restarting a node starts a new history. When authentication is enabled, reading history requires the `status` permission.
 
-Each sample has a UTC `timestamp` marking the start of one collection pass across all sources. If a source fails, its error message appears in `errors` under the source name.
+Within that array, each sample has a UTC `timestamp` marking the start of one collection pass across all sources. If a source fails, its error message appears in `errors` under the source name.
 
 | Source | Values |
 | --- | --- |
@@ -14,13 +14,13 @@ Each sample has a UTC `timestamp` marking the start of one collection pass acros
 To see how the query count changed over the retained window, run
 
 ```sh
-curl -sS http://localhost:4001/metrics | jq '.[] | [.timestamp, .values.http.queries]'
+curl -sS http://localhost:4001/metrics | jq '.values[] | [.timestamp, .values.http.queries]'
 ```
 
-Supply `?at=<RFC3339 timestamp>` to retrieve the newest retained sample at or before a time. The response is one sample object with its actual collection timestamp. Fractional seconds are supported. Both forms accept `?pretty` for indented JSON.
+Supply `?at=<RFC3339 timestamp>` to retrieve the newest retained sample at or before a time. The response contains the same `id`, and `values` holds a single sample object with its actual collection timestamp. Fractional seconds are supported. Both forms accept `?pretty` for indented JSON.
 
 ```sh
 curl -sSG http://localhost:4001/metrics --data-urlencode 'at=2026-12-12T12:00:00Z'
 ```
 
-An empty history returns `[]` for the full window. A lookup before the earliest retained sample returns HTTP 404. An invalid timestamp returns HTTP 400.
+A node whose ID is `node-1` returns `{"id":"node-1","values":[]}` when its history is empty. A lookup before the earliest retained sample returns HTTP 404. An invalid timestamp returns HTTP 400.

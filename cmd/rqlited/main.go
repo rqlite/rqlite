@@ -212,7 +212,7 @@ func main() {
 	pxy := proxy.New(str, clstrClient)
 	pxy.SetAPIAddr(cfg.HTTPAdv)
 
-	mon, monitorDone, err := startMetricsService(mainCtx, monitor.Config{})
+	mon, monitorDone, err := startMetricsService(mainCtx, monitor.Config{NodeID: cfg.NodeID})
 	if err != nil {
 		log.Fatalf("failed to start metrics service: %s", err)
 	}
@@ -222,7 +222,7 @@ func main() {
 	// We want to start the HTTP server as soon as possible, so the node is responsive and external
 	// systems can see that it's running. We still have to open the Store though, so the node won't
 	// be able to do much until that happens however.
-	httpServ, err := startHTTPService(cfg, str, clstrClient, credStr, pxy, mon.Store())
+	httpServ, err := startHTTPService(cfg, str, clstrClient, credStr, pxy, mon)
 	if err != nil {
 		log.Fatalf("failed to start HTTP server: %s", err.Error())
 	}

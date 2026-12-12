@@ -13,8 +13,10 @@ import (
 // DefaultInterval is the time between collection passes.
 const DefaultInterval = 10 * time.Second
 
-// Config controls collection and retention. Zero values select defaults.
+// Config identifies the node and controls collection and retention.
+// Zero interval and retention limits select their defaults.
 type Config struct {
+	NodeID   string
 	Interval time.Duration
 	Capacity int
 	MaxAge   time.Duration
@@ -27,6 +29,7 @@ type source struct {
 
 // Service periodically collects data from registered sources into a Store.
 type Service struct {
+	nodeID   string
 	store    *Store
 	interval time.Duration
 	running  atomic.Bool
@@ -47,7 +50,22 @@ func NewService(cfg Config) (*Service, error) {
 	if err != nil {
 		return nil, err
 	}
-	return &Service{store: store, interval: cfg.Interval}, nil
+	return &Service{nodeID: cfg.NodeID, store: store, interval: cfg.Interval}, nil
+}
+
+// NodeID returns the ID of the node that collected the samples.
+func (s *Service) NodeID() string {
+	return s.nodeID
+}
+
+// All returns this node's retained samples, oldest first.
+func (s *Service) All() []Sample {
+	return s.store.All()
+}
+
+// AtOrBefore returns this node's newest retained sample at or before t.
+func (s *Service) AtOrBefore(t time.Time) (Sample, bool) {
+	return s.store.AtOrBefore(t)
 }
 
 // Store returns the service's sample store.
