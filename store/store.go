@@ -1390,6 +1390,22 @@ func (s *Store) SetRequestCompression(batch, size int) {
 	s.reqMarshaller.SizeThreshold = size
 }
 
+// RaftStats returns local Raft progress without querying SQLite or contacting peers.
+func (s *Store) RaftStats() (map[string]any, error) {
+	if !s.open.Is() {
+		return nil, ErrNotOpen
+	}
+	// Read applied before commit so that progress during collection cannot
+	// make the applied index appear ahead of the commit index.
+	applied := s.raft.AppliedIndex()
+	return map[string]any{
+		"role":          s.raft.State().String(),
+		"term":          s.raft.CurrentTerm(),
+		"commit_index":  s.raft.CommitIndex(),
+		"applied_index": applied,
+	}, nil
+}
+
 // Stats returns stats for the store.
 func (s *Store) Stats() (map[string]any, error) {
 	if !s.open.Is() {

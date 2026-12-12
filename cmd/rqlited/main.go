@@ -212,7 +212,7 @@ func main() {
 	pxy := proxy.New(str, clstrClient)
 	pxy.SetAPIAddr(cfg.HTTPAdv)
 
-	mon, monitorDone, err := startMetricsService(mainCtx, monitor.Config{NodeID: cfg.NodeID})
+	mon, monitorDone, err := startMetricsService(mainCtx, monitor.Config{NodeID: cfg.NodeID}, str)
 	if err != nil {
 		log.Fatalf("failed to start metrics service: %s", err)
 	}
@@ -360,7 +360,7 @@ func startAutoBackups(ctx context.Context, cfg *Config, str *store.Store) (*back
 }
 
 // startMetricsService starts sampling immediately, including during cluster formation.
-func startMetricsService(ctx context.Context, cfg monitor.Config) (*monitor.Service, <-chan struct{}, error) {
+func startMetricsService(ctx context.Context, cfg monitor.Config, str *store.Store) (*monitor.Service, <-chan struct{}, error) {
 	mon, err := monitor.NewService(cfg)
 	if err != nil {
 		return nil, nil, err
@@ -368,6 +368,7 @@ func startMetricsService(ctx context.Context, cfg monitor.Config) (*monitor.Serv
 	for name, stats := range map[string]func() (map[string]any, error){
 		"http":    httpd.ExpvarStats,
 		"runtime": runtimeStats,
+		"raft":    str.RaftStats,
 		"store":   store.ExpvarStats,
 		"db":      db.ExpvarStats,
 	} {

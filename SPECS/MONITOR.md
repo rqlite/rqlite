@@ -7,9 +7,12 @@ Within that array, each sample has a UTC `timestamp` marking the start of one co
 | Source | Values |
 | --- | --- |
 | `values.http` | HTTP counters from `/debug/vars`, including `queries` and `executions`. |
+| `values.raft` | Local Raft `role`, `term`, `commit_index`, and `applied_index`. |
 | `values.store` | Store metrics from `/debug/vars`, including `num_snapshots` and `fsm_apply_duration_us`. |
 | `values.db` | SQLite metrics from `/debug/vars`, including `queries`, `executions`, and `checkpoint_duration_ms`. |
 | `values.runtime` | `num_goroutine`, `num_cpu`, `GOMAXPROCS`, and Go memory and GC statistics under `memstats` (for example, `HeapAlloc` and `NumGC`). |
+
+The local commit index minus the applied index measures how many committed log entries Raft has yet to send to the FSM. The applied index can advance before SQLite finishes processing an entry. Before the store opens, a sample records `errors.raft` and retains the other sources.
 
 To see how the query count changed over the retained window, run
 

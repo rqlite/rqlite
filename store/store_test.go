@@ -546,6 +546,10 @@ func Test_StoreSingleNodeNotOpen(t *testing.T) {
 		t.Fatalf("stats fetch returned error for non-open store: %s", err)
 	}
 
+	if stats, err := s.RaftStats(); err != ErrNotOpen || stats != nil {
+		t.Fatalf("Raft stats before Open: got %v, %v", stats, err)
+	}
+
 	// Check key methods handle being called when Store is not open.
 
 	if err := s.Join(joinRequest("id", "localhost", true)); err != ErrNotOpen {
