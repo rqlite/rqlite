@@ -155,6 +155,12 @@ func (qp QueryParams) Key() string {
 	return qp["key"]
 }
 
+// At returns the requested history timestamp and whether it was supplied.
+func (qp QueryParams) At() (string, bool) {
+	at, ok := qp["at"]
+	return at, ok
+}
+
 // DBTimeout returns the value of the key named "db_timeout".
 func (qp QueryParams) DBTimeout(def time.Duration) time.Duration {
 	t, ok := qp["db_timeout"]
