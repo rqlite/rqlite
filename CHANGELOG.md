@@ -1,6 +1,7 @@
 ## v10.10.1 (unreleased)
 - [PR #3143](https://github.com/rqlite/rqlite/pull/3143): Return stored integer for out-of-range time values. Fixes issue [#3142](https://github.com/rqlite/rqlite/issues/3142). Thanks @JiaPengShang
 - [PR #3147](https://github.com/rqlite/rqlite/pull/3147): Upgrade SQLite to 3.55.0.
+- [PR #3149](https://github.com/rqlite/rqlite/pull/3149): Refresh web console look 'n' feel.
 - [PR #3148](https://github.com/rqlite/rqlite/pull/3148): Use the SQLite driver C API for WAL checkpoints.
 
 ## v10.10.0 (December 11th 2026)
