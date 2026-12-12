@@ -234,7 +234,7 @@ func recordDuration(stat string, startT time.Time) {
 
 // ExpvarStats returns a point-in-time copy of the store expvar metrics.
 func ExpvarStats() (map[string]any, error) {
-	return expvarutil.Ints(stats), nil
+	return expvarutil.Numbers(stats), nil
 }
 
 // ResetStats resets the expvar stats for this module. Mostly for test purposes.
