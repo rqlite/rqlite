@@ -101,6 +101,27 @@ func Test_ResponseJSONMarshal(t *testing.T) {
 	}
 }
 
+func Test_ExpvarStatsSnapshot(t *testing.T) {
+	before, err := ExpvarStats()
+	if err != nil {
+		t.Fatal(err)
+	}
+	queries, ok := before[numQueries].(int64)
+	if !ok {
+		t.Fatalf("expected an integer query counter, got %T", before[numQueries])
+	}
+	stats.Add(numQueries, 1)
+	defer stats.Add(numQueries, -1)
+
+	after, err := ExpvarStats()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before[numQueries] != queries || after[numQueries] != queries+1 {
+		t.Fatalf("query counter before %v, after %v, want %d then %d", before[numQueries], after[numQueries], queries, queries+1)
+	}
+}
+
 func Test_NewService(t *testing.T) {
 	store := &MockStore{}
 	cluster := &mockClusterService{}
