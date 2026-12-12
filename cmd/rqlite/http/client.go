@@ -236,10 +236,14 @@ func (c *Client) nextHost() {
 
 func (c *Client) requestFollowRedirect(method string, urlStr string, body io.Reader, headers http.Header) (*http.Response, error) {
 	nRedirects := 0
+	var getBody func() (io.ReadCloser, error)
 	for {
 		req, err := http.NewRequest(method, urlStr, body)
 		if err != nil {
 			return nil, err
+		}
+		if nRedirects == 0 {
+			getBody = req.GetBody
 		}
 		maps.Copy(req.Header, headers)
 		c.setBasicAuth(req)
@@ -259,6 +263,12 @@ func (c *Client) requestFollowRedirect(method string, urlStr string, body io.Rea
 			loc := resp.Header.Get("Location")
 			if loc == "" {
 				return nil, fmt.Errorf("redirect from %s has no Location header", urlStr)
+			}
+			if getBody != nil {
+				body, err = getBody()
+				if err != nil {
+					return nil, err
+				}
 			}
 			urlStr = loc
 			continue
