@@ -1939,7 +1939,11 @@ func (s *Service) handleMetricsHistory(w http.ResponseWriter, r *http.Request, q
 	if qp.Pretty() {
 		enc.SetIndent("", "    ")
 	}
-	if err := enc.Encode(map[string]any{"id": s.History.NodeID(), "values": samples}); err != nil {
+	if err := enc.Encode(map[string]any{
+		"id":     s.History.NodeID(),
+		"time":   time.Now().UTC(),
+		"values": samples,
+	}); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 	}
 }
