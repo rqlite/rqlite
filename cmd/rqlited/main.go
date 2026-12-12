@@ -212,21 +212,10 @@ func main() {
 	pxy := proxy.New(str, clstrClient)
 	pxy.SetAPIAddr(cfg.HTTPAdv)
 
-	// Start collecting this node's HTTP counters, including during cluster formation.
-	mon, err := monitor.NewService(monitor.Config{})
+	mon, monitorDone, err := startMetricsService(mainCtx, monitor.Config{})
 	if err != nil {
-		log.Fatalf("failed to create monitor: %s", err)
+		log.Fatalf("failed to start metrics service: %s", err)
 	}
-	if err := mon.Register("http", httpd.ExpvarStats); err != nil {
-		log.Fatalf("failed to register HTTP counters: %s", err)
-	}
-	monitorDone := make(chan struct{})
-	go func() {
-		defer close(monitorDone)
-		if err := mon.Run(mainCtx); err != nil {
-			log.Printf("monitor stopped: %s", err)
-		}
-	}()
 
 	// Create the HTTP service.
 	//
@@ -368,6 +357,43 @@ func startAutoBackups(ctx context.Context, cfg *Config, str *store.Store) (*back
 	u := backup.NewUploader(sc, provider, time.Duration(uCfg.Interval))
 	u.Start(ctx, str.IsLeader)
 	return u, nil
+}
+
+// startMetricsService starts sampling immediately, including during cluster formation.
+func startMetricsService(ctx context.Context, cfg monitor.Config) (*monitor.Service, <-chan struct{}, error) {
+	mon, err := monitor.NewService(cfg)
+	if err != nil {
+		return nil, nil, err
+	}
+	for name, stats := range map[string]func() (map[string]any, error){
+		"http":    httpd.ExpvarStats,
+		"runtime": runtimeStats,
+		"store":   store.ExpvarStats,
+		"db":      db.ExpvarStats,
+	} {
+		if err := mon.Register(name, stats); err != nil {
+			return nil, nil, fmt.Errorf("register %s metrics: %w", name, err)
+		}
+	}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if err := mon.Run(ctx); err != nil {
+			log.Printf("monitor stopped: %s", err)
+		}
+	}()
+	return mon, done, nil
+}
+
+func runtimeStats() (map[string]any, error) {
+	var mem runtime.MemStats
+	runtime.ReadMemStats(&mem)
+	return map[string]any{
+		"num_goroutine": runtime.NumGoroutine(),
+		"num_cpu":       runtime.NumCPU(),
+		"GOMAXPROCS":    runtime.GOMAXPROCS(0),
+		"memstats":      mem,
+	}, nil
 }
 
 func startOTLPMetrics(cfg *Config) (*otlp.Service, error) {

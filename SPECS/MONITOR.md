@@ -2,7 +2,14 @@
 
 `GET /metrics` returns this node's retained samples as a JSON array, oldest first. Each node collects its first sample at startup and samples every 10 seconds. It keeps up to 90 samples from the past 15 minutes in memory. Restarting a node starts a new history. When authentication is enabled, reading history requires the `status` permission.
 
-Each sample has a UTC `timestamp` marking the start of collection. The first source, `values.http`, holds the integer counters from the `http` group of `/debug/vars`. For example, `values.http.queries` counts requests to `/db/query`. If a source fails, its error message appears in `errors` under the source name.
+Each sample has a UTC `timestamp` marking the start of one collection pass across all sources. If a source fails, its error message appears in `errors` under the source name.
+
+| Source | Values |
+| --- | --- |
+| `values.http` | HTTP counters from `/debug/vars`, including `queries` and `executions`. |
+| `values.store` | Store metrics from `/debug/vars`, including `num_snapshots` and `fsm_apply_duration_us`. |
+| `values.db` | SQLite metrics from `/debug/vars`, including `queries`, `executions`, and `checkpoint_duration_ms`. |
+| `values.runtime` | `num_goroutine`, `num_cpu`, `GOMAXPROCS`, and Go memory and GC statistics under `memstats` (for example, `HeapAlloc` and `NumGC`). |
 
 To see how the query count changed over the retained window, run
 
