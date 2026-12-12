@@ -14,9 +14,12 @@ func TestServiceConfigAndRegistration(t *testing.T) {
 			t.Errorf("accepted invalid config %+v", cfg)
 		}
 	}
-	s, err := NewService(Config{})
+	s, err := NewService(Config{NodeID: "node-2"})
 	if err != nil {
 		t.Fatal(err)
+	}
+	if got := s.NodeID(); got != "node-2" {
+		t.Fatalf("got node ID %q, want node-2", got)
 	}
 	stats := func() (map[string]any, error) { return nil, nil }
 	if err := s.Register("", stats); err == nil {
@@ -52,7 +55,7 @@ func TestServiceCollection(t *testing.T) {
 		done := make(chan error, 1)
 		go func() { done <- s.Run(ctx) }()
 		synctest.Wait()
-		first, ok := s.Store().AtOrBefore(start)
+		first, ok := s.AtOrBefore(start)
 		if !ok || !first.Timestamp.Equal(start) || first.Values["counter"]["value"] != 1 || len(first.Errors) != 0 {
 			t.Fatalf("unexpected startup sample: %+v, found %v", first, ok)
 		}
@@ -66,7 +69,7 @@ func TestServiceCollection(t *testing.T) {
 		}
 		time.Sleep(20 * time.Second)
 		synctest.Wait()
-		all := s.Store().All()
+		all := s.All()
 		if len(all) != 3 {
 			t.Fatalf("got %d samples after 20 seconds, want 3", len(all))
 		}
@@ -137,7 +140,7 @@ func TestServiceBlockedSource(t *testing.T) {
 		if err := <-done; err != nil {
 			t.Fatal(err)
 		}
-		all := s.Store().All()
+		all := s.All()
 		if len(all) != 2 || !all[1].Timestamp.Equal(started) || all[1].Values["slow"]["pass"] != 2 {
 			t.Fatalf("in-progress pass did not finish with its start time: %+v", all)
 		}

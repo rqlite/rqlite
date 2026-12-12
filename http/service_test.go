@@ -1425,6 +1425,7 @@ func Test_Metrics(t *testing.T) {
 	}}
 	s := New("", nil, nil, nil, cred)
 	s.History = &mockHistoryReader{
+		nodeID:  "node-2",
 		samples: []monitor.Sample{first, second},
 		lookup: func(at time.Time) (monitor.Sample, bool) {
 			want := t1.Add(time.Second)
@@ -1438,8 +1439,8 @@ func Test_Metrics(t *testing.T) {
 	const secondJSON = `{"timestamp":"2026-12-12T12:00:10.000000123Z","values":{},"errors":{"http":"unavailable"}}`
 	query := url.Values{"at": {"2026-12-12T13:00:01.000000123+01:00"}}
 	for _, tc := range []struct{ path, want string }{
-		{"/metrics", "[" + firstJSON + "," + secondJSON + "]"},
-		{"/metrics?" + query.Encode(), firstJSON},
+		{"/metrics", `{"id":"node-2","values":[` + firstJSON + "," + secondJSON + `]}`},
+		{"/metrics?" + query.Encode(), `{"id":"node-2","values":` + firstJSON + `}`},
 	} {
 		req := httptest.NewRequest(http.MethodGet, tc.path, nil)
 		req.SetBasicAuth("reader", "pass")
@@ -1456,6 +1457,7 @@ func Test_Metrics(t *testing.T) {
 
 func Test_MetricsEmptyAndErrors(t *testing.T) {
 	empty := &mockHistoryReader{
+		nodeID:  "node-1",
 		samples: []monitor.Sample{},
 		lookup:  func(time.Time) (monitor.Sample, bool) { return monitor.Sample{}, false },
 	}
@@ -1481,7 +1483,7 @@ func Test_MetricsEmptyAndErrors(t *testing.T) {
 			if w.Code != tc.status {
 				t.Fatalf("got %d %s, want %d", w.Code, w.Body, tc.status)
 			}
-			if tc.status == http.StatusOK && strings.TrimSpace(w.Body.String()) != "[]" {
+			if tc.status == http.StatusOK && strings.TrimSpace(w.Body.String()) != `{"id":"node-1","values":[]}` {
 				t.Errorf("empty history returned %s", w.Body)
 			}
 		})
@@ -4207,8 +4209,13 @@ func (m *mockClusterService) Stats() (map[string]any, error) {
 }
 
 type mockHistoryReader struct {
+	nodeID  string
 	samples []monitor.Sample
 	lookup  func(time.Time) (monitor.Sample, bool)
+}
+
+func (m *mockHistoryReader) NodeID() string {
+	return m.nodeID
 }
 
 func (m *mockHistoryReader) All() []monitor.Sample {
