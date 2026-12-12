@@ -8,7 +8,7 @@ import (
 	"os"
 	"testing"
 
-	_ "github.com/rqlite/go-sqlite3"
+	"github.com/rqlite/go-sqlite3"
 	"github.com/rqlite/rqlite/v10/internal/random"
 )
 
@@ -107,7 +107,20 @@ func Test_Writer_CompactingScanner(t *testing.T) {
 		for range n {
 			mustExec(db, fmt.Sprintf(`INSERT INTO foo (name) VALUES ('%s')`, random.String()))
 		}
-		mustExec(srcConn, "PRAGMA wal_checkpoint(FULL)")
+		conn, err := db.Conn(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		if err := conn.Raw(func(driverConn any) error {
+			busy, _, _, err := driverConn.(*sqlite3.SQLiteConn).WALCheckpoint("main", sqlite3.CheckpointFull)
+			if busy {
+				return fmt.Errorf("source WAL checkpoint was busy")
+			}
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	copyAndCompactWAL := func(sWAL, dWAL string) {
