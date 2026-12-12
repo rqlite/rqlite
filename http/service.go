@@ -31,6 +31,7 @@ import (
 	"github.com/rqlite/rqlite/v10/db"
 	"github.com/rqlite/rqlite/v10/http/console"
 	"github.com/rqlite/rqlite/v10/http/licenses"
+	"github.com/rqlite/rqlite/v10/internal/expvarutil"
 	"github.com/rqlite/rqlite/v10/internal/rsync"
 	"github.com/rqlite/rqlite/v10/internal/rtls"
 	"github.com/rqlite/rqlite/v10/monitor"
@@ -255,13 +256,7 @@ func init() {
 
 // ExpvarStats returns a point-in-time copy of the HTTP expvar counters.
 func ExpvarStats() (map[string]any, error) {
-	counters := make(map[string]any)
-	stats.Do(func(kv expvar.KeyValue) {
-		if counter, ok := kv.Value.(*expvar.Int); ok {
-			counters[kv.Key] = counter.Value()
-		}
-	})
-	return counters, nil
+	return expvarutil.Ints(stats), nil
 }
 
 // ResetStats resets the expvar stats for this module. Mostly for test purposes.

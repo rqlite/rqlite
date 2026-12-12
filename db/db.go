@@ -21,6 +21,7 @@ import (
 	"github.com/rqlite/go-sqlite3"
 	command "github.com/rqlite/rqlite/v10/command/proto"
 	"github.com/rqlite/rqlite/v10/db/humanize"
+	"github.com/rqlite/rqlite/v10/internal/expvarutil"
 	"github.com/rqlite/rqlite/v10/internal/fsutil"
 	"github.com/rqlite/rqlite/v10/internal/rsum"
 )
@@ -135,6 +136,11 @@ func init() {
 
 func recordDuration(stat string, startT time.Time) {
 	stats.Get(stat).(*expvar.Int).Set(time.Since(startT).Milliseconds())
+}
+
+// ExpvarStats returns a point-in-time copy of the database expvar metrics.
+func ExpvarStats() (map[string]any, error) {
+	return expvarutil.Ints(stats), nil
 }
 
 // ResetStats resets the expvar stats for this module. Mostly for test purposes.
