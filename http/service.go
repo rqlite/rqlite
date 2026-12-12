@@ -255,9 +255,9 @@ func init() {
 	ResetStats()
 }
 
-// ExpvarStats returns a point-in-time copy of the HTTP expvar counters.
+// ExpvarStats returns a point-in-time copy of the HTTP expvar metrics.
 func ExpvarStats() (map[string]any, error) {
-	return expvarutil.Ints(stats), nil
+	return expvarutil.Numbers(stats), nil
 }
 
 // ResetStats resets the expvar stats for this module. Mostly for test purposes.
