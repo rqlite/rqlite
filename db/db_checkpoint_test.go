@@ -288,8 +288,21 @@ func Test_WALDatabaseCheckpointOKDelete(t *testing.T) {
 		t.Fatalf("WAL mode enabled")
 	}
 	defer db.Close()
-	if _, err := db.Checkpoint(CheckpointTruncate); err != nil {
+	meta, err := db.Checkpoint(CheckpointTruncate)
+	if err != nil {
 		t.Fatalf("failed to checkpoint database in DELETE mode: %s", err.Error())
+	}
+	if !meta.Success() || meta.Pages != -1 || meta.Moved != -1 {
+		t.Fatalf("unexpected checkpoint result in DELETE mode: %s", meta)
+	}
+}
+
+func Test_WALDatabaseCheckpoint_UnsupportedMode(t *testing.T) {
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
+	defer db.Close()
+	// Zero selects PASSIVE in the driver, but rqlite only supports RESTART and TRUNCATE.
+	if meta, err := db.Checkpoint(0); err == nil || meta != nil {
+		t.Fatalf("checkpoint with unsupported mode returned meta=%v, err=%v", meta, err)
 	}
 }
 
