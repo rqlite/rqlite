@@ -14,6 +14,20 @@ Within that array, each sample has a UTC `timestamp` marking the start of one co
 
 The local commit index minus the applied index measures how many committed log entries Raft has yet to send to the FSM. The applied index can advance before SQLite finishes processing an entry. Before the store opens, a sample records `errors.raft` and retains the other sources.
 
+## Metric definitions
+
+`GET /metrics/metadata` returns the built-in field definitions as JSON. Fetch it once per server version. Each key is a dotted path relative to a sample's `values`. The endpoint uses the same `status` permission as history and supports `?pretty`.
+
+For example, the entry for `store.fsm_apply_duration_us` is
+
+```json
+{"type":"gauge","unit":"us","description":"Time spent applying the most recent log entry in the rqlite FSM."}
+```
+
+A `counter` accumulates since process start. Compute a rate from differences between samples and their timestamps, treating resets and missing samples as gaps. A `gauge` is a sampled level or last measurement. An `info` field holds descriptive state or structured runtime diagnostics. Units describe the stored value (for example, `By` for bytes, `ms` for milliseconds and `1` for a ratio). An empty unit denotes a plain count, index, or descriptive value. The OTLP expvar exporter uses these same definitions for matching metrics.
+
+## Reading samples
+
 To see how the query count changed over the retained window, run
 
 ```sh

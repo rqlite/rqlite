@@ -288,7 +288,12 @@ func Test_WALDatabaseCheckpointOKDelete(t *testing.T) {
 		t.Fatalf("WAL mode enabled")
 	}
 	defer db.Close()
+	before, _ := ExpvarStats()
 	meta, err := db.Checkpoint(CheckpointTruncate)
+	after, _ := ExpvarStats()
+	if after[numCheckpointedMoves] != before[numCheckpointedMoves] {
+		t.Errorf("checkpoint with no WAL changed the frame counter")
+	}
 	if err != nil {
 		t.Fatalf("failed to checkpoint database in DELETE mode: %s", err.Error())
 	}

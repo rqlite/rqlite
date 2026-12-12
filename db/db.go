@@ -580,7 +580,8 @@ func (db *DB) CheckpointTruncateWithTimeout(dur time.Duration) (err error) {
 	if !meta.Success() {
 		return fmt.Errorf("checkpoint did not complete within %s", dur)
 	}
-	stats.Add(numCheckpointedMoves, int64(meta.Moved))
+	// SQLite reports -1 when there is no WAL to checkpoint.
+	stats.Add(numCheckpointedMoves, int64(max(meta.Moved, 0)))
 	return nil
 }
 
@@ -642,7 +643,8 @@ func (db *DB) CheckpointWithTimeout(mode CheckpointMode, dur time.Duration) (met
 	if err != nil {
 		return nil, fmt.Errorf("error checkpointing WAL: %s", err.Error())
 	}
-	stats.Add(numCheckpointedMoves, int64(meta.Moved))
+	// SQLite reports -1 when there is no WAL to checkpoint.
+	stats.Add(numCheckpointedMoves, int64(max(meta.Moved, 0)))
 	return meta, nil
 }
 

@@ -32,6 +32,7 @@ import (
 	"github.com/rqlite/rqlite/v10/http/console"
 	"github.com/rqlite/rqlite/v10/http/licenses"
 	"github.com/rqlite/rqlite/v10/internal/expvarutil"
+	"github.com/rqlite/rqlite/v10/internal/metricdefs"
 	"github.com/rqlite/rqlite/v10/internal/rsync"
 	"github.com/rqlite/rqlite/v10/internal/rtls"
 	"github.com/rqlite/rqlite/v10/monitor"
@@ -562,6 +563,8 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.handleReadyz(w, r, params)
 	case r.URL.Path == "/licenses":
 		s.handleLicenses(w, r, params)
+	case r.URL.Path == "/metrics/metadata":
+		s.handleMetricsMetadata(w, r, params)
 	case r.URL.Path == "/metrics/history":
 		s.handleMetricsHistory(w, r, params)
 	case r.URL.Path == "/debug/vars":
@@ -1867,6 +1870,27 @@ func (s *Service) handleRequest(w http.ResponseWriter, r *http.Request, qp Query
 	}
 	resp.end = time.Now()
 	s.writeResponse(w, qp, resp)
+}
+
+// handleMetricsMetadata serves the definitions used to interpret history samples.
+func (s *Service) handleMetricsMetadata(w http.ResponseWriter, r *http.Request, qp QueryParams) {
+	if !s.CheckRequestPerm(r, auth.PermStatus) {
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", http.MethodGet)
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	enc := json.NewEncoder(w)
+	if qp.Pretty() {
+		enc.SetIndent("", "    ")
+	}
+	if err := enc.Encode(metricdefs.All()); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+	}
 }
 
 // handleMetricsHistory serves the local history or the sample at or before a given time.

@@ -23,6 +23,7 @@ import (
 	cluster "github.com/rqlite/rqlite/v10/cluster/proto"
 	command "github.com/rqlite/rqlite/v10/command/proto"
 	"github.com/rqlite/rqlite/v10/db"
+	"github.com/rqlite/rqlite/v10/internal/metricdefs"
 	"github.com/rqlite/rqlite/v10/monitor"
 	"github.com/rqlite/rqlite/v10/proxy"
 	"github.com/rqlite/rqlite/v10/queue"
@@ -494,6 +495,7 @@ func Test_401Routes_NoBasicAuth(t *testing.T) {
 		"/licenses",
 		"/debug/vars",
 		"/metrics/history",
+		"/metrics/metadata",
 		"/debug/pprof/cmdline",
 		"/debug/pprof/profile",
 		"/debug/pprof/symbol",
@@ -538,6 +540,7 @@ func Test_401Routes_BasicAuthBadPassword(t *testing.T) {
 		"/readyz",
 		"/debug/vars",
 		"/metrics/history",
+		"/metrics/metadata",
 		"/debug/pprof/cmdline",
 		"/debug/pprof/profile",
 		"/debug/pprof/symbol",
@@ -591,6 +594,7 @@ func Test_401Routes_BasicAuthBadPerm(t *testing.T) {
 		"/readyz",
 		"/debug/vars",
 		"/metrics/history",
+		"/metrics/metadata",
 		"/debug/pprof/cmdline",
 		"/debug/pprof/profile",
 		"/debug/pprof/symbol",
@@ -1412,6 +1416,55 @@ func Test_getSubJSON_RejectsTrailingData(t *testing.T) {
 		if _, err := getSubJSON([]byte(input), "store"); err == nil {
 			t.Fatalf("expected error for %q", input)
 		}
+	}
+}
+
+func Test_MetricsMetadata(t *testing.T) {
+	s := New("", nil, nil, nil, &mockCredentialStore{aaFunc: func(_, _, perm string) bool {
+		return perm == auth.PermStatus
+	}})
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/metrics/metadata?pretty", nil))
+	if w.Code != http.StatusOK || w.Header().Get("Content-Type") != "application/json; charset=utf-8" {
+		t.Fatalf("unexpected metadata response: %d %v", w.Code, w.Header())
+	}
+	var defs map[string]metricdefs.Definition
+	if err := json.Unmarshal(w.Body.Bytes(), &defs); err != nil {
+		t.Fatal(err)
+	}
+	for path, want := range map[string]metricdefs.Definition{
+		"http.queries":                {Type: "counter"},
+		"db.checkpoint_duration_ms":   {Type: "gauge", Unit: "ms"},
+		"store.fsm_apply_duration_us": {Type: "gauge", Unit: "us"},
+		"raft.role":                   {Type: "info"},
+		"raft.term":                   {Type: "gauge"},
+		"raft.commit_index":           {Type: "gauge"},
+		"raft.applied_index":          {Type: "gauge"},
+		"runtime.memstats.TotalAlloc": {Type: "counter", Unit: "By"},
+		"runtime.memstats.HeapAlloc":  {Type: "gauge", Unit: "By"},
+	} {
+		d := defs[path]
+		if d.Type != want.Type || d.Unit != want.Unit || d.Description == "" {
+			t.Errorf("unexpected definition for %s: %+v", path, d)
+		}
+	}
+	for source, stats := range map[string]func() (map[string]any, error){
+		"http": ExpvarStats, "db": db.ExpvarStats, "store": store.ExpvarStats,
+	} {
+		values, err := stats()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for key := range values {
+			if _, ok := defs[source+"."+key]; !ok {
+				t.Errorf("missing metadata for %s.%s", source, key)
+			}
+		}
+	}
+	w = httptest.NewRecorder()
+	s.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/metrics/metadata", nil))
+	if w.Code != http.StatusMethodNotAllowed {
+		t.Errorf("POST returned %d", w.Code)
 	}
 }
 
