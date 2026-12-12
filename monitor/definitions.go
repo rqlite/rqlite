@@ -71,6 +71,8 @@ var definitions = map[string]Definition{
 	"http.executions":                        {Counter, "", "Requests routed to /db/execute, including queued writes."},
 	"http.leader_not_found":                  {Counter, "", "HTTP operations for which the service could not locate a leader."},
 	"http.loads":                             {Counter, "", "Requests routed to /db/load."},
+	"http.num_metrics_history":               {Counter, "", "Requests routed to /metrics/history."},
+	"http.num_metrics_metadata":              {Counter, "", "Requests routed to /metrics/metadata."},
 	"http.num_readyz":                        {Counter, "", "Requests routed to /readyz."},
 	"http.num_status":                        {Counter, "", "Requests routed to /status."},
 	"http.queries":                           {Counter, "", "Requests routed to /db/query."},
