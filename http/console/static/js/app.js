@@ -74,11 +74,15 @@
 
     var THEME_KEY = "rqlite_theme";
     var themeToggle = document.getElementById("theme-toggle");
+    var ICON_SUN = '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="4"/><line x1="12" y1="2" x2="12" y2="5"/><line x1="12" y1="19" x2="12" y2="22"/><line x1="4.22" y1="4.22" x2="6.34" y2="6.34"/><line x1="17.66" y1="17.66" x2="19.78" y2="19.78"/><line x1="2" y1="12" x2="5" y2="12"/><line x1="19" y1="12" x2="22" y2="12"/><line x1="4.22" y1="19.78" x2="6.34" y2="17.66"/><line x1="17.66" y1="6.34" x2="19.78" y2="4.22"/></svg>';
+    var ICON_MOON = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"/></svg>';
 
     function applyTheme(theme) {
+        var label = theme === "dark" ? "Switch to light mode" : "Switch to dark mode";
         document.documentElement.setAttribute("data-theme", theme);
-        themeToggle.textContent = theme === "dark" ? "\u2600" : "\u263E";
-        themeToggle.title = theme === "dark" ? "Switch to light mode" : "Switch to dark mode";
+        themeToggle.innerHTML = theme === "dark" ? ICON_SUN : ICON_MOON;
+        themeToggle.title = label;
+        themeToggle.setAttribute("aria-label", label);
     }
 
     var savedTheme = localStorage.getItem(THEME_KEY) || "light";
@@ -91,6 +95,85 @@
         applyTheme(next);
     });
 
+    // --- Sidebar & Breadcrumb ---
+
+    var appShell = document.getElementById("app-shell");
+    var sidebarToggle = document.getElementById("sidebar-toggle");
+    var sidebarBackdrop = document.getElementById("sidebar-backdrop");
+    var breadcrumbRoot = document.getElementById("breadcrumb-root");
+    var breadcrumbCurrent = document.getElementById("breadcrumb-current");
+    var activeTab = "status";
+    var currentNodeId = "";
+    var mobileMedia = window.matchMedia ? window.matchMedia("(max-width: 900px)") : null;
+
+    var TAB_BREADCRUMBS = {
+        status: ["Workspace", "Topology"],
+        node: ["Nodes", "This node"],
+        schema: ["Workspace", "Schema"],
+        query: ["Workspace", "Query"],
+        backup: ["Operations", "Backup"],
+        restore: ["Operations", "Restore"]
+    };
+
+    function isMobileViewport() {
+        return mobileMedia ? mobileMedia.matches : window.innerWidth <= 900;
+    }
+
+    function updateSidebarToggleState() {
+        if (!sidebarToggle || !appShell) return;
+        var expanded = isMobileViewport()
+            ? appShell.classList.contains("sidebar-open")
+            : !appShell.classList.contains("sidebar-collapsed");
+        sidebarToggle.setAttribute("aria-expanded", expanded ? "true" : "false");
+    }
+
+    function closeMobileSidebar() {
+        if (appShell && appShell.classList.contains("sidebar-open")) {
+            appShell.classList.remove("sidebar-open");
+            updateSidebarToggleState();
+        }
+    }
+
+    function updateBreadcrumb() {
+        if (!breadcrumbRoot || !breadcrumbCurrent) return;
+        var pair = TAB_BREADCRUMBS[activeTab] || ["Workspace", activeTab];
+        breadcrumbRoot.textContent = pair[0];
+        if (activeTab === "node" && currentNodeId) {
+            breadcrumbCurrent.textContent = "Node " + currentNodeId;
+        } else {
+            breadcrumbCurrent.textContent = pair[1];
+        }
+    }
+
+    if (sidebarToggle && appShell) {
+        sidebarToggle.addEventListener("click", function () {
+            if (isMobileViewport()) {
+                appShell.classList.toggle("sidebar-open");
+            } else {
+                appShell.classList.toggle("sidebar-collapsed");
+                window.setTimeout(function () {
+                    window.dispatchEvent(new Event("resize"));
+                }, 220);
+            }
+            updateSidebarToggleState();
+        });
+    }
+
+    if (sidebarBackdrop) {
+        sidebarBackdrop.addEventListener("click", closeMobileSidebar);
+    }
+
+    document.addEventListener("keydown", function (e) {
+        if (e.key === "Escape") closeMobileSidebar();
+    });
+
+    window.addEventListener("resize", function () {
+        if (!isMobileViewport()) closeMobileSidebar();
+        updateSidebarToggleState();
+    });
+
+    updateSidebarToggleState();
+
     // --- Node Info (header) ---
 
     var nodeIdText = document.getElementById("node-id-text");
@@ -101,13 +184,15 @@
         var raft = store.raft || {};
         var state = (raft.state || "").toLowerCase();
 
-        nodeIdText.textContent = store.node_id || "";
+        currentNodeId = store.node_id != null && store.node_id !== "" ? String(store.node_id) : "";
+        nodeIdText.textContent = currentNodeId ? "Node " + currentNodeId : "";
 
         raftStateBadge.textContent = raft.state || "";
         raftStateBadge.className = "raft-state-badge";
         if (state === "leader" || state === "follower" || state === "candidate") {
             raftStateBadge.classList.add(state);
         }
+        updateBreadcrumb();
     }
 
     // --- Tabs ---
@@ -115,12 +200,24 @@
     var tabs = document.querySelectorAll(".tab");
     var tabContents = document.querySelectorAll(".tab-content");
     var homeLink = document.getElementById("home-link");
+    var nodeInfoBtn = document.getElementById("node-info");
 
     function showStatus() {
         showTab("status");
     }
 
     homeLink.addEventListener("click", showStatus);
+    if (breadcrumbRoot) {
+        breadcrumbRoot.addEventListener("click", showStatus);
+    }
+    if (nodeInfoBtn) {
+        nodeInfoBtn.addEventListener("click", function () {
+            showTab("node");
+        });
+    }
+    document.addEventListener("rqlite:show-node", function () {
+        showTab("node");
+    });
 
     tabs.forEach(function (tab) {
         tab.addEventListener("click", function () {
@@ -136,6 +233,7 @@
     });
 
     function showTab(target) {
+        activeTab = target;
         tabs.forEach(function (t) {
             var selected = t.getAttribute("data-tab") === target;
             t.classList.toggle("active", selected);
@@ -145,8 +243,12 @@
         tabContents.forEach(function (tc) {
             tc.classList.toggle("active", tc.id === target);
         });
+        updateBreadcrumb();
+        closeMobileSidebar();
         document.dispatchEvent(new CustomEvent("rqlite:tab-change"));
     }
+
+    updateBreadcrumb();
 
     // --- Query Tab ---
 
@@ -348,7 +450,7 @@
         var columns = result.columns || [];
         var values = result.values || [];
 
-        var html = '<table class="result-table"><thead><tr>';
+        var html = '<div class="table-scroll"><table class="result-table"><thead><tr>';
         columns.forEach(function (col) {
             html += "<th>" + escapeHTML(col) + "</th>";
         });
@@ -369,7 +471,7 @@
                 html += "</tr>";
             });
         }
-        html += "</tbody></table>";
+        html += "</tbody></table></div>";
         return html;
     }
 
@@ -554,6 +656,7 @@
     });
 
     function renderStatus(data) {
+        rawJsonBtn.disabled = false;
         var store = data.store || {};
         var raft = store.raft || {};
         var node = data.node || {};
@@ -709,14 +812,20 @@
     var backupBtn = document.getElementById("backup-btn");
     var backupStatusDiv = document.getElementById("backup-status");
 
-    function openLinkedBackup() {
-        if (window.location.hash.split("?")[0] !== "#backup") return;
-        var params = new URLSearchParams(window.location.hash.split("?")[1] || "");
-        backupNoLeader.checked = params.get("noleader") === "1";
-        showTab("backup");
+    function openLinkedRoute() {
+        var hashTab = window.location.hash.split("?")[0];
+        if (hashTab === "#backup") {
+            var params = new URLSearchParams(window.location.hash.split("?")[1] || "");
+            backupNoLeader.checked = params.get("noleader") === "1";
+            showTab("backup");
+        } else if (hashTab === "#node") {
+            showTab("node");
+        } else if (hashTab === "#home" || hashTab === "#status" || hashTab === "#topology" || hashTab === "#cluster") {
+            showTab("status");
+        }
     }
-    openLinkedBackup();
-    window.addEventListener("hashchange", openLinkedBackup);
+    openLinkedRoute();
+    window.addEventListener("hashchange", openLinkedRoute);
 
     // Show/hide tables field based on format selection.
     var tablesField = document.getElementById("tables-field");
@@ -806,7 +915,7 @@
     var restoreProgressText = document.getElementById("restore-progress-text");
     var restoreStatusDiv = document.getElementById("restore-status");
 
-    var SQLITE_MAGIC = "SQLite format 3 ";
+    var SQLITE_MAGIC = "SQLite format 3\x00";
 
     // Currently selected file and its detected attributes. Null when no file
     // is selected.

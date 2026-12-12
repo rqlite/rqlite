@@ -64,7 +64,7 @@
             });
         } catch (_) { /* Ignore unavailable or invalid saved preferences. */ }
         var tab = hash.split("?")[0];
-        if (tab === "#home" || tab === "#status" || tab === "#topology" || tab === "#cluster" || tab === "#backup") {
+        if (tab === "#home" || tab === "#status" || tab === "#topology" || tab === "#cluster" || tab === "#node" || tab === "#backup") {
             var params = new URLSearchParams(hash.split("?")[1] || "");
             [["auto-refresh", "autoRefresh"], ["read-replicas", "showReadReplicas"]].forEach(function (pair) {
                 var value = params.get(pair[0]);
@@ -74,18 +74,18 @@
         return result;
     }
 
-    function preferenceHash(settings) {
-        return "home?auto-refresh=" + (settings.autoRefresh ? "1" : "0") +
+    function preferenceHash(settings, tab) {
+        return (tab || "topology") + "?auto-refresh=" + (settings.autoRefresh ? "1" : "0") +
             "&read-replicas=" + (settings.showReadReplicas ? "1" : "0");
     }
 
-    function consoleURL(address, settings) {
+    function consoleURL(address, settings, tab) {
         try {
             var url = new URL(address);
             if (url.protocol !== "http:" && url.protocol !== "https:") return "";
             url.pathname = url.pathname.replace(/\/$/, "") + "/console/";
             url.search = "";
-            url.hash = preferenceHash(settings);
+            url.hash = preferenceHash(settings, tab || "node");
             return url.href;
         } catch (_) {
             return "";
@@ -112,22 +112,31 @@
     }
 
     var section = document.getElementById("status");
+    var nodeSection = document.getElementById("node");
     var map = document.getElementById("cluster-map");
     var summary = document.getElementById("cluster-summary");
     var refresh = document.getElementById("cluster-refresh");
+    var nodeRefresh = document.getElementById("node-refresh");
     var auto = document.getElementById("cluster-auto-refresh");
+    var nodeAuto = document.getElementById("node-auto-refresh");
     var showReadReplicas = document.getElementById("cluster-show-read-replicas");
     var preferencesKey = "rqlite_topology_preferences";
     var savedPreferences = null;
     try { savedPreferences = localStorage.getItem(preferencesKey); } catch (_) { /* Storage may be disabled. */ }
     var initialPreferences = preferences(savedPreferences, window.location.hash);
     auto.checked = initialPreferences.autoRefresh;
+    if (nodeAuto) nodeAuto.checked = initialPreferences.autoRefresh;
     showReadReplicas.checked = initialPreferences.showReadReplicas;
     // Origins cannot share localStorage, so node links carry these preferences
     // in the fragment. Save incoming preferences on the destination node too.
     savePreferences();
     var message = document.getElementById("cluster-message");
+    var nodeMessage = document.getElementById("node-message");
     var updated = document.getElementById("cluster-updated");
+    var sidebarNodesGroup = document.getElementById("sidebar-nodes-group");
+    var sidebarNodesList = document.getElementById("sidebar-nodes-list");
+    var sidebarHealthDot = document.getElementById("sidebar-health-dot");
+    var sidebarHealthText = document.getElementById("sidebar-health-text");
     var model = null;
     var localStatus = null;
     var stale = false;
@@ -167,7 +176,7 @@
         var backup = document.getElementById("node-menu-backup");
         var open = document.getElementById("node-menu-open");
         if (destination) {
-            backup.href = destination.replace("#home?", "#backup?") + "&noleader=1";
+            backup.href = consoleURL(node.api_addr, currentPreferences(), "backup") + "&noleader=1";
             open.href = destination;
         } else {
             backup.removeAttribute("href");
@@ -246,12 +255,80 @@
         try { localStorage.setItem(preferencesKey, JSON.stringify(currentPreferences())); } catch (_) { /* Storage may be disabled. */ }
     }
 
+    function isNodeViewActive() {
+        return !!(nodeSection && nodeSection.classList.contains("active"));
+    }
+
+    function currentHashTab() {
+        return isNodeViewActive() ? "node" : "topology";
+    }
+
     function preferencesChanged() {
         savePreferences();
         // Keep the current fragment up to date so a reload never reapplies
         // older preferences imported when navigating from another node.
-        window.history.replaceState(null, "", "#" + preferenceHash(currentPreferences()));
+        window.history.replaceState(null, "", "#" + preferenceHash(currentPreferences(), currentHashTab()));
         if (model) render();
+    }
+
+    function updateSidebarActiveState() {
+        if (!sidebarNodesList) return;
+        var nodeActive = isNodeViewActive();
+        sidebarNodesList.querySelectorAll(".sidebar-node-item").forEach(function (item) {
+            var isLocal = item.getAttribute("data-local-node") === "true";
+            item.classList.toggle("active", nodeActive && isLocal);
+            if (nodeActive && isLocal) item.setAttribute("aria-current", "page");
+            else item.removeAttribute("aria-current");
+        });
+    }
+
+    if (sidebarNodesList) {
+        sidebarNodesList.addEventListener("click", function (event) {
+            var link = event.target.closest && event.target.closest(".sidebar-node-item[data-local-node='true']");
+            if (!link || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || event.button !== 0) return;
+            event.preventDefault();
+            document.dispatchEvent(new CustomEvent("rqlite:show-node"));
+        });
+    }
+
+    function renderSidebar() {
+        if (!sidebarHealthDot || !sidebarHealthText) return;
+        if (!model) {
+            sidebarHealthDot.className = "cluster-dot is-unreachable";
+            sidebarHealthText.textContent = "Cluster unreachable";
+            return;
+        }
+        var reachable = model.nodes.filter(function (n) { return n.reachable === true; }).length;
+        var reachability = stale || !model.nodes.length ? "unknown" :
+            reachable === model.nodes.length ? "reachable" : "unreachable";
+        sidebarHealthDot.className = "cluster-dot is-" + reachability;
+        sidebarHealthText.textContent = stale ? "Cluster status unknown" :
+            reachable + "/" + model.nodes.length + " " + (model.nodes.length === 1 ? "node" : "nodes") + " reachable";
+
+        if (!sidebarNodesGroup || !sidebarNodesList) return;
+        sidebarNodesGroup.hidden = !model.nodes.length;
+        if (!model.nodes.length) {
+            sidebarNodesList.replaceChildren();
+            return;
+        }
+        var prefs = currentPreferences();
+        var nodeActive = isNodeViewActive();
+        sidebarNodesList.innerHTML = model.nodes.map(function (node) {
+            var dest = consoleURL(node.api_addr, prefs, "node");
+            var isCurrent = node.id === model.localID;
+            var tag = node.isLeader ? "Leader" : !node.voter ? "Replica" : "";
+            var cls = "sidebar-node-item" + (node.isLeader ? " is-leader" : "") +
+                (isCurrent ? " is-current" : "") + (isCurrent && nodeActive ? " active" : "");
+            return '<a class="' + cls + '"' +
+                (dest ? ' href="' + escape(dest) + '"' : (isCurrent ? ' href="#node"' : '')) +
+                (isCurrent ? ' data-local-node="true"' : '') +
+                (isCurrent && nodeActive ? ' aria-current="page"' : '') +
+                ' title="' + escape(isCurrent ? "View node " + node.id + " details" : dest ? "Open node " + node.id + " details" : "Node " + node.id) + '">' +
+                '<i class="cluster-dot is-' + health(node) + '" aria-hidden="true"></i>' +
+                '<span class="sidebar-node-name">Node ' + escape(node.id) + '</span>' +
+                (tag ? '<span class="sidebar-node-role">' + escape(tag) + '</span>' : '') +
+                '</a>';
+        }).join("");
     }
 
     function renderInspector() {
@@ -353,6 +430,12 @@
                 wrapper.appendChild(actions);
                 map.appendChild(wrapper);
                 card = { wrapper: wrapper, link: link, actions: actions, node: node };
+                link.addEventListener("click", function (event) {
+                    if (!model || card.node.id !== model.localID ||
+                        event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || event.button !== 0) return;
+                    event.preventDefault();
+                    document.dispatchEvent(new CustomEvent("rqlite:show-node"));
+                });
                 actions.addEventListener("click", function () {
                     var bounds = actions.getBoundingClientRect();
                     openMenu(card.node, actions, bounds.left, bounds.bottom + 4);
@@ -374,11 +457,15 @@
             card.node = node;
             card.wrapper.style.left = (100 * position.x / geometry.width) + "%";
             card.wrapper.style.top = position.y + "px";
-            var destination = consoleURL(node.api_addr, currentPreferences());
+            var destination = consoleURL(node.api_addr, currentPreferences(), "node");
             if (destination) {
                 card.link.href = destination;
                 card.link.removeAttribute("aria-disabled");
-                card.link.title = "Open node " + node.id + " console";
+                card.link.title = node.id === model.localID ? "View node " + node.id + " details" : "Open node " + node.id + " details";
+            } else if (node.id === model.localID) {
+                card.link.href = "#node";
+                card.link.removeAttribute("aria-disabled");
+                card.link.title = "View node " + node.id + " details";
             } else {
                 card.link.removeAttribute("href");
                 card.link.setAttribute("aria-disabled", "true");
@@ -397,6 +484,7 @@
         });
         renderProbes(probes, geometry);
         renderInspector();
+        renderSidebar();
     }
 
     function renderProbes(probes, geometry) {
@@ -444,8 +532,26 @@
         }).join(""));
     }
 
+    function setMessage(text) {
+        message.textContent = text;
+        message.hidden = !text;
+        if (nodeMessage) {
+            nodeMessage.textContent = text;
+            nodeMessage.hidden = !text;
+        }
+    }
+
+    function setRefreshBusy(isBusy) {
+        refresh.disabled = isBusy;
+        refresh.textContent = isBusy ? "Refreshing…" : "Refresh";
+        if (nodeRefresh) {
+            nodeRefresh.disabled = isBusy;
+            nodeRefresh.textContent = isBusy ? "Refreshing…" : "Refresh";
+        }
+    }
+
     function active() {
-        return section.classList.contains("active") && !document.hidden;
+        return (section.classList.contains("active") || isNodeViewActive()) && !document.hidden;
     }
 
     function schedule() {
@@ -464,8 +570,7 @@
         if (busy || (!force && !active())) return;
         busy = true;
         clearTimeout(timer);
-        refresh.disabled = true;
-        refresh.textContent = "Refreshing…";
+        setRefreshBusy(true);
         var controller = new AbortController();
         var timeout = setTimeout(function () { controller.abort(); }, 7000);
         Promise.all([
@@ -483,34 +588,48 @@
             document.dispatchEvent(new CustomEvent("rqlite:cluster-updated", {
                 detail: { status: responses[0], nodes: responses[1].nodes }
             }));
-            message.textContent = !model.nodes.length ? "No cluster members reported." :
+            setMessage(!model.nodes.length ? "No cluster members reported." :
                 !model.leader ? "No leader reported. Showing membership without replication connections." :
                 !model.leader.leader ? "The reported leader could not be reached. Leadership may be changing." :
-                responses[0].store.ready === false ? "This node is not ready to serve requests." : "";
-            message.hidden = !message.textContent;
+                responses[0].store.ready === false ? "This node is not ready to serve requests." : "");
             updated.textContent = "Updated " + new Date().toLocaleTimeString();
         }).catch(function (error) {
             stale = true;
             if (model) render();
+            else renderSidebar();
             document.dispatchEvent(new CustomEvent("rqlite:cluster-error"));
-            message.textContent = "Unable to refresh cluster: " + (error.name === "AbortError" ? "request timed out" : error.message) +
-                (model ? ". Showing the last observation; reachability is now unknown." : ". Try Refresh to reconnect.");
-            message.hidden = false;
+            setMessage("Unable to refresh cluster: " + (error.name === "AbortError" ? "request timed out" : error.message) +
+                (model ? ". Showing the last observation; reachability is now unknown." : ". Try Refresh to reconnect."));
         }).finally(function () {
             clearTimeout(timeout);
             busy = false;
-            refresh.disabled = false;
-            refresh.textContent = "Refresh";
+            setRefreshBusy(false);
             schedule();
         });
     }
 
-    refresh.addEventListener("click", load);
-    showReadReplicas.addEventListener("change", preferencesChanged);
-    auto.addEventListener("change", function () {
+    function autoRefreshChanged(checked) {
+        auto.checked = checked;
+        if (nodeAuto) nodeAuto.checked = checked;
         preferencesChanged();
-        if (auto.checked) load(); else clearTimeout(timer);
-    });
+        if (checked) load(); else clearTimeout(timer);
+    }
+
+    refresh.addEventListener("click", load);
+    if (nodeRefresh) nodeRefresh.addEventListener("click", load);
+    showReadReplicas.addEventListener("change", preferencesChanged);
+    auto.addEventListener("change", function () { autoRefreshChanged(auto.checked); });
+    if (nodeAuto) nodeAuto.addEventListener("change", function () { autoRefreshChanged(nodeAuto.checked); });
+    function tabChanged() {
+        updateSidebarActiveState();
+        var hashTab = window.location.hash.split("?")[0];
+        if (isNodeViewActive()) {
+            window.history.replaceState(null, "", "#" + preferenceHash(currentPreferences(), "node"));
+        } else if (section.classList.contains("active") && (hashTab === "#node" || hashTab === "#backup")) {
+            window.history.replaceState(null, "", "#" + preferenceHash(currentPreferences(), "topology"));
+        }
+        visibilityChanged();
+    }
     function visibilityChanged() {
         if (active()) {
             if (model) render();
@@ -519,9 +638,9 @@
         else clearTimeout(timer);
     }
     window.addEventListener("resize", function () {
-        if (active() && model) render();
+        if (section.classList.contains("active") && !document.hidden && model) render();
     });
-    document.addEventListener("rqlite:tab-change", visibilityChanged);
+    document.addEventListener("rqlite:tab-change", tabChanged);
     document.addEventListener("rqlite:cluster-refresh", function () { load(true); });
     document.addEventListener("visibilitychange", visibilityChanged);
     // Home is the default view. Legacy #topology and #cluster links still land
