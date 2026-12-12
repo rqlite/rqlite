@@ -6,6 +6,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/rqlite/rqlite/v10/internal/metricdefs"
 	"go.opentelemetry.io/otel/sdk/instrumentation"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 )
@@ -14,7 +15,7 @@ import (
 const scopeName = "github.com/rqlite/rqlite/v10/otlp"
 
 // gaugeOverrides lists gauge-style metrics whose names do not match any of
-// the gauge naming heuristics in classify. Keyed by expvar map name, then key.
+// the gauge naming heuristics in definition. Keyed by expvar map name, then key.
 var gaugeOverrides = map[string]map[string]bool{
 	"db.wal": {
 		"compact_frames_input":  true,
@@ -29,10 +30,6 @@ var gaugeOverrides = map[string]map[string]bool{
 // unitOverrides lists metrics whose units cannot be determined from their
 // names. Keyed by expvar map name, then key. Units are UCUM codes.
 var unitOverrides = map[string]map[string]string{
-	"db": {
-		"precompact_wal_size": "By",
-		"compacted_wal_size":  "By",
-	},
 	"snapshot": {
 		"persist_size": "By",
 	},
@@ -73,12 +70,12 @@ func (b *Bridge) Produce(_ context.Context) ([]metricdata.ScopeMetrics, error) {
 		}
 		m.Do(func(mkv expvar.KeyValue) {
 			name := "rqlite." + kv.Key + "." + mkv.Key
-			gauge, unit := classify(kv.Key, mkv.Key)
+			def := definition(kv.Key, mkv.Key)
 			switch v := mkv.Value.(type) {
 			case *expvar.Int:
-				metrics = append(metrics, newMetric(name, unit, gauge, v.Value(), b.startTime, now))
+				metrics = append(metrics, newMetric(name, def, v.Value(), b.startTime, now))
 			case *expvar.Float:
-				metrics = append(metrics, newMetric(name, unit, gauge, v.Value(), b.startTime, now))
+				metrics = append(metrics, newMetric(name, def, v.Value(), b.startTime, now))
 			}
 		})
 	})
@@ -95,16 +92,17 @@ func (b *Bridge) Produce(_ context.Context) ([]metricdata.ScopeMetrics, error) {
 
 // newMetric returns a single metric holding the given value, either as a
 // gauge, or as a monotonic cumulative sum starting at startTime.
-func newMetric[N int64 | float64](name, unit string, gauge bool, value N, startTime, now time.Time) metricdata.Metrics {
+func newMetric[N int64 | float64](name string, def metricdefs.Definition, value N, startTime, now time.Time) metricdata.Metrics {
 	m := metricdata.Metrics{
-		Name: name,
-		Unit: unit,
+		Name:        name,
+		Unit:        def.Unit,
+		Description: def.Description,
 	}
 	dp := metricdata.DataPoint[N]{
 		Time:  now,
 		Value: value,
 	}
-	if gauge {
+	if def.Type == metricdefs.Gauge {
 		m.Data = metricdata.Gauge[N]{
 			DataPoints: []metricdata.DataPoint[N]{dp},
 		}
@@ -119,24 +117,18 @@ func newMetric[N int64 | float64](name, unit string, gauge bool, value N, startT
 	return m
 }
 
-// classify determines whether the given expvar metric is a gauge, and what
-// its unit is, based on its name. Metrics not identified as gauges are
-// monotonic counters. rqlite's expvar metrics are counters unless they are
-// written via Set, and those gauge-style metrics are identified here either
-// by naming convention, or by an explicit entry in gaugeOverrides.
-func classify(mapName, key string) (gauge bool, unit string) {
-	unit = metricUnit(mapName, key)
-	if gaugeOverrides[mapName][key] {
-		return true, unit
+// definition uses the history catalog for shared fields and retains the existing
+// expvar conventions for other maps, including dynamically registered ones.
+func definition(mapName, key string) metricdefs.Definition {
+	if d, ok := metricdefs.Lookup(mapName + "." + key); ok {
+		return d
 	}
-	switch {
-	case strings.Contains(key, "duration"),
-		strings.HasSuffix(key, "_size"),
-		strings.HasSuffix(key, "_ratio"),
-		strings.HasPrefix(key, "last_"):
-		return true, unit
+	d := metricdefs.Definition{Type: metricdefs.Counter, Unit: metricUnit(mapName, key)}
+	if gaugeOverrides[mapName][key] || strings.Contains(key, "duration") ||
+		strings.HasSuffix(key, "_size") || strings.HasSuffix(key, "_ratio") || strings.HasPrefix(key, "last_") {
+		d.Type = metricdefs.Gauge
 	}
-	return false, unit
+	return d
 }
 
 // metricUnit returns the UCUM unit code for the given expvar metric, or an
