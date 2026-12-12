@@ -7,7 +7,7 @@ import (
 	"sync/atomic"
 	"testing"
 
-	"github.com/rqlite/rqlite/v10/internal/metricdefs"
+	"github.com/rqlite/rqlite/v10/monitor"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 )
@@ -58,7 +58,7 @@ func Test_ExpvarDefinition(t *testing.T) {
 		{"store", "reap_snapshots", false, ""},
 	} {
 		d := definition(tt.mapName, tt.key)
-		gauge, unit := d.Type == metricdefs.Gauge, d.Unit
+		gauge, unit := d.Type == monitor.Gauge, d.Unit
 		if gauge != tt.wantGauge {
 			t.Fatalf("classify(%s, %s) gauge = %v, want %v", tt.mapName, tt.key, gauge, tt.wantGauge)
 		}
@@ -167,7 +167,7 @@ func Test_BridgeUsesHistoryDefinition(t *testing.T) {
 		t.Fatal(err)
 	}
 	metric := findMetric(t, sms, "rqlite.db.precompact_wal_size")
-	d, ok := metricdefs.Lookup("db.precompact_wal_size")
+	d, ok := monitor.LookupDefinition("db.precompact_wal_size")
 	if !ok || metric.Description == "" || metric.Description != d.Description || metric.Unit != d.Unit {
 		t.Fatalf("exported metadata does not match the catalog: %+v, %+v", metric, d)
 	}

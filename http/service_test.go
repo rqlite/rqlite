@@ -23,7 +23,6 @@ import (
 	cluster "github.com/rqlite/rqlite/v10/cluster/proto"
 	command "github.com/rqlite/rqlite/v10/command/proto"
 	"github.com/rqlite/rqlite/v10/db"
-	"github.com/rqlite/rqlite/v10/internal/metricdefs"
 	"github.com/rqlite/rqlite/v10/monitor"
 	"github.com/rqlite/rqlite/v10/proxy"
 	"github.com/rqlite/rqlite/v10/queue"
@@ -1428,11 +1427,11 @@ func Test_MetricsMetadata(t *testing.T) {
 	if w.Code != http.StatusOK || w.Header().Get("Content-Type") != "application/json; charset=utf-8" {
 		t.Fatalf("unexpected metadata response: %d %v", w.Code, w.Header())
 	}
-	var defs map[string]metricdefs.Definition
+	var defs map[string]monitor.Definition
 	if err := json.Unmarshal(w.Body.Bytes(), &defs); err != nil {
 		t.Fatal(err)
 	}
-	for path, want := range map[string]metricdefs.Definition{
+	for path, want := range map[string]monitor.Definition{
 		"http.queries":                {Type: "counter"},
 		"db.checkpoint_duration_ms":   {Type: "gauge", Unit: "ms"},
 		"store.fsm_apply_duration_us": {Type: "gauge", Unit: "us"},
