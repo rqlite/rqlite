@@ -245,6 +245,17 @@ func init() {
 	ResetStats()
 }
 
+// ExpvarStats returns a point-in-time copy of the HTTP expvar counters.
+func ExpvarStats() (map[string]any, error) {
+	counters := make(map[string]any)
+	stats.Do(func(kv expvar.KeyValue) {
+		if counter, ok := kv.Value.(*expvar.Int); ok {
+			counters[kv.Key] = counter.Value()
+		}
+	})
+	return counters, nil
+}
+
 // ResetStats resets the expvar stats for this module. Mostly for test purposes.
 func ResetStats() {
 	stats.Init()

@@ -32,6 +32,7 @@ import (
 	httpd "github.com/rqlite/rqlite/v10/http"
 	"github.com/rqlite/rqlite/v10/internal/rarchive"
 	"github.com/rqlite/rqlite/v10/internal/rtls"
+	"github.com/rqlite/rqlite/v10/monitor"
 	"github.com/rqlite/rqlite/v10/otlp"
 	"github.com/rqlite/rqlite/v10/proxy"
 	"github.com/rqlite/rqlite/v10/store"
@@ -211,6 +212,22 @@ func main() {
 	pxy := proxy.New(str, clstrClient)
 	pxy.SetAPIAddr(cfg.HTTPAdv)
 
+	// Start collecting this node's HTTP counters, including during cluster formation.
+	mon, err := monitor.NewService(monitor.Config{})
+	if err != nil {
+		log.Fatalf("failed to create monitor: %s", err)
+	}
+	if err := mon.Register("http", httpd.ExpvarStats); err != nil {
+		log.Fatalf("failed to register HTTP counters: %s", err)
+	}
+	monitorDone := make(chan struct{})
+	go func() {
+		defer close(monitorDone)
+		if err := mon.Run(mainCtx); err != nil {
+			log.Printf("monitor stopped: %s", err)
+		}
+	}()
+
 	// Create the HTTP service.
 	//
 	// We want to start the HTTP server as soon as possible, so the node is responsive and external
@@ -278,6 +295,7 @@ func main() {
 
 	// Block until done.
 	<-mainCtx.Done()
+	<-monitorDone
 
 	// Stop the HTTP server and other network access first so clients get notification as soon as
 	// possible that the node is going away.
