@@ -32,7 +32,6 @@ import (
 	"github.com/rqlite/rqlite/v10/http/console"
 	"github.com/rqlite/rqlite/v10/http/licenses"
 	"github.com/rqlite/rqlite/v10/internal/expvarutil"
-	"github.com/rqlite/rqlite/v10/internal/metricdefs"
 	"github.com/rqlite/rqlite/v10/internal/rsync"
 	"github.com/rqlite/rqlite/v10/internal/rtls"
 	"github.com/rqlite/rqlite/v10/monitor"
@@ -1888,7 +1887,7 @@ func (s *Service) handleMetricsMetadata(w http.ResponseWriter, r *http.Request, 
 	if qp.Pretty() {
 		enc.SetIndent("", "    ")
 	}
-	if err := enc.Encode(metricdefs.All()); err != nil {
+	if err := enc.Encode(monitor.Definitions()); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 	}
 }

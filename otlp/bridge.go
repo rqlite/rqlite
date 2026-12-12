@@ -6,7 +6,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/rqlite/rqlite/v10/internal/metricdefs"
+	"github.com/rqlite/rqlite/v10/monitor"
 	"go.opentelemetry.io/otel/sdk/instrumentation"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 )
@@ -92,7 +92,7 @@ func (b *Bridge) Produce(_ context.Context) ([]metricdata.ScopeMetrics, error) {
 
 // newMetric returns a single metric holding the given value, either as a
 // gauge, or as a monotonic cumulative sum starting at startTime.
-func newMetric[N int64 | float64](name string, def metricdefs.Definition, value N, startTime, now time.Time) metricdata.Metrics {
+func newMetric[N int64 | float64](name string, def monitor.Definition, value N, startTime, now time.Time) metricdata.Metrics {
 	m := metricdata.Metrics{
 		Name:        name,
 		Unit:        def.Unit,
@@ -102,7 +102,7 @@ func newMetric[N int64 | float64](name string, def metricdefs.Definition, value 
 		Time:  now,
 		Value: value,
 	}
-	if def.Type == metricdefs.Gauge {
+	if def.Type == monitor.Gauge {
 		m.Data = metricdata.Gauge[N]{
 			DataPoints: []metricdata.DataPoint[N]{dp},
 		}
@@ -119,14 +119,14 @@ func newMetric[N int64 | float64](name string, def metricdefs.Definition, value 
 
 // definition uses the history catalog for shared fields and retains the existing
 // expvar conventions for other maps, including dynamically registered ones.
-func definition(mapName, key string) metricdefs.Definition {
-	if d, ok := metricdefs.Lookup(mapName + "." + key); ok {
+func definition(mapName, key string) monitor.Definition {
+	if d, ok := monitor.LookupDefinition(mapName + "." + key); ok {
 		return d
 	}
-	d := metricdefs.Definition{Type: metricdefs.Counter, Unit: metricUnit(mapName, key)}
+	d := monitor.Definition{Type: monitor.Counter, Unit: metricUnit(mapName, key)}
 	if gaugeOverrides[mapName][key] || strings.Contains(key, "duration") ||
 		strings.HasSuffix(key, "_size") || strings.HasSuffix(key, "_ratio") || strings.HasPrefix(key, "last_") {
-		d.Type = metricdefs.Gauge
+		d.Type = monitor.Gauge
 	}
 	return d
 }

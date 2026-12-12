@@ -1,5 +1,4 @@
-// Package metricdefs describes the fields in rqlite's built-in metrics history.
-package metricdefs
+package monitor
 
 import "maps"
 
@@ -18,14 +17,14 @@ type Definition struct {
 	Description string `json:"description"`
 }
 
-// Lookup finds a field by its dotted path relative to a sample's values.
-func Lookup(path string) (Definition, bool) {
+// LookupDefinition finds a field by its dotted path relative to a sample's values.
+func LookupDefinition(path string) (Definition, bool) {
 	d, ok := definitions[path]
 	return d, ok
 }
 
-// All returns a copy of the built-in definitions keyed by field path.
-func All() map[string]Definition {
+// Definitions returns a copy of the built-in definitions keyed by field path.
+func Definitions() map[string]Definition {
 	return maps.Clone(definitions)
 }
 
