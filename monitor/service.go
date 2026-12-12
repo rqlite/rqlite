@@ -25,9 +25,9 @@ type source struct {
 	stats func() (map[string]any, error)
 }
 
-// Service periodically collects data from registered sources into a History.
+// Service periodically collects data from registered sources into a Store.
 type Service struct {
-	history  *History
+	store    *Store
 	interval time.Duration
 	running  atomic.Bool
 
@@ -43,16 +43,16 @@ func NewService(cfg Config) (*Service, error) {
 	if cfg.Interval == 0 {
 		cfg.Interval = DefaultInterval
 	}
-	history, err := NewHistory(cfg.Capacity, cfg.MaxAge)
+	store, err := NewStore(cfg.Capacity, cfg.MaxAge)
 	if err != nil {
 		return nil, err
 	}
-	return &Service{history: history, interval: cfg.Interval}, nil
+	return &Service{store: store, interval: cfg.Interval}, nil
 }
 
-// History returns the service's sample history.
-func (s *Service) History() *History {
-	return s.history
+// Store returns the service's sample store.
+func (s *Service) Store() *Store {
+	return s.store
 }
 
 // Register adds a named callback, which may be a component's Stats method.
@@ -115,5 +115,5 @@ func (s *Service) collect() {
 		}
 		sample.Values[src.name] = values
 	}
-	s.history.Add(sample)
+	s.store.Add(sample)
 }

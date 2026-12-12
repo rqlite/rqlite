@@ -52,7 +52,7 @@ func TestServiceCollection(t *testing.T) {
 		done := make(chan error, 1)
 		go func() { done <- s.Run(ctx) }()
 		synctest.Wait()
-		first, ok := s.History().AtOrBefore(start)
+		first, ok := s.Store().AtOrBefore(start)
 		if !ok || !first.Timestamp.Equal(start) || first.Values["counter"]["value"] != 1 || len(first.Errors) != 0 {
 			t.Fatalf("unexpected startup sample: %+v, found %v", first, ok)
 		}
@@ -66,7 +66,7 @@ func TestServiceCollection(t *testing.T) {
 		}
 		time.Sleep(20 * time.Second)
 		synctest.Wait()
-		all := s.History().All()
+		all := s.Store().All()
 		if len(all) != 3 {
 			t.Fatalf("got %d samples after 20 seconds, want 3", len(all))
 		}
@@ -88,7 +88,7 @@ func TestServiceCollection(t *testing.T) {
 			t.Fatal(err)
 		}
 		time.Sleep(15*time.Minute + time.Nanosecond)
-		if calls != 3 || len(s.History().All()) != 0 {
+		if calls != 3 || len(s.Store().All()) != 0 {
 			t.Error("expected collection to stop and retained samples to expire")
 		}
 	})
@@ -126,7 +126,7 @@ func TestServiceBlockedSource(t *testing.T) {
 		if err := s.Run(ctx); err == nil {
 			t.Error("accepted overlapping Run")
 		}
-		if got := s.History().All(); len(got) != 1 || got[0].Values["slow"]["pass"] != 1 {
+		if got := s.Store().All(); len(got) != 1 || got[0].Values["slow"]["pass"] != 1 {
 			t.Errorf("history during blocked pass: %+v", got)
 		}
 		if err := s.Register("late", func() (map[string]any, error) { return nil, nil }); err != nil {
@@ -137,7 +137,7 @@ func TestServiceBlockedSource(t *testing.T) {
 		if err := <-done; err != nil {
 			t.Fatal(err)
 		}
-		all := s.History().All()
+		all := s.Store().All()
 		if len(all) != 2 || !all[1].Timestamp.Equal(started) || all[1].Values["slow"]["pass"] != 2 {
 			t.Fatalf("in-progress pass did not finish with its start time: %+v", all)
 		}

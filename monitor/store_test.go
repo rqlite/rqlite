@@ -7,25 +7,25 @@ import (
 	"time"
 )
 
-func TestHistoryOrderAndLookup(t *testing.T) {
+func TestStoreOrderAndLookup(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		h, err := NewHistory(3, time.Minute)
+		store, err := NewStore(3, time.Minute)
 		if err != nil {
 			t.Fatal(err)
 		}
 		start := time.Now().Add(-10 * time.Second)
 		at := func(sec int) time.Time { return start.Add(time.Duration(sec) * time.Second) }
-		if len(h.All()) != 0 {
-			t.Fatal("new history contains samples")
+		if len(store.All()) != 0 {
+			t.Fatal("new store contains samples")
 		}
-		if _, ok := h.AtOrBefore(at(0)); ok {
-			t.Fatal("found a sample in empty history")
+		if _, ok := store.AtOrBefore(at(0)); ok {
+			t.Fatal("found a sample in empty store")
 		}
 		for _, sec := range []int{1, 3, 2, 5, 4, 2} {
-			h.Add(Sample{Timestamp: at(sec)})
+			store.Add(Sample{Timestamp: at(sec)})
 		}
-		h.Add(Sample{Timestamp: at(4), Values: map[string]map[string]any{"new": {"count": 42}}})
-		all := h.All()
+		store.Add(Sample{Timestamp: at(4), Values: map[string]map[string]any{"new": {"count": 42}}})
+		all := store.All()
 		if len(all) != 3 {
 			t.Fatalf("got %d samples, want 3", len(all))
 		}
@@ -47,16 +47,16 @@ func TestHistoryOrderAndLookup(t *testing.T) {
 			{at(4), 4},
 			{at(6), 5},
 		} {
-			s, ok := h.AtOrBefore(tc.query)
+			s, ok := store.AtOrBefore(tc.query)
 			if ok != (tc.want != 0) || (ok && !s.Timestamp.Equal(at(tc.want))) {
 				t.Errorf("lookup %v returned (%v, %v), want sample %d", tc.query, s.Timestamp, ok, tc.want)
 			}
 		}
 		// The caller owns the slice returned by All, even after ring wraparound.
 		all[2] = Sample{}
-		h.Add(Sample{Timestamp: at(6)})
-		if s, ok := h.AtOrBefore(at(5)); !ok || !s.Timestamp.Equal(at(5)) {
-			t.Error("editing the returned slice changed retained history")
+		store.Add(Sample{Timestamp: at(6)})
+		if s, ok := store.AtOrBefore(at(5)); !ok || !s.Timestamp.Equal(at(5)) {
+			t.Error("editing the returned slice changed the stored samples")
 		}
 		if !all[0].Timestamp.Equal(at(3)) {
 			t.Error("adding a sample changed a previously returned slice")
@@ -64,38 +64,38 @@ func TestHistoryOrderAndLookup(t *testing.T) {
 	})
 }
 
-func TestHistoryExpiry(t *testing.T) {
+func TestStoreExpiry(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		const age = time.Minute
-		h, err := NewHistory(5, age)
+		store, err := NewStore(5, age)
 		if err != nil {
 			t.Fatal(err)
 		}
 		now := time.Now()
-		h.Add(Sample{Timestamp: now.Add(-age)})
-		h.Add(Sample{Timestamp: now})
-		if got := len(h.All()); got != 2 {
+		store.Add(Sample{Timestamp: now.Add(-age)})
+		store.Add(Sample{Timestamp: now})
+		if got := len(store.All()); got != 2 {
 			t.Fatalf("at the age boundary: got %d samples, want 2", got)
 		}
 		time.Sleep(time.Nanosecond)
-		if _, ok := h.AtOrBefore(now.Add(-age)); ok {
+		if _, ok := store.AtOrBefore(now.Add(-age)); ok {
 			t.Fatal("lookup returned expired sample")
 		}
 		time.Sleep(age)
-		if got := h.All(); len(got) != 0 {
+		if got := store.All(); len(got) != 0 {
 			t.Fatalf("expired samples still visible after collection stopped: %v", got)
 		}
-		h.Add(Sample{Timestamp: now})
-		h.Add(Sample{Timestamp: time.Now()})
-		if got := h.All(); len(got) != 1 || !got[0].Timestamp.Equal(time.Now()) {
+		store.Add(Sample{Timestamp: now})
+		store.Add(Sample{Timestamp: time.Now()})
+		if got := store.All(); len(got) != 1 || !got[0].Timestamp.Equal(time.Now()) {
 			t.Fatalf("got %v after adding expired and fresh samples", got)
 		}
 	})
 }
 
-func TestHistoryConcurrentAccess(t *testing.T) {
+func TestStoreConcurrentAccess(t *testing.T) {
 	const capacity = 10
-	h, err := NewHistory(capacity, time.Hour)
+	store, err := NewStore(capacity, time.Hour)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,13 +104,13 @@ func TestHistoryConcurrentAccess(t *testing.T) {
 	for i := range 100 {
 		wg.Go(func() {
 			ts := start.Add(time.Duration(i) * time.Millisecond)
-			h.Add(Sample{Timestamp: ts})
-			h.AtOrBefore(ts)
-			h.All()
+			store.Add(Sample{Timestamp: ts})
+			store.AtOrBefore(ts)
+			store.All()
 		})
 	}
 	wg.Wait()
-	all := h.All()
+	all := store.All()
 	if len(all) != capacity {
 		t.Fatalf("got %d samples, want %d", len(all), capacity)
 	}
