@@ -1909,7 +1909,7 @@ func (s *Service) handleMetricsHistory(w http.ResponseWriter, r *http.Request, q
 	}
 
 	var samples []monitor.Sample
-	if at, ok := qp["at"]; ok {
+	if at, ok := qp.At(); ok {
 		t, err := time.Parse(time.RFC3339Nano, at)
 		if err != nil {
 			http.Error(w, "at must be an RFC3339 timestamp", http.StatusBadRequest)
