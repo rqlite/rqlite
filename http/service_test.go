@@ -1501,6 +1501,25 @@ func Test_MetricsMetadata(t *testing.T) {
 	}
 }
 
+func checkMetricsHistory(t *testing.T, body []byte, start time.Time, id, values string) {
+	t.Helper()
+	end := time.Now()
+	var response struct {
+		ID     string          `json:"id"`
+		Time   time.Time       `json:"time"`
+		Values json.RawMessage `json:"values"`
+	}
+	if err := json.Unmarshal(body, &response); err != nil {
+		t.Fatal(err)
+	}
+	if response.Time.Location() != time.UTC || response.Time.Before(start) || response.Time.After(end) {
+		t.Errorf("expected UTC response time between %v and %v, got %v", start, end, response.Time)
+	}
+	if response.ID != id || string(response.Values) != values {
+		t.Errorf("got %s, want node %q with values %s", body, id, values)
+	}
+}
+
 func Test_MetricsHistory(t *testing.T) {
 	t1 := time.Date(2026, 12, 12, 12, 0, 0, 123, time.UTC)
 	t2 := t1.Add(10 * time.Second)
@@ -1525,16 +1544,18 @@ func Test_MetricsHistory(t *testing.T) {
 	const secondJSON = `{"timestamp":"2026-12-12T12:00:10.000000123Z","values":{},"errors":{"http":"unavailable"}}`
 	query := url.Values{"at": {"2026-12-12T13:00:01.000000123+01:00"}}
 	for _, tc := range []struct{ path, want string }{
-		{"/metrics/history", `{"id":"node-2","values":[` + firstJSON + "," + secondJSON + `]}`},
-		{"/metrics/history?" + query.Encode(), `{"id":"node-2","values":[` + firstJSON + `]}`},
+		{"/metrics/history", "[" + firstJSON + "," + secondJSON + "]"},
+		{"/metrics/history?" + query.Encode(), "[" + firstJSON + "]"},
 	} {
 		req := httptest.NewRequest(http.MethodGet, tc.path, nil)
 		req.SetBasicAuth("reader", "pass")
 		w := httptest.NewRecorder()
+		start := time.Now()
 		s.ServeHTTP(w, req)
-		if w.Code != http.StatusOK || strings.TrimSpace(w.Body.String()) != tc.want {
-			t.Errorf("%s returned %d %s, want 200 %s", tc.path, w.Code, w.Body, tc.want)
+		if w.Code != http.StatusOK {
+			t.Fatalf("%s returned %d %s", tc.path, w.Code, w.Body)
 		}
+		checkMetricsHistory(t, w.Body.Bytes(), start, "node-2", tc.want)
 		if ct := w.Header().Get("Content-Type"); ct != "application/json; charset=utf-8" {
 			t.Errorf("Content-Type = %q", ct)
 		}
@@ -1567,12 +1588,13 @@ func Test_MetricsHistoryEmptyAndErrors(t *testing.T) {
 			s := New("", nil, nil, nil, nil)
 			s.History = tc.reader
 			w := httptest.NewRecorder()
+			start := time.Now()
 			s.ServeHTTP(w, httptest.NewRequest(tc.method, tc.path, nil))
 			if w.Code != tc.status {
 				t.Fatalf("got %d %s, want %d", w.Code, w.Body, tc.status)
 			}
-			if tc.status == http.StatusOK && strings.TrimSpace(w.Body.String()) != `{"id":"node-1","values":[]}` {
-				t.Errorf("empty history returned %s", w.Body)
+			if tc.status == http.StatusOK {
+				checkMetricsHistory(t, w.Body.Bytes(), start, "node-1", "[]")
 			}
 		})
 	}
