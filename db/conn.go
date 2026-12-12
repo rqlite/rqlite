@@ -918,11 +918,22 @@ func (c *Conn) exec(ctx context.Context, query string) error {
 	return err
 }
 
-// Checkpoint runs a WAL checkpoint in the given mode. The busy timeout of
+// Checkpoint runs a WAL checkpoint on the main database. The busy timeout of
 // the connection bounds how long the checkpoint waits for readers.
 func (c *Conn) Checkpoint(mode CheckpointMode) (*CheckpointMeta, error) {
+	if mode != CheckpointRestart && mode != CheckpointTruncate {
+		return nil, fmt.Errorf("unsupported checkpoint mode %d", mode)
+	}
 	meta := &CheckpointMeta{}
-	err := c.conn.QueryRowContext(context.Background(), checkpointPRAGMAs[mode]).Scan(&meta.Code, &meta.Pages, &meta.Moved)
+	err := c.conn.Raw(func(driverConn any) error {
+		busy, pages, moved, err := driverConn.(*sqlite3.SQLiteConn).WALCheckpoint("main", sqlite3.CheckpointMode(mode))
+		if busy {
+			meta.Code = 1
+		}
+		meta.Pages = pages
+		meta.Moved = moved
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}

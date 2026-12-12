@@ -89,23 +89,14 @@ var (
 	ErrQueryWrite = errors.New("attempt to change database via query operation")
 )
 
-// CheckpointMode is the mode in which a checkpoint runs. The
-// numbers correspond to the values used in the SQLite PRAGMA
-// wal_checkpoint command simply for clarity and ease of use.
+// CheckpointMode is the mode in which a WAL checkpoint runs.
 type CheckpointMode int
 
 const (
 	// CheckpointRestart instructs the checkpoint to run in restart mode.
-	CheckpointRestart CheckpointMode = 2
+	CheckpointRestart = CheckpointMode(sqlite3.CheckpointRestart)
 	// CheckpointTruncate instructs the checkpoint to run in truncate mode.
-	CheckpointTruncate CheckpointMode = 3
-)
-
-var (
-	checkpointPRAGMAs = map[CheckpointMode]string{
-		CheckpointRestart:  "PRAGMA wal_checkpoint(RESTART)",
-		CheckpointTruncate: "PRAGMA wal_checkpoint(TRUNCATE)",
-	}
+	CheckpointTruncate = CheckpointMode(sqlite3.CheckpointTruncate)
 )
 
 // IntegrityCheckMode selects between PRAGMA quick_check and PRAGMA integrity_check.
@@ -257,7 +248,7 @@ type PoolStats struct {
 
 // CheckpointMeta contains metadata about a WAL checkpoint operation.
 type CheckpointMeta struct {
-	// Code is the return code for the operation. Zero if successful.
+	// Code is zero on success or one if the checkpoint was busy.
 	Code int
 
 	// Pages is the total number of frames in the WAL.
