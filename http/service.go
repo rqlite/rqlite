@@ -562,8 +562,8 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.handleReadyz(w, r, params)
 	case r.URL.Path == "/licenses":
 		s.handleLicenses(w, r, params)
-	case r.URL.Path == "/metrics":
-		s.handleMetrics(w, r, params)
+	case r.URL.Path == "/metrics/history":
+		s.handleMetricsHistory(w, r, params)
 	case r.URL.Path == "/debug/vars":
 		s.handleExpvar(w, r, params)
 	case strings.HasPrefix(r.URL.Path, "/debug/pprof"):
@@ -1869,8 +1869,8 @@ func (s *Service) handleRequest(w http.ResponseWriter, r *http.Request, qp Query
 	s.writeResponse(w, qp, resp)
 }
 
-// handleMetrics serves the local history or the sample at or before a given time.
-func (s *Service) handleMetrics(w http.ResponseWriter, r *http.Request, qp QueryParams) {
+// handleMetricsHistory serves the local history or the sample at or before a given time.
+func (s *Service) handleMetricsHistory(w http.ResponseWriter, r *http.Request, qp QueryParams) {
 	if !s.CheckRequestPerm(r, auth.PermStatus) {
 		w.WriteHeader(http.StatusUnauthorized)
 		return

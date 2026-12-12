@@ -493,7 +493,7 @@ func Test_401Routes_NoBasicAuth(t *testing.T) {
 		"/readyz",
 		"/licenses",
 		"/debug/vars",
-		"/metrics",
+		"/metrics/history",
 		"/debug/pprof/cmdline",
 		"/debug/pprof/profile",
 		"/debug/pprof/symbol",
@@ -537,7 +537,7 @@ func Test_401Routes_BasicAuthBadPassword(t *testing.T) {
 		"/reap",
 		"/readyz",
 		"/debug/vars",
-		"/metrics",
+		"/metrics/history",
 		"/debug/pprof/cmdline",
 		"/debug/pprof/profile",
 		"/debug/pprof/symbol",
@@ -590,7 +590,7 @@ func Test_401Routes_BasicAuthBadPerm(t *testing.T) {
 		"/reap",
 		"/readyz",
 		"/debug/vars",
-		"/metrics",
+		"/metrics/history",
 		"/debug/pprof/cmdline",
 		"/debug/pprof/profile",
 		"/debug/pprof/symbol",
@@ -1415,7 +1415,7 @@ func Test_getSubJSON_RejectsTrailingData(t *testing.T) {
 	}
 }
 
-func Test_Metrics(t *testing.T) {
+func Test_MetricsHistory(t *testing.T) {
 	t1 := time.Date(2026, 12, 12, 12, 0, 0, 123, time.UTC)
 	t2 := t1.Add(10 * time.Second)
 	first := monitor.Sample{Timestamp: t1, Values: map[string]map[string]any{"http": {"queries": int64(9007199254740993)}}}
@@ -1439,8 +1439,8 @@ func Test_Metrics(t *testing.T) {
 	const secondJSON = `{"timestamp":"2026-12-12T12:00:10.000000123Z","values":{},"errors":{"http":"unavailable"}}`
 	query := url.Values{"at": {"2026-12-12T13:00:01.000000123+01:00"}}
 	for _, tc := range []struct{ path, want string }{
-		{"/metrics", `{"id":"node-2","values":[` + firstJSON + "," + secondJSON + `]}`},
-		{"/metrics?" + query.Encode(), `{"id":"node-2","values":` + firstJSON + `}`},
+		{"/metrics/history", `{"id":"node-2","values":[` + firstJSON + "," + secondJSON + `]}`},
+		{"/metrics/history?" + query.Encode(), `{"id":"node-2","values":` + firstJSON + `}`},
 	} {
 		req := httptest.NewRequest(http.MethodGet, tc.path, nil)
 		req.SetBasicAuth("reader", "pass")
@@ -1455,7 +1455,7 @@ func Test_Metrics(t *testing.T) {
 	}
 }
 
-func Test_MetricsEmptyAndErrors(t *testing.T) {
+func Test_MetricsHistoryEmptyAndErrors(t *testing.T) {
 	empty := &mockHistoryReader{
 		nodeID:  "node-1",
 		samples: []monitor.Sample{},
@@ -1468,12 +1468,13 @@ func Test_MetricsEmptyAndErrors(t *testing.T) {
 		reader HistoryReader
 		status int
 	}{
-		{"empty", http.MethodGet, "/metrics", empty, http.StatusOK},
-		{"no matching sample", http.MethodGet, "/metrics?at=2026-12-12T00:00:00Z", empty, http.StatusNotFound},
-		{"empty timestamp", http.MethodGet, "/metrics?at=", empty, http.StatusBadRequest},
-		{"bad timestamp", http.MethodGet, "/metrics?at=yesterday", empty, http.StatusBadRequest},
-		{"wrong method", http.MethodPost, "/metrics", empty, http.StatusMethodNotAllowed},
-		{"unavailable", http.MethodGet, "/metrics", nil, http.StatusServiceUnavailable},
+		{"empty", http.MethodGet, "/metrics/history", empty, http.StatusOK},
+		{"reserved parent path", http.MethodGet, "/metrics", empty, http.StatusNotFound},
+		{"no matching sample", http.MethodGet, "/metrics/history?at=2026-12-12T00:00:00Z", empty, http.StatusNotFound},
+		{"empty timestamp", http.MethodGet, "/metrics/history?at=", empty, http.StatusBadRequest},
+		{"bad timestamp", http.MethodGet, "/metrics/history?at=yesterday", empty, http.StatusBadRequest},
+		{"wrong method", http.MethodPost, "/metrics/history", empty, http.StatusMethodNotAllowed},
+		{"unavailable", http.MethodGet, "/metrics/history", nil, http.StatusServiceUnavailable},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := New("", nil, nil, nil, nil)
