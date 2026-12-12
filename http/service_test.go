@@ -493,7 +493,7 @@ func Test_401Routes_NoBasicAuth(t *testing.T) {
 		"/readyz",
 		"/licenses",
 		"/debug/vars",
-		"/debug/history",
+		"/metrics",
 		"/debug/pprof/cmdline",
 		"/debug/pprof/profile",
 		"/debug/pprof/symbol",
@@ -537,7 +537,7 @@ func Test_401Routes_BasicAuthBadPassword(t *testing.T) {
 		"/reap",
 		"/readyz",
 		"/debug/vars",
-		"/debug/history",
+		"/metrics",
 		"/debug/pprof/cmdline",
 		"/debug/pprof/profile",
 		"/debug/pprof/symbol",
@@ -590,7 +590,7 @@ func Test_401Routes_BasicAuthBadPerm(t *testing.T) {
 		"/reap",
 		"/readyz",
 		"/debug/vars",
-		"/debug/history",
+		"/metrics",
 		"/debug/pprof/cmdline",
 		"/debug/pprof/profile",
 		"/debug/pprof/symbol",
@@ -1415,7 +1415,7 @@ func Test_getSubJSON_RejectsTrailingData(t *testing.T) {
 	}
 }
 
-func Test_History(t *testing.T) {
+func Test_Metrics(t *testing.T) {
 	t1 := time.Date(2026, 12, 12, 12, 0, 0, 123, time.UTC)
 	t2 := t1.Add(10 * time.Second)
 	first := monitor.Sample{Timestamp: t1, Values: map[string]map[string]any{"http": {"queries": int64(9007199254740993)}}}
@@ -1438,8 +1438,8 @@ func Test_History(t *testing.T) {
 	const secondJSON = `{"timestamp":"2026-12-12T12:00:10.000000123Z","values":{},"errors":{"http":"unavailable"}}`
 	query := url.Values{"at": {"2026-12-12T13:00:01.000000123+01:00"}}
 	for _, tc := range []struct{ path, want string }{
-		{"/debug/history", "[" + firstJSON + "," + secondJSON + "]"},
-		{"/debug/history?" + query.Encode(), firstJSON},
+		{"/metrics", "[" + firstJSON + "," + secondJSON + "]"},
+		{"/metrics?" + query.Encode(), firstJSON},
 	} {
 		req := httptest.NewRequest(http.MethodGet, tc.path, nil)
 		req.SetBasicAuth("reader", "pass")
@@ -1454,7 +1454,7 @@ func Test_History(t *testing.T) {
 	}
 }
 
-func Test_HistoryEmptyAndErrors(t *testing.T) {
+func Test_MetricsEmptyAndErrors(t *testing.T) {
 	empty := &mockHistoryReader{
 		samples: []monitor.Sample{},
 		lookup:  func(time.Time) (monitor.Sample, bool) { return monitor.Sample{}, false },
@@ -1466,12 +1466,12 @@ func Test_HistoryEmptyAndErrors(t *testing.T) {
 		reader HistoryReader
 		status int
 	}{
-		{"empty", http.MethodGet, "/debug/history", empty, http.StatusOK},
-		{"no matching sample", http.MethodGet, "/debug/history?at=2026-12-12T00:00:00Z", empty, http.StatusNotFound},
-		{"empty timestamp", http.MethodGet, "/debug/history?at=", empty, http.StatusBadRequest},
-		{"bad timestamp", http.MethodGet, "/debug/history?at=yesterday", empty, http.StatusBadRequest},
-		{"wrong method", http.MethodPost, "/debug/history", empty, http.StatusMethodNotAllowed},
-		{"unavailable", http.MethodGet, "/debug/history", nil, http.StatusServiceUnavailable},
+		{"empty", http.MethodGet, "/metrics", empty, http.StatusOK},
+		{"no matching sample", http.MethodGet, "/metrics?at=2026-12-12T00:00:00Z", empty, http.StatusNotFound},
+		{"empty timestamp", http.MethodGet, "/metrics?at=", empty, http.StatusBadRequest},
+		{"bad timestamp", http.MethodGet, "/metrics?at=yesterday", empty, http.StatusBadRequest},
+		{"wrong method", http.MethodPost, "/metrics", empty, http.StatusMethodNotAllowed},
+		{"unavailable", http.MethodGet, "/metrics", nil, http.StatusServiceUnavailable},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := New("", nil, nil, nil, nil)
