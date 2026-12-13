@@ -1501,19 +1501,23 @@ func Test_MetricsMetadata(t *testing.T) {
 	}
 }
 
-func checkMetricsHistory(t *testing.T, body []byte, start time.Time, id, values string) {
+func checkMetricsHistory(t *testing.T, body []byte, start time.Time, id, interval, values string) {
 	t.Helper()
 	end := time.Now()
 	var response struct {
-		ID     string          `json:"id"`
-		Time   time.Time       `json:"time"`
-		Values json.RawMessage `json:"values"`
+		ID                 string          `json:"id"`
+		Time               time.Time       `json:"time"`
+		CollectionInterval string          `json:"collection_interval"`
+		Values             json.RawMessage `json:"values"`
 	}
 	if err := json.Unmarshal(body, &response); err != nil {
 		t.Fatal(err)
 	}
 	if response.Time.Location() != time.UTC || response.Time.Before(start) || response.Time.After(end) {
 		t.Errorf("expected UTC response time between %v and %v, got %v", start, end, response.Time)
+	}
+	if response.CollectionInterval != interval {
+		t.Errorf("collection_interval = %q, want %q", response.CollectionInterval, interval)
 	}
 	if response.ID != id || string(response.Values) != values {
 		t.Errorf("got %s, want node %q with values %s", body, id, values)
@@ -1530,8 +1534,9 @@ func Test_MetricsHistory(t *testing.T) {
 	}}
 	s := New("", nil, nil, nil, cred)
 	s.History = &mockHistoryReader{
-		nodeID:  "node-2",
-		samples: []monitor.Sample{first, second},
+		nodeID:   "node-2",
+		interval: 1500 * time.Millisecond,
+		samples:  []monitor.Sample{first, second},
 		lookup: func(at time.Time) (monitor.Sample, bool) {
 			want := t1.Add(time.Second)
 			if !at.Equal(want) {
@@ -1555,7 +1560,7 @@ func Test_MetricsHistory(t *testing.T) {
 		if w.Code != http.StatusOK {
 			t.Fatalf("%s returned %d %s", tc.path, w.Code, w.Body)
 		}
-		checkMetricsHistory(t, w.Body.Bytes(), start, "node-2", tc.want)
+		checkMetricsHistory(t, w.Body.Bytes(), start, "node-2", "1.5s", tc.want)
 		if ct := w.Header().Get("Content-Type"); ct != "application/json; charset=utf-8" {
 			t.Errorf("Content-Type = %q", ct)
 		}
@@ -1564,9 +1569,10 @@ func Test_MetricsHistory(t *testing.T) {
 
 func Test_MetricsHistoryEmptyAndErrors(t *testing.T) {
 	empty := &mockHistoryReader{
-		nodeID:  "node-1",
-		samples: []monitor.Sample{},
-		lookup:  func(time.Time) (monitor.Sample, bool) { return monitor.Sample{}, false },
+		nodeID:   "node-1",
+		interval: monitor.DefaultInterval,
+		samples:  []monitor.Sample{},
+		lookup:   func(time.Time) (monitor.Sample, bool) { return monitor.Sample{}, false },
 	}
 	for _, tc := range []struct {
 		name   string
@@ -1576,7 +1582,7 @@ func Test_MetricsHistoryEmptyAndErrors(t *testing.T) {
 		status int
 	}{
 		{"empty", http.MethodGet, "/metrics/history", empty, http.StatusOK},
-		{"nil slice", http.MethodGet, "/metrics/history", &mockHistoryReader{nodeID: "node-1"}, http.StatusOK},
+		{"nil slice", http.MethodGet, "/metrics/history", &mockHistoryReader{nodeID: "node-1", interval: monitor.DefaultInterval}, http.StatusOK},
 		{"reserved parent path", http.MethodGet, "/metrics", empty, http.StatusNotFound},
 		{"no matching sample", http.MethodGet, "/metrics/history?at=2026-12-12T00:00:00Z", empty, http.StatusNotFound},
 		{"empty timestamp", http.MethodGet, "/metrics/history?at=", empty, http.StatusBadRequest},
@@ -1594,7 +1600,7 @@ func Test_MetricsHistoryEmptyAndErrors(t *testing.T) {
 				t.Fatalf("got %d %s, want %d", w.Code, w.Body, tc.status)
 			}
 			if tc.status == http.StatusOK {
-				checkMetricsHistory(t, w.Body.Bytes(), start, "node-1", "[]")
+				checkMetricsHistory(t, w.Body.Bytes(), start, "node-1", "10s", "[]")
 			}
 		})
 	}
@@ -4319,13 +4325,18 @@ func (m *mockClusterService) Stats() (map[string]any, error) {
 }
 
 type mockHistoryReader struct {
-	nodeID  string
-	samples []monitor.Sample
-	lookup  func(time.Time) (monitor.Sample, bool)
+	nodeID   string
+	interval time.Duration
+	samples  []monitor.Sample
+	lookup   func(time.Time) (monitor.Sample, bool)
 }
 
 func (m *mockHistoryReader) NodeID() string {
 	return m.nodeID
+}
+
+func (m *mockHistoryReader) Interval() time.Duration {
+	return m.interval
 }
 
 func (m *mockHistoryReader) All() []monitor.Sample {
