@@ -21,6 +21,9 @@ func TestServiceConfigAndRegistration(t *testing.T) {
 	if got := s.NodeID(); got != "node-2" {
 		t.Fatalf("got node ID %q, want node-2", got)
 	}
+	if got := s.Interval(); got != DefaultInterval {
+		t.Fatalf("got default interval %s, want %s", got, DefaultInterval)
+	}
 	stats := func() (map[string]any, error) { return nil, nil }
 	if err := s.Register("", stats); err == nil {
 		t.Error("accepted empty source name")
@@ -104,6 +107,9 @@ func TestServiceBlockedSource(t *testing.T) {
 			t.Fatal(err)
 		}
 		calls := 0
+		if got := s.Interval(); got != time.Second {
+			t.Fatalf("got collection interval %s, want 1s", got)
+		}
 		entered, release := make(chan struct{}), make(chan struct{})
 		if err := s.Register("slow", func() (map[string]any, error) {
 			calls++

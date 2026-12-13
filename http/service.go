@@ -111,6 +111,7 @@ type StatusReporter interface {
 // HistoryReader provides read access to a node's retained samples.
 type HistoryReader interface {
 	NodeID() string
+	Interval() time.Duration
 	// All returns samples oldest first, or an empty slice when history is empty.
 	All() []monitor.Sample
 	AtOrBefore(time.Time) (monitor.Sample, bool)
@@ -1940,9 +1941,10 @@ func (s *Service) handleMetricsHistory(w http.ResponseWriter, r *http.Request, q
 		enc.SetIndent("", "    ")
 	}
 	if err := enc.Encode(map[string]any{
-		"id":     s.History.NodeID(),
-		"time":   time.Now().UTC(),
-		"values": samples,
+		"id":                  s.History.NodeID(),
+		"time":                time.Now().UTC(),
+		"collection_interval": s.History.Interval().String(),
+		"values":              samples,
 	}); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 	}

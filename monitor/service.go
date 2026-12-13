@@ -58,6 +58,11 @@ func (s *Service) NodeID() string {
 	return s.nodeID
 }
 
+// Interval returns the configured duration between collection passes.
+func (s *Service) Interval() time.Duration {
+	return s.interval
+}
+
 // All returns this node's retained samples, oldest first.
 func (s *Service) All() []Sample {
 	return s.store.All()

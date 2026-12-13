@@ -1,6 +1,6 @@
 # Node metrics
 
-`GET /metrics/history` returns a JSON object with the collecting node's Raft ID in `id` and an array of retained samples in `values`, oldest first. The top-level `time` field records when the node generated the response, in UTC using RFC3339. Each node collects its first sample at startup and samples every 10 seconds. It keeps up to 90 samples from the past 15 minutes in memory. Restarting a node starts a new history. When authentication is enabled, reading history requires the `status` permission.
+`GET /metrics/history` returns a JSON object with the collecting node's Raft ID in `id` and an array of retained samples in `values`, oldest first. The top-level `time` field records when the node generated the response, in UTC using RFC3339. The top-level `collection_interval` field gives the configured sampling interval as a Go duration string (default `"10s"`). Each node collects its first sample at startup. It keeps up to 90 samples from the past 15 minutes in memory. Restarting a node starts a new history. When authentication is enabled, reading history requires the `status` permission.
 
 Within that array, each sample has a UTC `timestamp` marking the start of one collection pass across all sources. If a source fails, its error message appears in `errors` under the source name.
 
@@ -42,4 +42,4 @@ Supply `?at=<RFC3339 timestamp>` to retrieve the newest retained sample at or be
 curl -sSG http://localhost:4001/metrics/history --data-urlencode 'at=2026-12-12T12:00:00Z'
 ```
 
-A node whose ID is `node-1` returns `{"id":"node-1","time":"2026-12-12T12:00:00Z","values":[]}` when its history is empty. A lookup before the earliest retained sample returns HTTP 404. An invalid timestamp returns HTTP 400.
+A node whose ID is `node-1` returns `{"id":"node-1","time":"2026-12-12T12:00:00Z","collection_interval":"10s","values":[]}` when its history is empty. A lookup before the earliest retained sample returns HTTP 404. An invalid timestamp returns HTTP 400.
