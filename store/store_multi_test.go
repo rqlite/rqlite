@@ -2765,3 +2765,63 @@ func Test_MultiNodeRequest_AutoLevel(t *testing.T) {
 		t.Fatalf("expected ErrNotLeader for AUTO request on follower, got: %v", err)
 	}
 }
+
+// Test_MultiNodeJoinLeaderID tests that a join request from a node using the
+// leader's ID, but a different address, either succeeds or leaves the
+// cluster unchanged. Join replaces a node with the same ID by removing it
+// first, so the leader can remove itself, step down, and then fail to add
+// the joining node.
+func Test_MultiNodeJoinLeaderID(t *testing.T) {
+	s0, ln0 := mustNewStore(t)
+	defer ln0.Close()
+	if err := s0.Open(); err != nil {
+		t.Fatalf("failed to open single-node store: %s", err.Error())
+	}
+	defer s0.Close(true)
+	if err := s0.Bootstrap(NewServer(s0.ID(), s0.Addr(), true)); err != nil {
+		t.Fatalf("failed to bootstrap single-node store: %s", err.Error())
+	}
+	if _, err := s0.WaitForLeader(10 * time.Second); err != nil {
+		t.Fatalf("Error waiting for leader: %s", err)
+	}
+
+	s1, ln1 := mustNewStore(t)
+	defer ln1.Close()
+	if err := s1.Open(); err != nil {
+		t.Fatalf("failed to open node for multi-node test: %s", err.Error())
+	}
+	defer s1.Close(true)
+
+	s2, ln2 := mustNewStore(t)
+	defer ln2.Close()
+	if err := s2.Open(); err != nil {
+		t.Fatalf("failed to open node for multi-node test: %s", err.Error())
+	}
+	defer s2.Close(true)
+
+	for _, s := range []*Store{s1, s2} {
+		if err := s0.Join(joinRequest(s.ID(), s.Addr(), true)); err != nil {
+			t.Fatalf("failed to join to node at %s: %s", s0.Addr(), err.Error())
+		}
+	}
+
+	// A new node with the leader's ID, at a different address.
+	dup, lnDup := mustNewStoreAtPathsLn(s0.ID(), t.TempDir(), false)
+	defer lnDup.Close()
+	if err := dup.Open(); err != nil {
+		t.Fatalf("failed to open node for multi-node test: %s", err.Error())
+	}
+	defer dup.Close(true)
+
+	if err := s0.Join(joinRequest(dup.ID(), dup.Addr(), true)); err == nil {
+		return
+	}
+
+	nodes, err := s1.Nodes()
+	if err != nil {
+		t.Fatalf("failed to get nodes: %s", err.Error())
+	}
+	if len(nodes) != 3 {
+		t.Fatalf("join failed, but cluster changed: got %d nodes, want 3", len(nodes))
+	}
+}
