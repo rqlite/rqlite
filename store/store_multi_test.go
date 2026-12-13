@@ -2766,11 +2766,8 @@ func Test_MultiNodeRequest_AutoLevel(t *testing.T) {
 	}
 }
 
-// Test_MultiNodeJoinLeaderID tests that a join request from a node using the
-// leader's ID, but a different address, either succeeds or leaves the
-// cluster unchanged. Join replaces a node with the same ID by removing it
-// first, so the leader can remove itself, step down, and then fail to add
-// the joining node.
+// Test_MultiNodeJoinLeaderID tests that a join request with the leader's ID
+// or address is rejected, and leaves the cluster unchanged.
 func Test_MultiNodeJoinLeaderID(t *testing.T) {
 	s0, ln0 := mustNewStore(t)
 	defer ln0.Close()
@@ -2805,23 +2802,33 @@ func Test_MultiNodeJoinLeaderID(t *testing.T) {
 		}
 	}
 
-	// A new node with the leader's ID, at a different address.
-	dup, lnDup := mustNewStoreAtPathsLn(s0.ID(), t.TempDir(), false)
-	defer lnDup.Close()
-	if err := dup.Open(); err != nil {
-		t.Fatalf("failed to open node for multi-node test: %s", err.Error())
-	}
-	defer dup.Close(true)
-
-	if err := s0.Join(joinRequest(dup.ID(), dup.Addr(), true)); err == nil {
-		return
-	}
-
-	nodes, err := s1.Nodes()
+	nodes, err := s0.Nodes()
 	if err != nil {
 		t.Fatalf("failed to get nodes: %s", err.Error())
 	}
-	if len(nodes) != 3 {
-		t.Fatalf("join failed, but cluster changed: got %d nodes, want 3", len(nodes))
+
+	// A join must not replace the leader, whether the match is by ID or by
+	// address, and must leave the cluster unchanged.
+	for _, tt := range []struct {
+		name string
+		id   string
+		addr string
+	}{
+		{"leader's ID", s0.ID(), "127.0.0.1:1"},
+		{"leader's address", "fresh", s0.Addr()},
+	} {
+		if err := s0.Join(joinRequest(tt.id, tt.addr, true)); !errors.Is(err, ErrJoinReplacesLeader) {
+			t.Fatalf("%s: expected %v, got %v", tt.name, ErrJoinReplacesLeader, err)
+		}
+	}
+	if !s0.IsLeader() {
+		t.Fatalf("leader stepped down after rejected joins")
+	}
+	nodesPost, err := s0.Nodes()
+	if err != nil {
+		t.Fatalf("failed to get nodes post rejected joins: %s", err.Error())
+	}
+	if !reflect.DeepEqual(nodes, nodesPost) {
+		t.Fatalf("cluster changed by rejected joins\nexp: %v\ngot: %v", nodes, nodesPost)
 	}
 }

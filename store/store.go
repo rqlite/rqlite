@@ -63,6 +63,10 @@ var (
 	// more than one existing node.
 	ErrJoinReplacesMultiple = errors.New("join would replace more than one node")
 
+	// ErrJoinReplacesLeader is returned when a join request uses the
+	// leader's ID or address.
+	ErrJoinReplacesLeader = errors.New("join uses the leader's ID or address")
+
 	// ErrLeaderNotFound is returned when a node cannot locate a leader.
 	ErrLeaderNotFound = errors.New("leader not found")
 
@@ -2180,6 +2184,9 @@ func (s *Store) Notify(nr *proto.NotifyRequest) error {
 // its address matches another, ErrJoinReplacesMultiple is returned and the
 // cluster is left unchanged.
 //
+// A join with the leader's ID or address is rejected. ErrJoinReplacesLeader
+// is returned and the cluster is left unchanged.
+//
 // Join calls must be serialized, so are protected internally by a mutex.
 func (s *Store) Join(jr *proto.JoinRequest) error {
 	s.joinMu.Lock()
@@ -2237,6 +2244,16 @@ func (s *Store) Join(jr *proto.JoinRequest) error {
 			s.logger.Printf("rejecting join request from node %s at %s as %s, it would replace %s %s at %s",
 				id, addr, prettyVoter(voter), prettyVoter(srvVoter), srv.ID, srv.Address)
 			return ErrJoinSuffrageMismatch
+		}
+
+		// Reject a join with the leader's ID or address. Otherwise the
+		// leader would remove itself and step down, and the joining node
+		// would never be added.
+		if srv.ID == raft.ServerID(s.raftID) {
+			stats.Add(numRejectedJoins, 1)
+			s.logger.Printf("rejecting join request from node %s at %s, it has the same ID or address as the leader %s at %s",
+				id, addr, srv.ID, srv.Address)
+			return ErrJoinReplacesLeader
 		}
 		displaced = append(displaced, srv.ID)
 	}
