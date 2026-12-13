@@ -719,7 +719,17 @@ func Test_MultiNode_RandomSeededAtCommit(t *testing.T) {
 // correctly updated as nodes join and leave the cluster, and as
 // commands are committed through the Raft log.
 func Test_MultiNodeNode_CommitIndexes(t *testing.T) {
-	s0, ln0 := mustNewStore(t)
+	// This test assumes a stable leader and fixed log indexes. Use Raft's
+	// default timeouts so a brief CI stall doesn't trigger an election.
+	newStore := func() (*Store, net.Listener) {
+		s, ln := mustNewStore(t)
+		s.HeartbeatTimeout = 0
+		s.ElectionTimeout = 0
+		s.LeaderLeaseTimeout = 0
+		return s, ln
+	}
+
+	s0, ln0 := newStore()
 	defer s0.Close(true)
 	defer ln0.Close()
 	if err := s0.Open(); err != nil {
@@ -733,7 +743,7 @@ func Test_MultiNodeNode_CommitIndexes(t *testing.T) {
 		t.Fatalf("Error waiting for leader: %s", err)
 	}
 
-	s1, ln1 := mustNewStore(t)
+	s1, ln1 := newStore()
 	defer ln1.Close()
 	if err := s1.Open(); err != nil {
 		t.Fatalf("failed to open single-node store: %s", err.Error())
@@ -768,7 +778,7 @@ func Test_MultiNodeNode_CommitIndexes(t *testing.T) {
 
 	// Join another node to the cluster, which will result in Raft cluster
 	// config commands through the log, but no FSM commands.
-	s2, ln2 := mustNewStore(t)
+	s2, ln2 := newStore()
 	defer ln2.Close()
 	if err := s2.Open(); err != nil {
 		t.Fatalf("failed to open single-node store: %s", err.Error())
