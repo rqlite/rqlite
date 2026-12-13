@@ -63,6 +63,10 @@ var (
 	// more than one existing node.
 	ErrJoinReplacesMultiple = errors.New("join would replace more than one node")
 
+	// ErrJoinReplacesLeader is returned when a join request would replace
+	// the Leader.
+	ErrJoinReplacesLeader = errors.New("join would replace cluster Leader")
+
 	// ErrLeaderNotFound is returned when a node cannot locate a leader.
 	ErrLeaderNotFound = errors.New("leader not found")
 
@@ -2196,6 +2200,11 @@ func (s *Store) Join(jr *proto.JoinRequest) error {
 	id := jr.Id
 	addr := jr.Address
 	voter := jr.Voter
+
+	// Enforce join-cannot-replace-leader policy.
+	if laddr, lid := s.LeaderWithID(); id == lid || addr == laddr {
+		return ErrJoinReplacesLeader
+	}
 
 	// Confirm that this node can resolve the remote address. This can happen due
 	// to incomplete DNS records across the underlying infrastructure. If it can't

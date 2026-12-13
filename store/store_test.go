@@ -738,6 +738,40 @@ func Test_StoreReady(t *testing.T) {
 	testPoll(t, s.Ready, 100*time.Millisecond, 2*time.Second)
 }
 
+// Test_SingleNodeJoin_LeaderIDAddr checks that a node attempting to join a cluster
+// using either leader's ID or address is rejected.
+func Test_SingleNodeJoin_LeaderIDAddr(t *testing.T) {
+	s, ln := mustNewStore(t)
+	defer ln.Close()
+	if err := s.Open(); err != nil {
+		t.Fatalf("failed to open single-node store: %s", err.Error())
+	}
+	defer s.Close(true)
+	if err := s.Bootstrap(NewServer(s.ID(), s.Addr(), true)); err != nil {
+		t.Fatalf("failed to bootstrap single-node store: %s", err.Error())
+	}
+	defer s.Close(true)
+	_, err := s.WaitForLeader(10 * time.Second)
+	if err != nil {
+		t.Fatalf("Error waiting for leader: %s", err)
+	}
+
+	for _, srv := range []struct {
+		id   string
+		addr string
+	}{
+		{id: s.ID(), addr: s.Addr()},
+		{id: s.ID(), addr: "not the address"},
+		{id: "not the ID", addr: s.Addr()},
+	} {
+		jr := joinRequest(srv.id, srv.addr, true)
+		if err := s.Join(jr); err != ErrJoinReplacesLeader {
+			t.Fatalf("got incorrect error when joining node is replacing Leader: %s", err)
+		}
+	}
+
+}
+
 // Test_SingleNodeExecuteQuery tests that a Store correctly responds to a simple
 // Execute and Query request.
 func Test_SingleNodeExecuteQuery(t *testing.T) {

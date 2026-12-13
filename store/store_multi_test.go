@@ -1596,53 +1596,66 @@ func Test_MultiNodeStoreAutoRestoreBootstrap(t *testing.T) {
 }
 
 func Test_MultiNodeJoinNonVoter_ChangedIDAddrSame(t *testing.T) {
-	s0, ln0 := mustNewStore(t)
+	leader, ln0 := mustNewStore(t)
 	defer ln0.Close()
-	if err := s0.Open(); err != nil {
+	if err := leader.Open(); err != nil {
 		t.Fatalf("failed to open single-node store: %s", err.Error())
 	}
-	defer s0.Close(true)
-	if err := s0.Bootstrap(NewServer(s0.ID(), s0.Addr(), true)); err != nil {
+	defer leader.Close(true)
+	if err := leader.Bootstrap(NewServer(leader.ID(), leader.Addr(), true)); err != nil {
 		t.Fatalf("failed to bootstrap single-node store: %s", err.Error())
 	}
-	if _, err := s0.WaitForLeader(10 * time.Second); err != nil {
+	if _, err := leader.WaitForLeader(10 * time.Second); err != nil {
 		t.Fatalf("Error waiting for leader: %s", err)
 	}
 
-	s1, ln1 := mustNewStore(t)
+	follower, ln1 := mustNewStore(t)
 	defer ln1.Close()
-	if err := s1.Open(); err != nil {
+	if err := follower.Open(); err != nil {
 		t.Fatalf("failed to open single-node store: %s", err.Error())
 	}
-	defer s1.Close(true)
-
-	// Join the second node to the first.
-	if err := s0.Join(joinRequest(s1.ID(), s1.Addr(), false)); err != nil {
-		t.Fatalf("failed to join non-voter: %s", err.Error())
+	defer follower.Close(true)
+	if err := leader.Join(joinRequest(follower.ID(), follower.Addr(), true)); err != nil {
+		t.Fatalf("failed to join voter: %s", err.Error())
 	}
-	if _, err := s1.WaitForLeader(10 * time.Second); err != nil {
+	if _, err := follower.WaitForLeader(10 * time.Second); err != nil {
 		t.Fatalf("Error waiting for leader: %s", err)
 	}
-	nodes, err := s0.Nodes()
+
+	nonVoter, ln2 := mustNewStore(t)
+	defer ln2.Close()
+	if err := nonVoter.Open(); err != nil {
+		t.Fatalf("failed to open single-node store: %s", err.Error())
+	}
+	defer nonVoter.Close(true)
+
+	// Join the third node to the first as a non-voting node.
+	if err := leader.Join(joinRequest(nonVoter.ID(), nonVoter.Addr(), false)); err != nil {
+		t.Fatalf("failed to join non-voter: %s", err.Error())
+	}
+	if _, err := nonVoter.WaitForLeader(10 * time.Second); err != nil {
+		t.Fatalf("Error waiting for leader: %s", err)
+	}
+	nodes, err := leader.Nodes()
 	if err != nil {
 		t.Fatalf("failed to get nodes: %s", err.Error())
 	}
-	if len(nodes) != 2 || !Servers(nodes).Contains(s1.ID()) {
+	if len(nodes) != 3 || !Servers(nodes).Contains(nonVoter.ID()) {
 		t.Fatalf("cluster does not have correct nodes before rejoin")
 	}
 
 	// Rejoining with the new ID must remove the old member at that address.
-	newID := s1.ID() + "-new"
-	if err := s0.Join(joinRequest(newID, s1.Addr(), false)); err != nil {
+	newID := nonVoter.ID() + "-new"
+	if err := leader.Join(joinRequest(newID, nonVoter.Addr(), false)); err != nil {
 		t.Fatalf("failed to rejoin non-voter with changed ID: %s", err.Error())
 	}
-	if err := s0.WaitForRemoval(s1.ID(), time.Second); err != nil {
+	if err := leader.WaitForRemoval(nonVoter.ID(), time.Second); err != nil {
 		t.Fatalf("error waiting for removal of old ID: %s", err.Error())
 	}
 
-	storeNodes := []string{s0.ID(), newID}
+	storeNodes := []string{leader.ID(), follower.ID(), newID}
 	sort.StringSlice(storeNodes).Sort()
-	nodes, err = s0.Nodes()
+	nodes, err = leader.Nodes()
 	if err != nil {
 		t.Fatalf("failed to get nodes post rejoin: %s", err.Error())
 	}
@@ -1653,7 +1666,7 @@ func Test_MultiNodeJoinNonVoter_ChangedIDAddrSame(t *testing.T) {
 		t.Fatalf("cluster does not have correct nodes post rejoin")
 	}
 	for _, node := range nodes {
-		if node.ID == newID && (node.Addr != s1.Addr() || node.Suffrage != proto.Suffrage_NON_VOTER) {
+		if node.ID == newID && (node.Addr != nonVoter.Addr() || node.Suffrage != proto.Suffrage_NON_VOTER) {
 			t.Fatalf("non-voter has incorrect address or suffrage post rejoin")
 		}
 	}
@@ -1661,14 +1674,14 @@ func Test_MultiNodeJoinNonVoter_ChangedIDAddrSame(t *testing.T) {
 	// Add a second non-voter, so that a single join can match two nodes of
 	// its own type.
 	otherID, otherAddr := "other", "127.0.0.1:2"
-	if err := s0.Join(joinRequest(otherID, otherAddr, false)); err != nil {
+	if err := leader.Join(joinRequest(otherID, otherAddr, false)); err != nil {
 		t.Fatalf("failed to join second non-voter: %s", err.Error())
 	}
-	nodes, err = s0.Nodes()
+	nodes, err = leader.Nodes()
 	if err != nil {
 		t.Fatalf("failed to get nodes post second non-voter join: %s", err.Error())
 	}
-	if len(nodes) != 3 {
+	if len(nodes) != 4 {
 		t.Fatalf("size of cluster is not correct post second non-voter join")
 	}
 
@@ -1682,19 +1695,19 @@ func Test_MultiNodeJoinNonVoter_ChangedIDAddrSame(t *testing.T) {
 		voter bool
 		err   error
 	}{
-		{"non-voter with voter's ID", s0.ID(), "127.0.0.1:1", false, ErrJoinSuffrageMismatch},
-		{"non-voter with voter's address", "fresh", s0.Addr(), false, ErrJoinSuffrageMismatch},
-		{"non-voter with voter's ID and non-voter's address", s0.ID(), s1.Addr(), false, ErrJoinSuffrageMismatch},
+		{"non-voter with voter's ID", follower.ID(), "127.0.0.1:1", false, ErrJoinSuffrageMismatch},
+		{"non-voter with voter's address", "fresh", follower.Addr(), false, ErrJoinSuffrageMismatch},
+		{"non-voter with voter's ID and non-voter's address", follower.ID(), nonVoter.Addr(), false, ErrJoinSuffrageMismatch},
 		{"voter with non-voter's ID", newID, "127.0.0.1:1", true, ErrJoinSuffrageMismatch},
-		{"voter with non-voter's address", "fresh", s1.Addr(), true, ErrJoinSuffrageMismatch},
+		{"voter with non-voter's address", "fresh", nonVoter.Addr(), true, ErrJoinSuffrageMismatch},
 		{"non-voter with one non-voter's ID and another's address", newID, otherAddr, false, ErrJoinReplacesMultiple},
-		{"non-voter with one non-voter's address and another's ID", otherID, s1.Addr(), false, ErrJoinReplacesMultiple},
+		{"non-voter with one non-voter's address and another's ID", otherID, nonVoter.Addr(), false, ErrJoinReplacesMultiple},
 	} {
-		if err := s0.Join(joinRequest(tt.id, tt.addr, tt.voter)); !errors.Is(err, tt.err) {
+		if err := leader.Join(joinRequest(tt.id, tt.addr, tt.voter)); !errors.Is(err, tt.err) {
 			t.Fatalf("%s: expected %v, got %v", tt.name, tt.err, err)
 		}
 	}
-	nodesPost, err := s0.Nodes()
+	nodesPost, err := leader.Nodes()
 	if err != nil {
 		t.Fatalf("failed to get nodes post rejected joins: %s", err.Error())
 	}
