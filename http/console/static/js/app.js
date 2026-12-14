@@ -827,13 +827,20 @@
     openLinkedRoute();
     window.addEventListener("hashchange", openLinkedRoute);
 
-    // Show/hide tables field based on format selection.
+    // Show/hide the tables field based on format selection, and disable
+    // Vacuum for SQL text dumps, which do not support it.
     var tablesField = document.getElementById("tables-field");
-    backupFormat.addEventListener("change", function () {
+    function syncBackupFormat() {
         var isSql = backupFormat.value === "sql";
         tablesField.style.display = isSql ? "" : "none";
         if (!isSql) backupTables.value = "";
-    });
+        backupVacuum.disabled = isSql;
+        if (isSql) backupVacuum.checked = false;
+        backupVacuum.parentNode.classList.toggle("disabled", isSql);
+        backupVacuum.parentNode.title = isSql ? "Vacuum of text dumps is not supported" : "";
+    }
+    backupFormat.addEventListener("change", syncBackupFormat);
+    syncBackupFormat();
 
     backupBtn.addEventListener("click", function () {
         var params = [];

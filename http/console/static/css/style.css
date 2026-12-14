@@ -1687,6 +1687,12 @@ input[type="checkbox"] {
     gap: 0.5rem;
 }
 
+.backup-options label.disabled {
+    color: var(--text-muted);
+    cursor: not-allowed;
+    opacity: 0.6;
+}
+
 .backup-actions {
     margin-top: 0.25rem;
 }
