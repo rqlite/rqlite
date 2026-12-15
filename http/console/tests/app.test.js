@@ -109,6 +109,24 @@ test("a browser without gzip support never sends compressed data as SQL", async 
     assert(get("restore-btn").disabled);
 });
 
+test("blocked storage and exceeded quota leave queries and history usable", async () => {
+    function blocked() { throw new Error("storage unavailable"); }
+    for (const getItem of [blocked, () => null, () => "{}"]) {
+        const { get } = consoleApp({
+            localStorage: { getItem, setItem: blocked, removeItem: blocked },
+            fetch: async () => new Response('{"results":[{"columns":["x"],"values":[[42]]}]}')
+        });
+        get("sql-input").value = "SELECT 42";
+        get("execute-btn").events.click();
+        await tick();
+        assert.match(get("query-results").innerHTML, /<td>42<\/td>/);
+        assert.equal(get("execute-btn").disabled, false);
+        assert.match(get("query-history").innerHTML, /SELECT 42/);
+        get("clear-history-btn").events.click();
+        assert.equal(get("query-history").innerHTML, "");
+    }
+});
+
 test("keyboard shortcuts cannot repeat a pending write", async () => {
     const requests = [];
     const { get } = consoleApp({

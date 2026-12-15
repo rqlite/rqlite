@@ -3,6 +3,25 @@
 
     // --- Utility ---
 
+    // Storage may be blocked or full. Keep unsaved preferences and history
+    // usable for this page, even if an older value is still readable on disk.
+    var unsaved = new Map();
+
+    function readSetting(key) {
+        if (unsaved.has(key)) return unsaved.get(key);
+        try { return localStorage.getItem(key); } catch (_) { return null; }
+    }
+
+    function writeSetting(key, value) {
+        try {
+            if (value === null) localStorage.removeItem(key);
+            else localStorage.setItem(key, value);
+            unsaved.delete(key);
+        } catch (_) {
+            unsaved.set(key, value);
+        }
+    }
+
     function apiRequest(method, path, body) {
         var opts = {
             method: method,
@@ -85,13 +104,13 @@
         themeToggle.setAttribute("aria-label", label);
     }
 
-    var savedTheme = localStorage.getItem(THEME_KEY) || "light";
+    var savedTheme = readSetting(THEME_KEY) || "light";
     applyTheme(savedTheme);
 
     themeToggle.addEventListener("click", function () {
         var current = document.documentElement.getAttribute("data-theme") || "light";
         var next = current === "dark" ? "light" : "dark";
-        localStorage.setItem(THEME_KEY, next);
+        writeSetting(THEME_KEY, next);
         applyTheme(next);
     });
 
@@ -262,14 +281,14 @@
     var queryActions = document.querySelector("#query .query-actions");
 
     var QUERY_LEVEL_KEY = "rqlite_query_level";
-    var savedLevel = localStorage.getItem(QUERY_LEVEL_KEY);
+    var savedLevel = readSetting(QUERY_LEVEL_KEY);
     if (savedLevel) {
         queryLevel.value = savedLevel;
     }
     updateFreshnessVisibility();
 
     queryLevel.addEventListener("change", function () {
-        localStorage.setItem(QUERY_LEVEL_KEY, queryLevel.value);
+        writeSetting(QUERY_LEVEL_KEY, queryLevel.value);
         updateFreshnessVisibility();
     });
 
@@ -307,7 +326,8 @@
 
     function getHistory() {
         try {
-            return JSON.parse(localStorage.getItem(HISTORY_KEY)) || [];
+            var history = JSON.parse(readSetting(HISTORY_KEY));
+            return Array.isArray(history) ? history.filter(function (q) { return typeof q === "string"; }) : [];
         } catch (e) {
             return [];
         }
@@ -322,7 +342,7 @@
         history.unshift(sql);
         // Limit size
         if (history.length > MAX_HISTORY) history = history.slice(0, MAX_HISTORY);
-        localStorage.setItem(HISTORY_KEY, JSON.stringify(history));
+        writeSetting(HISTORY_KEY, JSON.stringify(history));
         renderHistory();
     }
 
@@ -357,7 +377,7 @@
         var clearBtn = document.getElementById("clear-history-btn");
         if (clearBtn) {
             clearBtn.addEventListener("click", function () {
-                localStorage.removeItem(HISTORY_KEY);
+                writeSetting(HISTORY_KEY, null);
                 renderHistory();
             });
         }
@@ -1236,7 +1256,7 @@
     var SCHEMA_COUNT_ROWS_KEY = "rqlite_schema_count_rows";
 
     function shouldCountRows() {
-        return localStorage.getItem(SCHEMA_COUNT_ROWS_KEY) === "true";
+        return readSetting(SCHEMA_COUNT_ROWS_KEY) === "true";
     }
 
     schemaRefreshBtn.addEventListener("click", loadSchema);
@@ -1499,7 +1519,7 @@
     schemaContent.addEventListener("change", function (e) {
         var t = e.target;
         if (t && t.classList && t.classList.contains("schema-count-rows")) {
-            localStorage.setItem(SCHEMA_COUNT_ROWS_KEY, t.checked ? "true" : "false");
+            writeSetting(SCHEMA_COUNT_ROWS_KEY, t.checked ? "true" : "false");
             loadSchema();
         }
     });
