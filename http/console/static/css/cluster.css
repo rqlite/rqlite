@@ -219,6 +219,54 @@
     margin-bottom: 0.25rem;
 }
 
+.inspector-meta dt {
+    display: flex;
+    align-items: center;
+    gap: 0.4rem;
+}
+
+.tls-indicator {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0.18rem 0.35rem;
+    border-radius: 999px;
+    border: 1px solid var(--border);
+    background: var(--surface-alt);
+    color: var(--text-secondary);
+    line-height: 1;
+    cursor: default;
+}
+
+.tls-indicator.is-enabled {
+    background: #fef8e0;
+    border-color: #e5c45c;
+    color: #9a6f00;
+}
+
+[data-theme="dark"] .tls-indicator.is-enabled {
+    background: rgba(218, 165, 32, 0.18);
+    border-color: rgba(234, 189, 64, 0.42);
+    color: #f0c446;
+}
+
+.tls-indicator.is-disabled {
+    background: var(--surface-alt);
+    border-color: var(--border);
+    color: var(--text-secondary);
+}
+
+.tls-icon {
+    width: 12px;
+    height: 12px;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 2.2;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    flex-shrink: 0;
+}
+
 .inspector-stats dd {
     font-size: 0.9375rem;
     font-weight: 600;
