@@ -319,6 +319,7 @@ jobs:
       - checkout
       - run: node http/console/tests/schema.test.js
       - run: node http/console/tests/api.test.js
+      - run: node http/console/tests/cluster.test.js
     resource_class: large
 
 workflows:

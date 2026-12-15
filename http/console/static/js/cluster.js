@@ -106,8 +106,55 @@
         return "Probe: " + duration;
     }
 
+    function escape(value) {
+        return String(value == null ? "" : value).replace(/[&<>"']/g, function (c) {
+            return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+        });
+    }
+
+    var ICON_LOCK = '<svg class="tls-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 8 0v4"/></svg>';
+    var ICON_UNLOCK = '<svg class="tls-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"/><path d="M8 11V7a4 4 0 0 1 7.46-2"/></svg>';
+
+    function tlsStatus(status) {
+        var httpTLS = status && status.http && status.http.tls;
+        var httpEnabled = httpTLS ? (httpTLS.enabled === true || httpTLS.enabled === "true" ? true :
+            httpTLS.enabled === false || httpTLS.enabled === "false" ? false : null) : null;
+        var clientAuth = httpEnabled === true && httpTLS.client_auth && httpTLS.client_auth !== "NoClientCert" ?
+            String(httpTLS.client_auth) : "";
+        var muxTLS = status && status.mux ? status.mux.tls : undefined;
+        var raftEnabled = muxTLS === "enabled" || muxTLS === true ? true :
+            muxTLS === "disabled" || muxTLS === false ? false : null;
+        return {
+            http: {
+                enabled: httpEnabled,
+                tooltip: httpEnabled === true ? (clientAuth ? "TLS enabled (" + clientAuth + ")" : "TLS enabled") :
+                    httpEnabled === false ? "TLS disabled" : ""
+            },
+            raft: {
+                enabled: raftEnabled,
+                tooltip: raftEnabled === true ? "TLS enabled" :
+                    raftEnabled === false ? "TLS disabled" : ""
+            }
+        };
+    }
+
+    function renderTLSIcon(info) {
+        if (!info || info.enabled === null) return "";
+        var cls = "tls-indicator " + (info.enabled ? "is-enabled" : "is-disabled");
+        var icon = info.enabled ? ICON_LOCK : ICON_UNLOCK;
+        return '<span class="' + cls + '" role="img" title="' + escape(info.tooltip) + '" aria-label="' + escape(info.tooltip) + '">' + icon + '</span>';
+    }
+
     if (typeof module !== "undefined" && module.exports) {
-        module.exports = { topology: topology, layout: layout, preferences: preferences, consoleURL: consoleURL, probeLabel: probeLabel };
+        module.exports = {
+            topology: topology,
+            layout: layout,
+            preferences: preferences,
+            consoleURL: consoleURL,
+            probeLabel: probeLabel,
+            tlsStatus: tlsStatus,
+            renderTLSIcon: renderTLSIcon
+        };
         return;
     }
 
@@ -232,12 +279,6 @@
     document.addEventListener("rqlite:tab-change", function () { closeMenu(false); });
     window.addEventListener("resize", function () { closeMenu(false); });
 
-    function escape(value) {
-        return String(value == null ? "" : value).replace(/[&<>"']/g, function (c) {
-            return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
-        });
-    }
-
     function health(node) {
         return stale ? "unknown" : node.reachable === true ? "reachable" :
             node.reachable === false ? "unreachable" : "unknown";
@@ -341,12 +382,13 @@
             '<span>' + escape(stale ? "Role unknown" : node ? node.role : raft.state || "Role unknown") + '</span>' +
             '<span><i class="cluster-dot is-' + (node ? health(node) : "unknown") + '"></i>' +
             (node ? healthLabel(node) : "Reachability unknown") + '</span>';
+        var tls = tlsStatus(localStatus);
         var rows = [
-            ["API address", (node && node.api_addr) || (localStatus.cluster || {}).api_addr || "Unavailable"],
-            ["Raft address", (node && node.addr) || store.addr || "Unavailable"]
+            ["API address", (node && node.api_addr) || (localStatus.cluster || {}).api_addr || "Unavailable", tls.http],
+            ["Raft address", (node && node.addr) || store.addr || "Unavailable", tls.raft]
         ];
         document.getElementById("inspector-meta").innerHTML = rows.map(function (row) {
-            return '<div><dt>' + escape(row[0]) + '</dt><dd>' + escape(row[1]) + '</dd></div>';
+            return '<div><dt><span>' + escape(row[0]) + '</span>' + renderTLSIcon(row[2]) + '</dt><dd>' + escape(row[1]) + '</dd></div>';
         }).join("");
         document.getElementById("local-node-details").hidden = false;
         note.textContent = stale ? "Refresh failed. These details are from the last observation." :

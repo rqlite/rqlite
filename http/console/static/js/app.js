@@ -661,6 +661,7 @@
         var raft = store.raft || {};
         var node = data.node || {};
         var http = data.http || {};
+        var mux = data.mux || {};
         var build = data.build || {};
         var sqlite = store.sqlite3 || {};
         // The panel always describes the node serving this console.
@@ -704,7 +705,8 @@
                     ["Num Peers", raft.num_peers],
                     ["Protocol Version", raft.protocol_version],
                     ["Voter", raft.voter],
-                    ["Log Size", raft.log_size_friendly]
+                    ["Log Size", raft.log_size_friendly],
+                    ["TLS", mux.tls]
                 ]
             },
             {
