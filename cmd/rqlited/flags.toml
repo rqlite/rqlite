@@ -570,11 +570,11 @@ name = "AutoOptimizeInterval"
 cli = "auto-optimize-int"
 section = "SQLite database"
 type = "time.Duration"
-short_help = "Period between automatic 'PRAGMA optimize'. Set to 0h to disable"
+short_help = "Period between automatic 'PRAGMA optimize'. If not set, not enabled"
 long_help = """
-If set to a non-zero interval rqlite will execute PRAGMA OPTIMIZE on the specified interval. This can help SQLite query performance. See the SQLite documentation for more information.
+If set to a non-zero interval rqlite will execute PRAGMA OPTIMIZE on the specified interval, but can only be used safely under certain conditions. It can help SQLite query performance. See the SQLite documentation for more information.
 """
-default = "24h"
+default = "0h"
 
 [[flags]]
 name = "ExtensionPaths"
