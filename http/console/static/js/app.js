@@ -1129,26 +1129,8 @@
             stopProcessingTimer();
             setRestoreBusy(false);
 
-            // /db/load can return 200 OK with a top-level request error or
-            // a SQL error nested in results[]. Treat either as a failure.
-            var jsonErr = null;
-            if (xhr.responseText) {
-                try {
-                    var resp = JSON.parse(xhr.responseText);
-                    if (resp && resp.error) {
-                        jsonErr = resp.error;
-                    } else if (resp && Array.isArray(resp.results)) {
-                        for (var i = 0; i < resp.results.length; i++) {
-                            if (resp.results[i] && resp.results[i].error) {
-                                jsonErr = resp.results[i].error;
-                                break;
-                            }
-                        }
-                    }
-                } catch (_) { /* not JSON; ignore */ }
-            }
-
-            if (xhr.status >= 200 && xhr.status < 300 && !jsonErr) {
+            var responseError = xhr.status === 200 ? ConsoleAPI.restoreError(sel.method.endpoint, xhr.responseText) : null;
+            if (xhr.status === 200 && !responseError) {
                 restoreProgressFill.style.width = "100%";
                 restoreProgressText.textContent = "100%";
                 var methodLabel = escapeHTML(sel.method.label);
@@ -1177,8 +1159,8 @@
             }
 
             var msg;
-            if (jsonErr) {
-                msg = jsonErr;
+            if (responseError) {
+                msg = responseError;
             } else if (xhr.status === 400) {
                 msg = "bad file (server rejected the upload as not a valid SQLite database or SQL dump)";
             } else {

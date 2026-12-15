@@ -24,6 +24,19 @@ async function fails(resp, message) {
 }
 
 (async function () {
+    assert.strictEqual(api.restoreError("/boot", ""), null);
+    assert.strictEqual(api.restoreError("/db/load", '{"results":[]}'), null);
+    assert.strictEqual(api.restoreError("/db/load", '{"results":[{}]}'), null);
+    assert.strictEqual(api.restoreError("/db/load", '{"error":"failed"}'), "failed");
+    assert.strictEqual(api.restoreError("/db/load", '{"results":[{},{"error":"bad SQL"}]}'), "bad SQL");
+    for (const endpoint of ["/boot", "/db/load"]) {
+        for (const body of ["<html>Login</html>", "null", "{}", '{"results":[null]}']) {
+            assert.match(api.restoreError(endpoint, body), /Unexpected response/);
+        }
+    }
+    assert.match(api.restoreError("/db/load", ""), /Unexpected response/);
+    assert.match(api.restoreError("/boot", '{"results":[]}'), /Unexpected response/);
+
     // Successful requests resolve with the status and the decoded body.
     {
         const r = await api.readResponse(response(200, '{"results":[{"last_insert_id":1,"rows_affected":1}]}'));
