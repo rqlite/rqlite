@@ -1033,6 +1033,10 @@ func Test_DB_TableColumnTypes_QuotedTableName(t *testing.T) {
 	}
 }
 
+// Test_DB_TablesToAnalyze verifies that TablesToAnalyze returns the names of
+// tables SQLite recommends analyzing without changing planner statistics.
+// It checks that names with embedded quotes are preserved and that analyzed
+// tables drop off the list until they grow substantially.
 func Test_DB_TablesToAnalyze(t *testing.T) {
 	db, _ := mustCreateOnDiskDatabaseWAL(t)
 	defer db.Close()
