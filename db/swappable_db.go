@@ -175,6 +175,13 @@ func (s *SwappableDB) Optimize() error {
 	return s.db.Optimize()
 }
 
+// TablesToAnalyze calls TablesToAnalyze on the underlying database.
+func (s *SwappableDB) TablesToAnalyze() ([]string, error) {
+	s.dbMu.RLock()
+	defer s.dbMu.RUnlock()
+	return s.db.TablesToAnalyze()
+}
+
 // SetSynchronousMode calls SetSynchronousMode on the underlying database.
 func (s *SwappableDB) SetSynchronousMode(mode SynchronousMode) error {
 	s.dbMu.RLock()

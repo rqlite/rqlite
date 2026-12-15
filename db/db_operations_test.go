@@ -1033,6 +1033,46 @@ func Test_DB_TableColumnTypes_QuotedTableName(t *testing.T) {
 	}
 }
 
+func Test_DB_TablesToAnalyze(t *testing.T) {
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
+	defer db.Close()
+
+	check := func(want ...string) {
+		t.Helper()
+		got, err := db.TablesToAnalyze()
+		if err != nil {
+			t.Fatal(err)
+		}
+		slices.Sort(got)
+		if !slices.Equal(got, want) {
+			t.Fatalf("TablesToAnalyze() = %q, want %q", got, want)
+		}
+	}
+	check()
+	mustExecute(db, `CREATE TABLE foo(x INTEGER UNIQUE)`)
+	mustExecute(db, `INSERT INTO foo VALUES (1)`)
+	mustExecute(db, `CREATE TABLE "some.""quoted"" table"(x TEXT UNIQUE)`)
+	mustExecute(db, `INSERT INTO "some.""quoted"" table" VALUES ('a')`)
+	check("foo", `some."quoted" table`)
+
+	// Asking for recommendations must not create statistics.
+	q := mustQuery(db, `SELECT name FROM sqlite_schema WHERE name='sqlite_stat1'`)
+	if q[0].Error != "" || len(q[0].Values) != 0 {
+		t.Fatalf("expected no sqlite_stat1 table, got %s", asJSON(q))
+	}
+	mustExecute(db, `ANALYZE foo`)
+	check(`some."quoted" table`)
+	mustExecute(db, `ANALYZE main`)
+	check()
+
+	// A table that has grown substantially is eligible again, even if
+	// no query on this connection has used its statistics.
+	mustExecute(db, `WITH RECURSIVE n(i) AS (VALUES(2) UNION ALL SELECT i+1 FROM n WHERE i<100)
+		INSERT INTO foo SELECT i FROM n`)
+	check("foo")
+	check("foo")
+}
+
 func Test_DBOptimize(t *testing.T) {
 	db, _ := mustCreateOnDiskDatabaseWAL(t)
 	defer db.Close()
