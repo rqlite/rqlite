@@ -482,7 +482,7 @@ func Test_MultiNode_AutoOptimize_NoDivergence(t *testing.T) {
 		testPoll(t, func() bool { return follower.DBAppliedIndex() == idx }, 10*time.Millisecond, 5*time.Second)
 	}
 
-	// Read each node's own SQLite database so a forwarded read can't hide divergence.
+	// Calling s.db.QueryStringStmt directly bypasses Store.Query and reads each node's own SQLite database.
 	localRows := func(s *Store, query string, want int) []*proto.Values {
 		t.Helper()
 		rows, err := s.db.QueryStringStmt(query)
