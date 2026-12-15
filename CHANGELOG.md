@@ -1,4 +1,9 @@
-## v10.10.1 (unreleased)
+## v10.10.1 (December 14th 2026)
+This release addresses another possible source of data-divergence between nodes. In SQLite, if a new row ID is needed, the `INSERT` statement doesn't specify one, and the table has already used the maximum possible row ID, [SQLite will choose a row ID at random](https://www.sqlite.org/autoinc.html). This release ensures that the each node in a cluster will choose the same row ID for a given row insert.
+
+This release also enhances the built-in web console.
+
+### Implementation changes and bug fixes
 - [PR #3143](https://github.com/rqlite/rqlite/pull/3143): Return stored integer for out-of-range time values. Fixes issue [#3142](https://github.com/rqlite/rqlite/issues/3142). Thanks @JiaPengShang
 - [PR #3147](https://github.com/rqlite/rqlite/pull/3147): Upgrade SQLite to 3.55.0.
 - [PR #3156](https://github.com/rqlite/rqlite/pull/3156): Upgrade rqlite SQLite driver to 1.63.0, bringing in seeded control for automatic row IDs.
