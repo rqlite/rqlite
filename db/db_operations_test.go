@@ -1055,6 +1055,9 @@ func Test_DB_TablesToAnalyze(t *testing.T) {
 	check()
 	mustExecute(db, `CREATE TABLE foo(x INTEGER UNIQUE)`)
 	mustExecute(db, `INSERT INTO foo VALUES (1)`)
+
+	// Use a name with a dot, embedded quotes, and a space to check that
+	// TablesToAnalyze decodes SQLite's quoted identifier as a single name.
 	mustExecute(db, `CREATE TABLE "some.""quoted"" table"(x TEXT UNIQUE)`)
 	mustExecute(db, `INSERT INTO "some.""quoted"" table" VALUES ('a')`)
 	check("foo", `some."quoted" table`)
@@ -1074,7 +1077,13 @@ func Test_DB_TablesToAnalyze(t *testing.T) {
 	mustExecute(db, `WITH RECURSIVE n(i) AS (VALUES(2) UNION ALL SELECT i+1 FROM n WHERE i<100)
 		INSERT INTO foo SELECT i FROM n`)
 	check("foo")
-	check("foo")
+	check("foo") // If the first call had run ANALYZE, foo would no longer be recommended.
+
+	// Both the new table and the previously analyzed table should be recommended.
+	mustExecute(db, `CREATE TABLE main.bar(x INTEGER UNIQUE)`)
+	mustExecute(db, `INSERT INTO bar VALUES (1), (2), (3)`)
+	mustExecute(db, `INSERT INTO foo VALUES (101), (102), (103)`)
+	check("bar", "foo")
 }
 
 func Test_DBOptimize(t *testing.T) {
