@@ -612,6 +612,74 @@ func Test_MultiNode_RandomSeeded(t *testing.T) {
 	}
 }
 
+// Test_MultiNode_RandomRowID checks that replaying an INSERT after the maximum
+// ROWID is in use generates the same ROWID on both nodes. This happens due
+// the underlying driver. Its seeding controls ROW ID generation.
+func Test_MultiNode_RandomRowID(t *testing.T) {
+	leader, ln := mustNewStore(t)
+	defer ln.Close()
+	if err := leader.Open(); err != nil {
+		t.Fatal(err)
+	}
+	defer leader.Close(true)
+	if err := leader.Bootstrap(NewServer(leader.ID(), leader.Addr(), true)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := leader.WaitForLeader(10 * time.Second); err != nil {
+		t.Fatal(err)
+	}
+
+	// Without AUTOINCREMENT, SQLite picks a random unused ROWID for the
+	// second insert because it cannot increment the largest ROWID.
+	er := executeRequestFromStrings([]string{
+		`CREATE TABLE foo (id INTEGER PRIMARY KEY, name TEXT)`,
+		`INSERT INTO foo (id, name) VALUES (9223372036854775807, 'max')`,
+		`INSERT INTO foo (name) VALUES ('auto')`,
+	}, false, false)
+	er.Request.PinRandom = true
+	er.Request.RandomSeed = []byte("0123456789abcdef0123456789abcdef")
+	results, idx, err := leader.Execute(t.Context(), er)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, result := range results {
+		if result.GetE() == nil || result.GetE().GetError() != "" {
+			t.Fatalf("statement %d failed: %s", i, asJSON(result))
+		}
+	}
+
+	follower, ln1 := mustNewStore(t)
+	defer ln1.Close()
+	if err := follower.Open(); err != nil {
+		t.Fatal(err)
+	}
+	defer follower.Close(true)
+	if err := leader.Join(joinRequest(follower.ID(), follower.Addr(), true)); err != nil {
+		t.Fatal(err)
+	}
+	testPoll(t, func() bool { return follower.DBAppliedIndex() >= idx }, 50*time.Millisecond, 5*time.Second)
+	if leader.numSnapshots.Load() != 0 {
+		t.Fatal("expected follower to replay the inserts from the Raft log")
+	}
+
+	localRows := func(s *Store) string {
+		t.Helper()
+		qr := queryRequestFromString(`SELECT id, name FROM foo WHERE name="auto"`, false, false, false)
+		qr.Level = proto.ConsistencyLevel_NONE
+		rows, _, _, err := s.Query(t.Context(), qr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rows) != 1 || rows[0].Error != "" || len(rows[0].Values) != 1 {
+			t.Fatalf("expected 1 row on node %s, got %s", s.ID(), asJSON(rows))
+		}
+		return asJSON(rows[0].Values)
+	}
+	if l, f := localRows(leader), localRows(follower); l != f {
+		t.Fatalf("rows differ: leader has %s, follower has %s", l, f)
+	}
+}
+
 // Test_MultiNode_RandomSeededAtCommit checks that Execute and Request keep
 // the seed in place for writes that SQLite performs during commit. For
 // example, FTS5 flushes its index during commit, firing a trigger that
