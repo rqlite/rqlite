@@ -403,8 +403,8 @@ func Test_MultiNode_AutoOptimize(t *testing.T) {
 	if err := s1.Snapshot(0); err != nil {
 		t.Fatal(err)
 	}
-	if tables, err := s1.db.TablesToAnalyze(); err != nil || len(tables) != 2 {
-		t.Fatalf("expected two tables still awaiting analysis, got %q, err %v", tables, err)
+	if stmts, err := s1.db.AnalyzeStatements(); err != nil || len(stmts) != 2 {
+		t.Fatalf("expected two ANALYZE statements, got %q, err %v", stmts, err)
 	}
 
 	if err := s0.Stepdown(true, s1.ID()); err != nil {

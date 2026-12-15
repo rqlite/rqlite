@@ -3339,21 +3339,20 @@ func (s *Store) doAutoVac() error {
 
 func (s *Store) doAutoOptimize() error {
 	optStart := time.Now()
-	tables, err := s.db.TablesToAnalyze()
+	analysis, err := s.db.AnalyzeStatements()
 	if err != nil {
 		return err
 	}
-	if len(tables) == 0 {
+	if len(analysis) == 0 {
 		return nil
 	}
 
-	// Force full analysis on every writer, regardless of connection-local
-	// settings. Submit all tables in a single Raft entry.
-	stmts := make([]*proto.Statement, 0, len(tables)+1)
+	// Each node's SQLite write connection may have a different analysis_limit.
+	// Set it to zero so ANALYZE scans every index entry on every node.
+	stmts := make([]*proto.Statement, 0, len(analysis)+1)
 	stmts = append(stmts, &proto.Statement{Sql: "PRAGMA analysis_limit=0"})
-	for _, table := range tables {
-		name := strings.ReplaceAll(table, `"`, `""`)
-		stmts = append(stmts, &proto.Statement{Sql: `ANALYZE "main"."` + name + `"`})
+	for _, stmt := range analysis {
+		stmts = append(stmts, &proto.Statement{Sql: stmt})
 	}
 	results, _, err := s.Execute(context.Background(), &proto.ExecuteRequest{
 		Request: &proto.Request{Statements: stmts, Transaction: true},
@@ -3366,7 +3365,7 @@ func (s *Store) doAutoOptimize() error {
 			return errors.New(msg)
 		}
 	}
-	s.logger.Printf("analyzed %d tables in %s", len(tables), time.Since(optStart))
+	s.logger.Printf("analyzed %d tables in %s", len(analysis), time.Since(optStart))
 	recordDuration(autoOptimizeDuration, optStart)
 	stats.Add(numAutoOptimizes, 1)
 	return nil

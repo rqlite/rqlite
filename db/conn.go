@@ -919,35 +919,33 @@ func (c *Conn) exec(ctx context.Context, query string) error {
 	return err
 }
 
-// SQLite reports each candidate as ANALYZE "schema"."table", doubling
-// embedded double quotes in both identifiers.
-var analyzeCandidateRE = regexp.MustCompile(`^ANALYZE "((?:[^"]|"")*)"\."((?:[^"]|"")*)"$`)
+// Only accept a single ANALYZE of a quoted table in the main database.
+// SQLite doubles embedded double quotes in the table name.
+var analyzeStatementRE = regexp.MustCompile(`^ANALYZE "main"\."(?:[^"\x00]|"")*"$`)
 
-func (c *Conn) tablesToAnalyze(ctx context.Context, schema string) ([]string, error) {
+func (c *Conn) analyzeStatements(ctx context.Context) ([]string, error) {
 	const debug = 0x01 // Report optimizations without performing them.
-	escapedSchema := strings.ReplaceAll(schema, `"`, `""`)
-	rows, err := c.conn.QueryContext(ctx, fmt.Sprintf(`PRAGMA "%s".optimize=0x%x`, escapedSchema, OptimizeAll|debug))
+	rows, err := c.conn.QueryContext(ctx, fmt.Sprintf("PRAGMA optimize=0x%x", OptimizeAll|debug))
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 
-	var tables []string
+	var stmts []string
 	for rows.Next() {
 		var stmt string
 		if err := rows.Scan(&stmt); err != nil {
 			return nil, err
 		}
-		match := analyzeCandidateRE.FindStringSubmatch(stmt)
-		if match == nil || match[1] != escapedSchema {
+		if !analyzeStatementRE.MatchString(stmt) {
 			return nil, fmt.Errorf("unexpected PRAGMA optimize result: %q", stmt)
 		}
-		tables = append(tables, strings.ReplaceAll(match[2], `""`, `"`))
+		stmts = append(stmts, stmt)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	return tables, nil
+	return stmts, nil
 }
 
 // Checkpoint runs a WAL checkpoint on the main database. The busy timeout of

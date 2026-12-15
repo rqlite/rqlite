@@ -666,9 +666,9 @@ func (db *DB) OptimizeWithMask(mask int) error {
 	return db.execOnWriter(fmt.Sprintf("PRAGMA optimize=0x%x", mask))
 }
 
-// TablesToAnalyze returns the unquoted names of tables in the main database
-// that SQLite recommends analyzing. It does not run ANALYZE.
-func (db *DB) TablesToAnalyze() ([]string, error) {
+// AnalyzeStatements returns the ANALYZE statements recommended by SQLite
+// for the main database. It validates each statement without executing it.
+func (db *DB) AnalyzeStatements() ([]string, error) {
 	// Even in debug mode, SQLite starts a write transaction when it
 	// considers more than one table.
 	ctx := context.Background()
@@ -677,7 +677,7 @@ func (db *DB) TablesToAnalyze() ([]string, error) {
 		return nil, err
 	}
 	defer conn.Close()
-	return conn.tablesToAnalyze(ctx, "main")
+	return conn.analyzeStatements(ctx)
 }
 
 // Vacuum runs a VACUUM on the database.
