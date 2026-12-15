@@ -467,7 +467,7 @@
                     if (val === null || val === undefined) {
                         html += '<td class="null-value">NULL</td>';
                     } else {
-                        html += "<td>" + escapeHTML(val) + "</td>";
+                        html += "<td>" + escapeHTML(ConsoleUtils.cellText(val)) + "</td>";
                     }
                 });
                 html += "</tr>";
@@ -512,7 +512,7 @@
                 });
                 rows.push(obj);
             });
-            text = JSON.stringify(rows, null, 2);
+            text = ConsoleUtils.stringifyJSON(rows, true);
         }
 
         var orig = btn.textContent;
@@ -536,10 +536,10 @@
     function renderWriteResult(result) {
         var parts = [];
         if (result.rows_affected !== undefined) {
-            parts.push("Rows affected: " + result.rows_affected);
+            parts.push("Rows affected: " + ConsoleUtils.cellText(result.rows_affected));
         }
         if (result.last_insert_id !== undefined) {
-            parts.push("Last insert ID: " + result.last_insert_id);
+            parts.push("Last insert ID: " + ConsoleUtils.cellText(result.last_insert_id));
         }
         if (parts.length === 0) {
             parts.push("OK");
@@ -578,7 +578,7 @@
         if (!lastStatusData || rawJsonDialog.open) return;
         // Hold this observation steady while it is being read or copied.
         var nodeID = (lastStatusData.store || {}).node_id;
-        openJson(JSON.stringify(lastStatusData, null, 2),
+        openJson(ConsoleUtils.stringifyJSON(lastStatusData, true),
             (nodeID == null ? "This node" : "Node " + nodeID) + " · Snapshot from " + formatTimeOfDay(lastStatusTime) +
             (nodesStale ? " · Last successful observation" : ""));
     });
@@ -1325,7 +1325,8 @@
             var columnsStr = t.columns.length + ' column' + (t.columns.length === 1 ? '' : 's');
             html += ' <span class="schema-count">(' + escapeHTML(columnsStr);
             if (rowCounts.has(tableName)) {
-                var rc = Number(rowCounts.get(tableName));
+                var rc = rowCounts.get(tableName);
+                if (rc instanceof ConsoleUtils.ExactNumber) rc = BigInt(rc.literal);
                 var rowsStr = rc.toLocaleString() + ' row' + (rc === 1 ? '' : 's');
                 html += ', <span class="schema-rowcount-text" title="Row count read with &#39;none&#39; consistency &mdash; may be slightly stale">' + escapeHTML(rowsStr) + '</span>';
             }

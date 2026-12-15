@@ -35,8 +35,9 @@ function consoleApp(overrides = {}) {
     const uploads = [];
     const intervals = new Set();
     const context = {
-        window: { ...element(), location: { hash: "" }, confirm: () => true },
+        window: { ...element(), location: { hash: "" }, confirm: () => true, isSecureContext: true },
         document,
+        ConsoleUtils: require("../static/js/core.js"),
         ConsoleAPI: require("../static/js/api.js"),
         localStorage: { getItem() { return null; }, setItem() {} },
         setInterval(fn) { intervals.add(fn); return fn; },
@@ -101,4 +102,33 @@ test("keyboard shortcuts cannot repeat a pending write", async () => {
     await tick();
     assert.equal(get("execute-btn").disabled, false);
     assert.match(get("query-results").innerHTML, /Rows affected: 1/);
+});
+
+async function queryAndCopy(body) {
+    const copies = {};
+    let format;
+    const { get } = consoleApp({
+        fetch: async () => new Response(body),
+        navigator: { clipboard: { async writeText(text) { copies[format] = text; } } },
+        setTimeout() {}
+    });
+    get("sql-input").value = "SELECT * FROM t";
+    get("execute-btn").events.click();
+    await tick();
+    const results = get("query-results");
+    for (format of ["csv", "json"]) {
+        results.events.click({ target: {
+            classList: { contains: name => name === "export-" + format }, getAttribute: () => "0"
+        } });
+    }
+    return { ...copies, html: results.innerHTML };
+}
+
+test("display and export preserve 64-bit integers, including insert IDs", async () => {
+    const result = await queryAndCopy('{"results":[{"columns":["id"],"values":[[9007199254740993],[-9223372036854775808]]},{"last_insert_id":9223372036854775807}]}');
+    assert.match(result.html, /<td>9007199254740993<\/td>/);
+    assert.match(result.html, /Last insert ID: 9223372036854775807/);
+    assert.equal(result.csv, "id\n9007199254740993\n-9223372036854775808");
+    assert.match(result.json, /"id": 9007199254740993/);
+    assert.match(result.json, /"id": -9223372036854775808/);
 });

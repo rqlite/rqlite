@@ -2,6 +2,8 @@
 (function (root) {
     "use strict";
 
+    var utils = typeof module !== "undefined" && module.exports ? require("./core.js") : root.ConsoleUtils;
+
     // readResponse takes a fetch Response. It resolves to { status, data }
     // if the request succeeded, and rejects with an Error if it failed.
     //
@@ -16,7 +18,7 @@
     function readResponse(resp) {
         return resp.text().then(function (text) {
             var data = null;
-            try { data = JSON.parse(text); } catch (_) { /* not JSON */ }
+            try { data = utils.parseJSON(text); } catch (_) { /* not JSON */ }
             var isObject = data !== null && typeof data === "object";
             if (!resp.ok) {
                 var detail = (isObject && data.error) || text.trim() || resp.statusText || "request failed";

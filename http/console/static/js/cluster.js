@@ -604,7 +604,7 @@
     function read(path, signal) {
         return fetch(path, { signal: signal }).then(function (response) {
             if (!response.ok) throw new Error("HTTP " + response.status + " from " + path.split("?")[0]);
-            return response.json();
+            return response.text().then(ConsoleUtils.parseJSON);
         });
     }
 
