@@ -1251,7 +1251,12 @@
     var schemaRefreshBtn = document.getElementById("schema-refresh-btn");
     var schemaLastUpdated = document.getElementById("schema-last-updated");
 
-    var SCHEMA_TABLES_QUERY = "SELECT m.name AS table_name, m.sql AS table_sql, p.name AS column_name, p.type, p.\"notnull\" AS not_null, p.dflt_value, p.pk FROM sqlite_master m JOIN pragma_table_info(m.name) p WHERE m.type = 'table' ORDER BY m.name, p.cid";
+    // table_xinfo includes generated columns (2 and 3). Exclude only the
+    // hidden columns of virtual tables (1), which SELECT * also omits.
+    var SCHEMA_TABLES_QUERY = "SELECT m.name AS table_name, m.sql AS table_sql, p.name AS column_name, " +
+        "p.type, p.\"notnull\" AS not_null, p.dflt_value, p.pk, p.hidden " +
+        "FROM sqlite_master m JOIN pragma_table_xinfo(m.name) p " +
+        "WHERE m.type = 'table' AND p.hidden <> 1 ORDER BY m.name, p.cid";
     var SCHEMA_OBJECTS_QUERY = "SELECT name, type, tbl_name, sql FROM sqlite_master WHERE type IN ('index', 'trigger') AND sql IS NOT NULL ORDER BY type, tbl_name, name";
     var SCHEMA_COUNT_ROWS_KEY = "rqlite_schema_count_rows";
 
@@ -1395,7 +1400,9 @@
                 html += '<td class="schema-center">' + (col.not_null
                     ? '<span class="schema-check" title="Value may not be NULL">&#10003;</span>'
                     : '<span class="schema-dash" title="Value may be NULL">&mdash;</span>') + '</td>';
-                if (col.dflt_value === null || col.dflt_value === undefined) {
+                if (col.hidden === 2 || col.hidden === 3) {
+                    html += '<td class="schema-center">Generated (' + (col.hidden === 2 ? "virtual" : "stored") + ')</td>';
+                } else if (col.dflt_value === null || col.dflt_value === undefined) {
                     if (col.not_null) {
                         html += '<td class="schema-center"><span class="schema-dash" title="No default; value required on insert">&mdash;</span></td>';
                     } else {

@@ -41,6 +41,7 @@ function consoleApp(overrides = {}) {
         Response, DecompressionStream,
         ConsoleUtils: require("../static/js/core.js"),
         ConsoleAPI: require("../static/js/api.js"),
+        ConsoleSchema: require("../static/js/schema.js"),
         localStorage: { getItem() { return null; }, setItem() {} },
         setInterval(fn) { intervals.add(fn); return fn; },
         clearInterval(fn) { intervals.delete(fn); },
@@ -207,4 +208,23 @@ test("keep semicolons within triggers and quoted identifiers", () => {
     const { splitSQL } = require("../static/js/core.js");
     const trigger = 'CREATE TRIGGER t AFTER INSERT ON x BEGIN UPDATE x SET "a;b" = 1; SELECT 2; END;';
     assert.deepEqual(splitSQL(trigger + " SELECT 3"), [trigger, "SELECT 3"]);
+});
+
+test("schema includes both kinds of generated columns", async () => {
+    let sql;
+    const { get } = consoleApp({
+        fetch: async (url, opts) => {
+            sql = JSON.parse(opts.body)[0];
+            const rows = [0, 2, 3].map(hidden => ({ table_name: "t", column_name: "c" + hidden, hidden }));
+            return new Response(JSON.stringify({ results: [{ rows }, {}] }));
+        }
+    });
+    get("schema-refresh-btn").events.click();
+    await tick();
+    assert.match(sql, /pragma_table_xinfo/);
+    assert.match(sql, /p.hidden <> 1/);
+    const html = get("schema-content").innerHTML;
+    assert.match(html, /3 columns/);
+    assert.match(html, /Generated \(virtual\)/);
+    assert.match(html, /Generated \(stored\)/);
 });
