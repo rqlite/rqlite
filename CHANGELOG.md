@@ -1,4 +1,6 @@
-## v10.10.2 (unreleased)
+## v10.10.2 (December 15th 2026)
+This release removes another potential source of non-determinism across a cluster, due to the previously asynchronous nature of automatic `ANALYZE`. The `ANALYZE` operation is now sent through the Raft log, with a specific set of tables analyzed each time. Previously certain, very specific, SQL statements (`INSERT` with a sub-`SELECT` and no `ORDER BY`) **could** have resulted in different rows on each node.
+
 ### Implementation changes and bug fixes
 - [PR #3158](https://github.com/rqlite/rqlite/pull/3158): `db` now supports returning a list of tables needing optimization with `ANALYZE`.
 - [PR #3159](https://github.com/rqlite/rqlite/pull/3159): Send ANALYZE through the Raft log.
