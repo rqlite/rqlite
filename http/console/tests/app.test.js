@@ -37,6 +37,7 @@ function consoleApp(overrides = {}) {
     const context = {
         window: { ...element(), location: { hash: "" }, confirm: () => true },
         document,
+        ConsoleAPI: require("../static/js/api.js"),
         localStorage: { getItem() { return null; }, setItem() {} },
         setInterval(fn) { intervals.add(fn); return fn; },
         clearInterval(fn) { intervals.delete(fn); },
@@ -83,4 +84,21 @@ test("restore locks file changes and cancels an earlier success countdown", asyn
     uploads[1].reply('{"results":[{"error":"bad SQL"}]}');
     assert.match(get("restore-status").innerHTML, /Restore failed/);
     assert.equal(intervals.size, 0);
+});
+
+test("keyboard shortcuts cannot repeat a pending write", async () => {
+    const requests = [];
+    const { get } = consoleApp({
+        fetch: () => new Promise(resolve => requests.push(resolve))
+    });
+    const input = get("sql-input");
+    input.value = "INSERT INTO t VALUES (1)";
+    const enter = () => input.events.keydown({ key: "Enter", ctrlKey: true, preventDefault() {} });
+    enter();
+    enter();
+    assert.equal(requests.length, 1);
+    requests[0](new Response('{"results":[{"rows_affected":1}]}'));
+    await tick();
+    assert.equal(get("execute-btn").disabled, false);
+    assert.match(get("query-results").innerHTML, /Rows affected: 1/);
 });

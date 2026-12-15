@@ -386,6 +386,8 @@
     var lastQueryResults = null;
 
     function executeQuery() {
+        // Keyboard shortcuts and schema previews bypass the disabled button.
+        if (executeBtn.disabled) return;
         var sql = sqlInput.value.trim();
         if (!sql) return;
 
@@ -1426,6 +1428,7 @@
 
     function viewFirstRows(tableName) {
         showTab("query");
+        if (executeBtn.disabled) return;
         sqlInput.value = "SELECT *\nFROM " + sqlQuoteIdent(tableName) + "\nLIMIT 100;";
         autoGrow();
         executeQuery();
