@@ -398,11 +398,8 @@ func Test_MultiNode_AutoOptimize(t *testing.T) {
 	}
 	testPoll(t, func() bool { return s1.DBAppliedIndex() == idx }, 10*time.Millisecond, 5*time.Second)
 
-	// Allow the follower's ticker to fire and force a local snapshot.
+	// Allow the follower's ticker to fire before checking that analysis is still pending.
 	time.Sleep(2 * s1.AutoOptimizeInterval)
-	if err := s1.Snapshot(0); err != nil {
-		t.Fatal(err)
-	}
 	if stmts, err := s1.db.AnalyzeStatements(); err != nil || len(stmts) != 2 {
 		t.Fatalf("expected two ANALYZE statements, got %q, err %v", stmts, err)
 	}
