@@ -256,6 +256,7 @@
     var executeBtn = document.getElementById("execute-btn");
     var resultsDiv = document.getElementById("query-results");
     var queryLevel = document.getElementById("query-level");
+    var queryTransaction = document.getElementById("query-transaction");
     var queryFreshness = document.getElementById("query-freshness");
     var queryFreshnessStrict = document.getElementById("query-freshness-strict");
     var queryActions = document.querySelector("#query .query-actions");
@@ -366,6 +367,7 @@
 
     function buildRequestURL() {
         var params = ["timings"];
+        if (queryTransaction.checked) params.push("transaction");
         var level = queryLevel.value;
         if (level && level !== "weak") {
             params.push("level=" + encodeURIComponent(level));
@@ -391,12 +393,19 @@
         var sql = sqlInput.value.trim();
         if (!sql) return;
 
+        var statements;
+        try {
+            statements = ConsoleUtils.requestBody(sql, "");
+        } catch (err) {
+            resultsDiv.innerHTML = '<div class="result-error">' + escapeHTML(err.message) + '</div>';
+            return;
+        }
         executeBtn.disabled = true;
         resultsDiv.innerHTML = "";
 
         saveToHistory(sql);
 
-        apiRequest("POST", buildRequestURL(), [sql])
+        apiRequest("POST", buildRequestURL(), statements)
             .then(function (resp) {
                 lastQueryResults = resp.data;
                 renderResults(resp.data);

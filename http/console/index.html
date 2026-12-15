@@ -166,6 +166,9 @@
                             <div class="query-actions">
                                 <button id="execute-btn" class="btn-primary" type="button">Execute</button>
                                 <span class="hint"><kbd>Ctrl</kbd>+<kbd>Enter</kbd> to execute</span>
+                                <label class="query-option" title="Run all statements in one transaction and roll back on error">
+                                    <input type="checkbox" id="query-transaction"> Execute atomically
+                                </label>
                                 <label class="query-option query-option-right" title="Read consistency level for queries; ignored for writes">
                                     Level
                                     <select id="query-level">

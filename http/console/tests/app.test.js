@@ -132,3 +132,34 @@ test("display and export preserve 64-bit integers, including insert IDs", async 
     assert.match(result.json, /"id": 9007199254740993/);
     assert.match(result.json, /"id": -9223372036854775808/);
 });
+
+test("send each complete statement once and render all results", async () => {
+    const requests = [];
+    const { get } = consoleApp({
+        fetch: async (url, opts) => {
+            requests.push({ url, body: JSON.parse(opts.body) });
+            return new Response('{"results":[{"columns":["a"],"values":[[1]]},{"columns":["b"],"values":[[2]]}]}');
+        }
+    });
+    const input = get("sql-input");
+    input.value = "SELECT 'a;b'; /* ; */ SELECT 2; -- trailing comment";
+    get("query-transaction").checked = true;
+    get("execute-btn").events.click();
+    await tick();
+    assert.deepEqual(requests[0].body, ["SELECT 'a;b';", "/* ; */ SELECT 2;"]);
+    assert.match(requests[0].url, /&transaction/);
+    assert.match(get("query-results").innerHTML, /<td>1<\/td>.*<td>2<\/td>/);
+
+    for (const sql of ["SELECT 1; SELECT 'unclosed", "BEGIN; SELECT 1; COMMIT;", "-- comment"]) {
+        input.value = sql;
+        get("execute-btn").events.click();
+        assert.match(get("query-results").innerHTML, /result-error/);
+        assert.equal(requests.length, 1);
+    }
+});
+
+test("keep semicolons within triggers and quoted identifiers", () => {
+    const { splitSQL } = require("../static/js/core.js");
+    const trigger = 'CREATE TRIGGER t AFTER INSERT ON x BEGIN UPDATE x SET "a;b" = 1; SELECT 2; END;';
+    assert.deepEqual(splitSQL(trigger + " SELECT 3"), [trigger, "SELECT 3"]);
+});
