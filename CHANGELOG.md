@@ -1,6 +1,6 @@
 ## v10.10.2 (unreleased)
 ### Implementation changes and bug fixes
-- [PR #3157](https://github.com/rqlite/rqlite/pull/3157): Disable auto-optimized by default as it can result in diverging `INSERT`s with sub-`SELECT` does not use `ORDER BY`. 
+- [PR #3157](https://github.com/rqlite/rqlite/pull/3157): Disable auto-optimized by default as it can result in diverging `INSERT`s with sub-`SELECT` does not use `ORDER BY`.
 
 ## v10.10.1 (December 14th 2026)
 This release addresses another possible source of data-divergence between nodes. In SQLite, if a new row ID is needed, the `INSERT` statement doesn't specify one, and the table has already used the maximum possible row ID, [SQLite will choose a row ID at random](https://www.sqlite.org/autoinc.html). This release ensures that the each node in a cluster will choose the same row ID for a given row insert.
