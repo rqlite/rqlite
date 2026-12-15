@@ -151,10 +151,8 @@ const (
 	trailingScale          = 1.25
 	observerChanLen        = 50
 
-	baseVacuumTimeKey   = "rqlite_base_vacuum"
-	lastVacuumTimeKey   = "rqlite_last_vacuum"
-	baseOptimizeTimeKey = "rqlite_base_optimize"
-	lastOptimizeTimeKey = "rqlite_last_optimize"
+	baseVacuumTimeKey = "rqlite_base_vacuum"
+	lastVacuumTimeKey = "rqlite_last_vacuum"
 )
 
 const (
@@ -366,6 +364,10 @@ type Store struct {
 	snapshotWClose chan struct{}
 	snapshotWDone  chan struct{}
 
+	// Channels for periodic auto-optimization.
+	autoOptimizeClose chan struct{}
+	autoOptimizeDone  chan struct{}
+
 	// Snapshotting synchronization and management
 	userSnapshotMu sync.Mutex
 	snapshotSync   *rsync.SyncChannels
@@ -453,7 +455,6 @@ type Store struct {
 	numIncSnapshots          atomic.Uint64
 	numIncSnapshotsRetryable atomic.Uint64
 	numAutoVacuums           int
-	numAutoOptimizes         int
 	numIgnoredJoins          int
 	numNoops                 atomic.Uint64
 	numSnapshots             atomic.Uint64
@@ -892,8 +893,8 @@ func (s *Store) Open() (retErr error) {
 	if err := s.initVacuumTime(); err != nil {
 		return fmt.Errorf("failed to initialize auto-vacuum times: %s", err.Error())
 	}
-	if err := s.initOptimizeTime(); err != nil {
-		return fmt.Errorf("failed to initialize auto-optimize times: %s", err.Error())
+	if s.AutoOptimizeInterval > 0 {
+		s.autoOptimizeClose, s.autoOptimizeDone = s.runAutoOptimize()
 	}
 	return nil
 }
@@ -1019,6 +1020,13 @@ func (s *Store) Close(wait bool) (retErr error) {
 	if !s.open.Is() {
 		// Protect against closing already-closed resources, such as channels.
 		return nil
+	}
+
+	// Stop proposing maintenance writes before taking the final snapshot.
+	if s.autoOptimizeClose != nil {
+		close(s.autoOptimizeClose)
+		<-s.autoOptimizeDone
+		s.autoOptimizeClose = nil
 	}
 
 	if !s.NoSnapshotOnClose {
@@ -1162,11 +1170,6 @@ func (s *Store) State() ClusterState {
 // LastVacuumTime returns the time of the last automatic VACUUM.
 func (s *Store) LastVacuumTime() (time.Time, error) {
 	return s.getKeyTime(lastVacuumTimeKey)
-}
-
-// LastOptimizeTime returns the time of the last automatic OPTIMIZE.
-func (s *Store) LastOptimizeTime() (time.Time, error) {
-	return s.getKeyTime(lastOptimizeTimeKey)
 }
 
 // Path returns the path to the store's storage directory.
@@ -2468,26 +2471,6 @@ func (s *Store) initVacuumTime() error {
 	return nil
 }
 
-// initOptimizeTime initializes the last optimize times in the Config store.
-// If auto-optimize is disabled, then all auto-optimize related state is removed.
-// If enabled, but no last optimize time is set, then the auto-optimize baseline
-// time i.e. now is set. If a last optimize time is set, then it is left as is.
-func (s *Store) initOptimizeTime() error {
-	if s.AutoOptimizeInterval == 0 {
-		if err := s.clearKeyTime(baseOptimizeTimeKey); err != nil {
-			return fmt.Errorf("failed to clear base optimize time: %s", err)
-		}
-		if err := s.clearKeyTime(lastOptimizeTimeKey); err != nil {
-			return fmt.Errorf("failed to clear last optimize time: %s", err)
-		}
-		return nil
-	}
-	if _, err := s.LastOptimizeTime(); err != nil {
-		return s.setKeyTime(baseOptimizeTimeKey, time.Now())
-	}
-	return nil
-}
-
 func (s *Store) setKeyTime(key string, t time.Time) error {
 	buf := bytes.NewBuffer(make([]byte, 0, 8))
 	if err := binary.Write(buf, binary.LittleEndian, t.UnixNano()); err != nil {
@@ -2742,15 +2725,6 @@ func (s *Store) fsmSnapshot() (fSnap raft.FSMSnapshot, retErr error) {
 		return nil, err
 	} else if avn {
 		if err := s.doAutoVac(); err != nil {
-			return nil, err
-		}
-	}
-
-	// Automatic OPTIMIZE needed?
-	if aon, err := s.autoOptimizeNeeded(time.Now()); err != nil {
-		return nil, err
-	} else if aon {
-		if err := s.doAutoOptimize(); err != nil {
 			return nil, err
 		}
 	}
@@ -3191,6 +3165,34 @@ func (s *Store) runWALSnapshotting() (closeCh, doneCh chan struct{}) {
 	return closeCh, doneCh
 }
 
+// runAutoOptimize periodically checks whether SQLite recommends analyzing
+// any tables. Only the leader chooses the tables, so every node updates its
+// planner statistics at the same point in the Raft log.
+func (s *Store) runAutoOptimize() (closeCh, doneCh chan struct{}) {
+	closeCh = make(chan struct{})
+	doneCh = make(chan struct{})
+	ticker := time.NewTicker(s.AutoOptimizeInterval)
+	go func() {
+		defer close(doneCh)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ticker.C:
+				if !s.IsLeader() || !s.Ready() {
+					continue
+				}
+				if err := s.doAutoOptimize(); err != nil {
+					stats.Add(numAutoOptimizesFailed, 1)
+					s.logger.Printf("failed to auto-optimize database: %s", err)
+				}
+			case <-closeCh:
+				return
+			}
+		}
+	}()
+	return closeCh, doneCh
+}
+
 // selfLeaderChange is called when this node detects that its leadership
 // status has changed.
 func (s *Store) selfLeaderChange(leader bool) {
@@ -3335,33 +3337,38 @@ func (s *Store) doAutoVac() error {
 	return s.setKeyTime(lastVacuumTimeKey, time.Now())
 }
 
-func (s *Store) autoOptimizeNeeded(t time.Time) (bool, error) {
-	if s.AutoOptimizeInterval == 0 {
-		return false, nil
-	}
-	ot, err := s.LastOptimizeTime()
-	if err == nil {
-		return t.Sub(ot) > s.AutoOptimizeInterval, nil
-	}
-	// OK, check if we have a base time from which we can start.
-	bt, err := s.getKeyTime(baseOptimizeTimeKey)
-	if err != nil {
-		return false, err
-	}
-	return t.Sub(bt) > s.AutoOptimizeInterval, nil
-}
-
 func (s *Store) doAutoOptimize() error {
 	optStart := time.Now()
-	if err := s.db.Optimize(); err != nil {
-		stats.Add(numAutoOptimizesFailed, 1)
+	analysis, err := s.db.AnalyzeStatements()
+	if err != nil {
 		return err
 	}
-	s.logger.Printf("database optimized in %s", time.Since(optStart))
+	if len(analysis) == 0 {
+		return nil
+	}
+
+	// Each node's SQLite write connection may have a different analysis_limit.
+	// Set it to zero so ANALYZE scans every index entry on every node.
+	stmts := make([]*proto.Statement, 0, len(analysis)+1)
+	stmts = append(stmts, &proto.Statement{Sql: "PRAGMA analysis_limit=0"})
+	for _, stmt := range analysis {
+		stmts = append(stmts, &proto.Statement{Sql: stmt})
+	}
+	results, _, err := s.Execute(context.Background(), &proto.ExecuteRequest{
+		Request: &proto.Request{Statements: stmts, Transaction: true},
+	})
+	if err != nil {
+		return err
+	}
+	for _, result := range results {
+		if msg := result.GetE().GetError(); msg != "" {
+			return errors.New(msg)
+		}
+	}
+	s.logger.Printf("analyzed %d tables in %s", len(analysis), time.Since(optStart))
 	recordDuration(autoOptimizeDuration, optStart)
 	stats.Add(numAutoOptimizes, 1)
-	s.numAutoOptimizes++
-	return s.setKeyTime(lastOptimizeTimeKey, time.Now())
+	return nil
 }
 
 // resolveAutoLevel maps AUTO read consistency level to the right level. If the level is not
