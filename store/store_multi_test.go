@@ -439,6 +439,7 @@ func Test_MultiNode_AutoOptimize(t *testing.T) {
 // visits them in ascending order. Analyzing only the leader can therefore
 // change both the row chosen by LIMIT 1 and the IDs assigned to a full copy.
 func Test_MultiNode_AutoOptimize_NoDivergence(t *testing.T) {
+	// Disable both timers so the test controls exactly when analysis runs.
 	openStore := func() *Store {
 		t.Helper()
 		s, ln := mustNewStore(t)
@@ -450,6 +451,8 @@ func Test_MultiNode_AutoOptimize_NoDivergence(t *testing.T) {
 		t.Cleanup(func() { s.Close(true) })
 		return s
 	}
+
+	// Bootstrap the first node and wait for it to become leader.
 	leader := openStore()
 	if err := leader.Bootstrap(NewServer(leader.ID(), leader.Addr(), true)); err != nil {
 		t.Fatal(err)
@@ -457,11 +460,14 @@ func Test_MultiNode_AutoOptimize_NoDivergence(t *testing.T) {
 	if _, err := leader.WaitForLeader(10 * time.Second); err != nil {
 		t.Fatal(err)
 	}
+
+	// Join the follower before submitting any writes.
 	follower := openStore()
 	if err := leader.Join(joinRequest(follower.ID(), follower.Addr(), true)); err != nil {
 		t.Fatal(err)
 	}
 
+	// Send each batch through Raft and wait for the follower to apply it.
 	execute := func(stmts ...string) {
 		t.Helper()
 		results, idx, err := leader.Execute(t.Context(), executeRequestFromStrings(stmts, false, true))
@@ -475,6 +481,8 @@ func Test_MultiNode_AutoOptimize_NoDivergence(t *testing.T) {
 		}
 		testPoll(t, func() bool { return follower.DBAppliedIndex() == idx }, 10*time.Millisecond, 5*time.Second)
 	}
+
+	// Read each node's own SQLite database so a forwarded read can't hide divergence.
 	localRows := func(s *Store, query string, want int) []*proto.Values {
 		t.Helper()
 		rows, err := s.db.QueryStringStmt(query)
@@ -487,6 +495,7 @@ func Test_MultiNode_AutoOptimize_NoDivergence(t *testing.T) {
 		return rows[0].Values
 	}
 
+	// Put all 1,000 rows in one bucket so the descending index and table scan visit them in opposite orders.
 	execute(
 		`CREATE TABLE src(id INTEGER PRIMARY KEY, bucket INTEGER, payload TEXT)`,
 		`CREATE INDEX by_bucket ON src(bucket, id DESC)`,
@@ -494,17 +503,23 @@ func Test_MultiNode_AutoOptimize_NoDivergence(t *testing.T) {
 		 INSERT INTO src SELECT i, 1, 'row-' || i FROM n`,
 		`CREATE TABLE dst(id INTEGER PRIMARY KEY, payload TEXT)`,
 	)
+
+	// Trigger auto-optimization on the leader once both nodes have the same source data.
 	if err := leader.doAutoOptimize(); err != nil {
 		t.Fatal(err)
 	}
-	// Without analysis both nodes could agree simply because neither changed plans.
+
+	// Confirm SQLite analyzed the index so skipping analysis can't make the test pass.
 	localRows(leader, `SELECT stat FROM sqlite_stat1 WHERE idx='by_bucket'`, 1)
 
-	// Compare the stored ID-to-payload mappings without assuming which
-	// scan order SQLite chooses for the INSERT.
+	// Compare the stored rows without assuming which scan order SQLite chose.
 	checkCopy := func(stmt string, want int) {
 		t.Helper()
+
+		// Clear dst so each copy starts with an empty table and IDs start at 1.
 		execute(`DELETE FROM dst`, stmt)
+
+		// Read back in ID order to compare the payload assigned to each generated ID.
 		const query = `SELECT id, payload FROM dst ORDER BY id`
 		l, f := localRows(leader, query, want), localRows(follower, query, want)
 		for i := range l {
@@ -514,7 +529,11 @@ func Test_MultiNode_AutoOptimize_NoDivergence(t *testing.T) {
 			}
 		}
 	}
+
+	// LIMIT 1 should pick the same source row on both nodes.
 	checkCopy(`INSERT INTO dst(payload) SELECT payload FROM src WHERE bucket=1 LIMIT 1`, 1)
+
+	// A full copy should assign the same ID to each of the 1,000 payloads on both nodes.
 	checkCopy(`INSERT INTO dst(payload) SELECT payload FROM src WHERE bucket=1`, 1000)
 }
 
