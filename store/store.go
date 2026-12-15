@@ -366,6 +366,10 @@ type Store struct {
 	snapshotWClose chan struct{}
 	snapshotWDone  chan struct{}
 
+	// Channels for periodic auto-optimization.
+	autoOptimizeClose chan struct{}
+	autoOptimizeDone  chan struct{}
+
 	// Snapshotting synchronization and management
 	userSnapshotMu sync.Mutex
 	snapshotSync   *rsync.SyncChannels
@@ -895,6 +899,9 @@ func (s *Store) Open() (retErr error) {
 	if err := s.initOptimizeTime(); err != nil {
 		return fmt.Errorf("failed to initialize auto-optimize times: %s", err.Error())
 	}
+	if s.AutoOptimizeInterval > 0 {
+		s.autoOptimizeClose, s.autoOptimizeDone = s.runAutoOptimize()
+	}
 	return nil
 }
 
@@ -1019,6 +1026,13 @@ func (s *Store) Close(wait bool) (retErr error) {
 	if !s.open.Is() {
 		// Protect against closing already-closed resources, such as channels.
 		return nil
+	}
+
+	// Stop proposing maintenance writes before taking the final snapshot.
+	if s.autoOptimizeClose != nil {
+		close(s.autoOptimizeClose)
+		<-s.autoOptimizeDone
+		s.autoOptimizeClose = nil
 	}
 
 	if !s.NoSnapshotOnClose {
@@ -2746,15 +2760,6 @@ func (s *Store) fsmSnapshot() (fSnap raft.FSMSnapshot, retErr error) {
 		}
 	}
 
-	// Automatic OPTIMIZE needed?
-	if aon, err := s.autoOptimizeNeeded(time.Now()); err != nil {
-		return nil, err
-	} else if aon {
-		if err := s.doAutoOptimize(); err != nil {
-			return nil, err
-		}
-	}
-
 	dueNext, err := s.snapshotStore.DueNext()
 	if err != nil {
 		return nil, err
@@ -3191,6 +3196,34 @@ func (s *Store) runWALSnapshotting() (closeCh, doneCh chan struct{}) {
 	return closeCh, doneCh
 }
 
+// runAutoOptimize periodically checks whether SQLite recommends analyzing
+// any tables. Only the leader chooses the tables, so every node updates its
+// planner statistics at the same point in the Raft log.
+func (s *Store) runAutoOptimize() (closeCh, doneCh chan struct{}) {
+	closeCh = make(chan struct{})
+	doneCh = make(chan struct{})
+	ticker := time.NewTicker(s.AutoOptimizeInterval)
+	go func() {
+		defer close(doneCh)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ticker.C:
+				if !s.IsLeader() || !s.Ready() {
+					continue
+				}
+				if err := s.doAutoOptimize(); err != nil {
+					stats.Add(numAutoOptimizesFailed, 1)
+					s.logger.Printf("failed to auto-optimize database: %s", err)
+				}
+			case <-closeCh:
+				return
+			}
+		}
+	}()
+	return closeCh, doneCh
+}
+
 // selfLeaderChange is called when this node detects that its leadership
 // status has changed.
 func (s *Store) selfLeaderChange(leader bool) {
@@ -3353,11 +3386,34 @@ func (s *Store) autoOptimizeNeeded(t time.Time) (bool, error) {
 
 func (s *Store) doAutoOptimize() error {
 	optStart := time.Now()
-	if err := s.db.Optimize(); err != nil {
-		stats.Add(numAutoOptimizesFailed, 1)
+	tables, err := s.db.TablesToAnalyze()
+	if err != nil {
 		return err
 	}
-	s.logger.Printf("database optimized in %s", time.Since(optStart))
+	if len(tables) == 0 {
+		return nil
+	}
+
+	// Force full analysis on every writer, regardless of connection-local
+	// settings. Submit all tables in a single Raft entry.
+	stmts := make([]*proto.Statement, 0, len(tables)+1)
+	stmts = append(stmts, &proto.Statement{Sql: "PRAGMA analysis_limit=0"})
+	for _, table := range tables {
+		name := strings.ReplaceAll(table, `"`, `""`)
+		stmts = append(stmts, &proto.Statement{Sql: `ANALYZE "main"."` + name + `"`})
+	}
+	results, _, err := s.Execute(context.Background(), &proto.ExecuteRequest{
+		Request: &proto.Request{Statements: stmts, Transaction: true},
+	})
+	if err != nil {
+		return err
+	}
+	for _, result := range results {
+		if msg := result.GetE().GetError(); msg != "" {
+			return errors.New(msg)
+		}
+	}
+	s.logger.Printf("analyzed %d tables in %s", len(tables), time.Since(optStart))
 	recordDuration(autoOptimizeDuration, optStart)
 	stats.Add(numAutoOptimizes, 1)
 	s.numAutoOptimizes++

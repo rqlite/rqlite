@@ -351,6 +351,90 @@ func Test_MultiNodeSimple(t *testing.T) {
 	testFn2(t, s1)
 }
 
+// Test_MultiNode_AutoOptimize enables auto-optimization only on the follower.
+// It must leave statistics alone until it becomes leader, then replicate the
+// analysis to the other node even though that node has the feature disabled.
+func Test_MultiNode_AutoOptimize(t *testing.T) {
+	s0, ln0 := mustNewStore(t)
+	defer ln0.Close()
+	s0.ElectionTimeout = 10 * time.Second // Allow time for leadership transfer.
+	if err := s0.Open(); err != nil {
+		t.Fatal(err)
+	}
+	defer s0.Close(true)
+	if err := s0.Bootstrap(NewServer(s0.ID(), s0.Addr(), true)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s0.WaitForLeader(10 * time.Second); err != nil {
+		t.Fatal(err)
+	}
+
+	s1, ln1 := mustNewStore(t)
+	defer ln1.Close()
+	s1.AutoOptimizeInterval = 50 * time.Millisecond
+	if err := s1.Open(); err != nil {
+		t.Fatal(err)
+	}
+	defer s1.Close(true)
+	if err := s0.Join(joinRequest(s1.ID(), s1.Addr(), true)); err != nil {
+		t.Fatal(err)
+	}
+	er := executeRequestFromStrings([]string{
+		`PRAGMA analysis_limit=1`,
+		`CREATE TABLE foo(x TEXT)`,
+		`CREATE INDEX foo_x ON foo(x)`,
+		`INSERT INTO foo VALUES ('a'), ('a'), ('a'), ('a'), ('a')`,
+		`CREATE TABLE "some.""quoted"" table"(x INTEGER UNIQUE)`,
+		`INSERT INTO "some.""quoted"" table" VALUES (1), (2)`,
+	}, false, true)
+	results, idx, err := s0.Execute(t.Context(), er)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range results {
+		if r.GetE() == nil || r.GetE().GetError() != "" {
+			t.Fatal(asJSON(r))
+		}
+	}
+	testPoll(t, func() bool { return s1.DBAppliedIndex() == idx }, 10*time.Millisecond, 5*time.Second)
+
+	// Allow the follower's ticker to fire and force a local snapshot.
+	time.Sleep(2 * s1.AutoOptimizeInterval)
+	if err := s1.Snapshot(0); err != nil {
+		t.Fatal(err)
+	}
+	if tables, err := s1.db.TablesToAnalyze(); err != nil || len(tables) != 2 {
+		t.Fatalf("expected two tables still awaiting analysis, got %q, err %v", tables, err)
+	}
+
+	if err := s0.Stepdown(true, s1.ID()); err != nil {
+		t.Fatal(err)
+	}
+	testPoll(t, func() bool {
+		return s1.IsLeader() && s1.DBAppliedIndex() > idx && s0.DBAppliedIndex() == s1.DBAppliedIndex()
+	}, 10*time.Millisecond, 5*time.Second)
+
+	for _, s := range []*Store{s0, s1} {
+		rows, err := s.db.QueryStringStmt(`SELECT tbl, stat FROM sqlite_stat1 ORDER BY tbl`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := `[{"columns":["tbl","stat"],"types":["text","text"],"values":[["foo","5 5"],["some.\"quoted\" table","2 1"]]}]`
+		if got := asJSON(rows); got != want {
+			t.Fatalf("node %s: expected %s, got %s", s.ID(), want, got)
+		}
+	}
+
+	// With no candidates another check must not append a Raft entry.
+	idx = s1.DBAppliedIndex()
+	if err := s1.doAutoOptimize(); err != nil {
+		t.Fatal(err)
+	}
+	if got := s1.DBAppliedIndex(); got != idx {
+		t.Fatalf("unexpected database write at index %d after analysis at %d", got, idx)
+	}
+}
+
 // Test_MultiNode_TimePinned tests that INSERTs which result in SQLite inserting a timestamp
 // result in the same timestamp on each node. This is to check that the timestamp stored in
 // the Raft log entry pins the SQLite time on each node during the write.
