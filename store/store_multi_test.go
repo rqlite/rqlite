@@ -15,7 +15,6 @@ import (
 
 	"github.com/rqlite/rqlite/v10/command/proto"
 	"github.com/rqlite/rqlite/v10/internal/fsutil"
-	pb "google.golang.org/protobuf/proto"
 )
 
 func Test_MultiNode_Leader_Followers(t *testing.T) {
@@ -483,7 +482,7 @@ func Test_MultiNode_AutoOptimize_NoDivergence(t *testing.T) {
 	}
 
 	// Calling s.db.QueryStringStmt directly bypasses Store.Query and reads each node's own SQLite database.
-	localRows := func(s *Store, query string, want int) []*proto.Values {
+	localRows := func(s *Store, query string, want int) string {
 		t.Helper()
 		rows, err := s.db.QueryStringStmt(query)
 		if err != nil {
@@ -492,7 +491,7 @@ func Test_MultiNode_AutoOptimize_NoDivergence(t *testing.T) {
 		if len(rows) != 1 || rows[0].Error != "" || len(rows[0].Values) != want {
 			t.Fatalf("%s on node %s: expected %d rows, got %s", query, s.ID(), want, asJSON(rows))
 		}
-		return rows[0].Values
+		return asJSON(rows[0].Values)
 	}
 
 	// Put all 1,000 rows in one bucket so the descending index and table scan visit them in opposite orders.
@@ -521,12 +520,8 @@ func Test_MultiNode_AutoOptimize_NoDivergence(t *testing.T) {
 
 		// Read back in ID order to compare the payload assigned to each generated ID.
 		const query = `SELECT id, payload FROM dst ORDER BY id`
-		l, f := localRows(leader, query, want), localRows(follower, query, want)
-		for i := range l {
-			if !pb.Equal(l[i], f[i]) {
-				t.Errorf("%s: row %d differs: leader %v, follower %v", stmt, i+1, l[i], f[i])
-				return
-			}
+		if l, f := localRows(leader, query, want), localRows(follower, query, want); l != f {
+			t.Errorf("%s: rows differ: leader has %s, follower has %s", stmt, l, f)
 		}
 	}
 
