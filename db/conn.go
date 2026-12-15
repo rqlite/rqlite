@@ -919,13 +919,14 @@ func (c *Conn) exec(ctx context.Context, query string) error {
 	return err
 }
 
-// SQLite reports each candidate as ANALYZE "main"."table", doubling any
-// double quotes in the table name.
-var analyzeCandidateRE = regexp.MustCompile(`^ANALYZE "main"\."((?:[^"]|"")*)"$`)
+// SQLite reports each candidate as ANALYZE "schema"."table", doubling
+// embedded double quotes in both identifiers.
+var analyzeCandidateRE = regexp.MustCompile(`^ANALYZE "((?:[^"]|"")*)"\."((?:[^"]|"")*)"$`)
 
-func (c *Conn) tablesToAnalyze(ctx context.Context) ([]string, error) {
+func (c *Conn) tablesToAnalyze(ctx context.Context, schema string) ([]string, error) {
 	const debug = 0x01 // Report optimizations without performing them.
-	rows, err := c.conn.QueryContext(ctx, fmt.Sprintf("PRAGMA main.optimize=0x%x", OptimizeAll|debug))
+	escapedSchema := strings.ReplaceAll(schema, `"`, `""`)
+	rows, err := c.conn.QueryContext(ctx, fmt.Sprintf(`PRAGMA "%s".optimize=0x%x`, escapedSchema, OptimizeAll|debug))
 	if err != nil {
 		return nil, err
 	}
@@ -938,10 +939,10 @@ func (c *Conn) tablesToAnalyze(ctx context.Context) ([]string, error) {
 			return nil, err
 		}
 		match := analyzeCandidateRE.FindStringSubmatch(stmt)
-		if match == nil {
+		if match == nil || match[1] != escapedSchema {
 			return nil, fmt.Errorf("unexpected PRAGMA optimize result: %q", stmt)
 		}
-		tables = append(tables, strings.ReplaceAll(match[1], `""`, `"`))
+		tables = append(tables, strings.ReplaceAll(match[2], `""`, `"`))
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

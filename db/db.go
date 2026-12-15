@@ -677,7 +677,7 @@ func (db *DB) TablesToAnalyze() ([]string, error) {
 		return nil, err
 	}
 	defer conn.Close()
-	return conn.tablesToAnalyze(ctx)
+	return conn.tablesToAnalyze(ctx, "main")
 }
 
 // Vacuum runs a VACUUM on the database.
