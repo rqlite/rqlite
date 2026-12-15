@@ -929,6 +929,22 @@
     // Currently selected file and its detected attributes. Null when no file
     // is selected.
     var restoreSelection = null;
+    var restoreGeneration = 0;
+    var restoreBusy = false;
+    var restoreCountdown = null;
+
+    function cancelRestoreCountdown() {
+        clearInterval(restoreCountdown);
+        restoreCountdown = null;
+    }
+
+    function setRestoreBusy(busy) {
+        restoreBusy = busy;
+        restorePickBtn.disabled = busy;
+        restoreFileInput.disabled = busy;
+        restoreClearBtn.disabled = busy;
+        restoreBtn.disabled = busy || !restoreSelection;
+    }
 
     function formatBytes(n) {
         if (n < 1024) return n + " B";
@@ -967,6 +983,8 @@
     }
 
     function clearRestoreSelection() {
+        cancelRestoreCountdown();
+        restoreGeneration++;
         restoreSelection = null;
         restoreFileInput.value = "";
         restoreDropzone.classList.remove("has-file");
@@ -979,12 +997,13 @@
     }
 
     function setRestoreFile(file) {
-        if (!file) {
-            clearRestoreSelection();
-            return;
-        }
-        restoreStatusDiv.innerHTML = "";
+        if (restoreBusy) return;
+        clearRestoreSelection();
+        if (!file) return;
+        // A later selection or Clear may win while the file header is being read.
+        var generation = restoreGeneration;
         sniffFileType(file).then(function (kind) {
+            if (generation !== restoreGeneration) return;
             var method = pickMethod(kind);
             restoreSelection = { file: file, kind: kind, method: method };
             restoreFileName.textContent = file.name;
@@ -995,6 +1014,7 @@
             restoreFileInfo.classList.remove("hidden");
             restoreBtn.disabled = false;
         }).catch(function (err) {
+            if (generation !== restoreGeneration) return;
             restoreStatusDiv.innerHTML = '<span class="error">Could not read file: ' + escapeHTML(err.message) + '</span>';
         });
     }
@@ -1035,7 +1055,7 @@
     });
 
     restoreBtn.addEventListener("click", function () {
-        if (!restoreSelection) return;
+        if (restoreBusy || !restoreSelection) return;
         var sel = restoreSelection;
         // Membership may have refreshed since the file was selected.
         sel.method = pickMethod(sel.kind);
@@ -1045,7 +1065,8 @@
             "This replaces ALL existing data in the database. This action cannot be undone.";
         if (!window.confirm(confirmMsg)) return;
 
-        restoreBtn.disabled = true;
+        cancelRestoreCountdown();
+        setRestoreBusy(true);
         restoreStatusDiv.innerHTML = "";
         restoreProgress.classList.remove("hidden");
         restoreProgressFill.classList.remove("processing");
@@ -1104,7 +1125,7 @@
 
         xhr.addEventListener("load", function () {
             stopProcessingTimer();
-            restoreBtn.disabled = false;
+            setRestoreBusy(false);
 
             // /db/load can return 200 OK with a top-level request error or
             // a SQL error nested in results[]. Treat either as a failure.
@@ -1135,10 +1156,10 @@
                         '. <span class="restore-countdown">Returning to console home in ' + secs + '…</span></span>';
                 };
                 renderCountdown();
-                var countdownTimer = setInterval(function () {
+                restoreCountdown = setInterval(function () {
                     secs--;
                     if (secs <= 0) {
-                        clearInterval(countdownTimer);
+                        cancelRestoreCountdown();
                         // Only auto-navigate if the user is still on the
                         // Restore tab; otherwise leave them where they are.
                         var restoreSection = document.getElementById("restore");
@@ -1167,12 +1188,14 @@
 
         xhr.addEventListener("error", function () {
             stopProcessingTimer();
+            setRestoreBusy(false);
             clearRestoreSelection();
             restoreStatusDiv.innerHTML = '<span class="error">Restore failed: network error</span>';
         });
 
         xhr.addEventListener("abort", function () {
             stopProcessingTimer();
+            setRestoreBusy(false);
             clearRestoreSelection();
             restoreStatusDiv.innerHTML = '<span class="error">Restore aborted</span>';
         });
