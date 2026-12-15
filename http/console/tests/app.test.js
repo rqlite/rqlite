@@ -4,6 +4,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const vm = require("node:vm");
 const test = require("node:test");
+const { gzipSync } = require("node:zlib");
 
 // Exercise the console's event handlers without a browser or a running node.
 function element() {
@@ -37,6 +38,7 @@ function consoleApp(overrides = {}) {
     const context = {
         window: { ...element(), location: { hash: "" }, confirm: () => true, isSecureContext: true },
         document,
+        Response, DecompressionStream,
         ConsoleUtils: require("../static/js/core.js"),
         ConsoleAPI: require("../static/js/api.js"),
         localStorage: { getItem() { return null; }, setItem() {} },
@@ -85,6 +87,26 @@ test("restore locks file changes and cancels an earlier success countdown", asyn
     uploads[1].reply('{"results":[{"error":"bad SQL"}]}');
     assert.match(get("restore-status").innerHTML, /Restore failed/);
     assert.equal(intervals.size, 0);
+});
+
+test("restore detects gzip by content and sends the uncompressed backup", async () => {
+    for (const [contents, label] of [["SQLite format 3\0payload", "SQLite binary"], ["SELECT 1", "SQL dump"]]) {
+        const { get, uploads } = consoleApp();
+        await selectFile(get, "backup", gzipSync(contents));
+        for (let i = 0; i < 100 && get("restore-btn").disabled; i++) {
+            await new Promise(resolve => setTimeout(resolve, 5));
+        }
+        assert.equal(get("restore-file-type").textContent, label + " (gzip)");
+        get("restore-btn").events.click();
+        assert.equal(await uploads[0].file.text(), contents);
+    }
+});
+
+test("a browser without gzip support never sends compressed data as SQL", async () => {
+    const { get } = consoleApp({ DecompressionStream: undefined });
+    await selectFile(get, "backup.gz", gzipSync("SELECT 1"));
+    assert.match(get("restore-status").innerHTML, /Decompress/);
+    assert(get("restore-btn").disabled);
 });
 
 test("keyboard shortcuts cannot repeat a pending write", async () => {

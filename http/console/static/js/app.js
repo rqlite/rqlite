@@ -990,15 +990,21 @@
         return !nodesStale && lastNodesData.length === 1;
     }
 
-    function sniffFileType(file) {
-        return file.slice(0, SQLITE_MAGIC.length).arrayBuffer().then(function (buf) {
-            var bytes = new Uint8Array(buf);
-            var header = "";
-            for (var i = 0; i < bytes.length; i++) {
-                header += String.fromCharCode(bytes[i]);
+    async function prepareRestore(file) {
+        var data = file;
+        var bytes = new Uint8Array(await data.slice(0, SQLITE_MAGIC.length).arrayBuffer());
+        var gzip = bytes[0] === 0x1f && bytes[1] === 0x8b;
+        if (gzip) {
+            if (typeof DecompressionStream === "undefined") {
+                throw new Error("Decompress this gzip backup before selecting it in this browser.");
             }
-            return header === SQLITE_MAGIC ? "sqlite" : "sql";
-        });
+            var stream = file.stream().pipeThrough(new DecompressionStream("gzip"));
+            data = await new Response(stream).blob();
+            bytes = new Uint8Array(await data.slice(0, SQLITE_MAGIC.length).arrayBuffer());
+        }
+        if (!bytes.length) throw new Error("The backup is empty.");
+        var kind = String.fromCharCode.apply(null, bytes) === SQLITE_MAGIC ? "sqlite" : "sql";
+        return { file: file, data: data, kind: kind, gzip: gzip };
     }
 
     function pickMethod(fileKind) {
@@ -1033,14 +1039,17 @@
         if (!file) return;
         // A later selection or Clear may win while the file header is being read.
         var generation = restoreGeneration;
-        sniffFileType(file).then(function (kind) {
+        restoreStatusDiv.textContent = "Reading backup…";
+        prepareRestore(file).then(function (selection) {
             if (generation !== restoreGeneration) return;
-            var method = pickMethod(kind);
-            restoreSelection = { file: file, kind: kind, method: method };
+            restoreStatusDiv.textContent = "";
+            restoreSelection = selection;
+            selection.method = pickMethod(selection.kind);
             restoreFileName.textContent = file.name;
             restoreFileSize.textContent = "(" + formatBytes(file.size) + ")";
-            restoreFileType.textContent = kind === "sqlite" ? "SQLite binary" : "SQL dump";
-            restoreMethodSpan.textContent = method.label;
+            restoreFileType.textContent = (selection.kind === "sqlite" ? "SQLite binary" : "SQL dump") +
+                (selection.gzip ? " (gzip)" : "");
+            restoreMethodSpan.textContent = selection.method.label;
             restoreDropzone.classList.add("has-file");
             restoreFileInfo.classList.remove("hidden");
             restoreBtn.disabled = false;
@@ -1213,7 +1222,7 @@
             restoreStatusDiv.innerHTML = '<span class="error">Restore aborted</span>';
         });
 
-        xhr.send(sel.file);
+        xhr.send(sel.data);
     });
 
     // --- Schema Tab ---
