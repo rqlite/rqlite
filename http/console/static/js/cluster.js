@@ -10,23 +10,31 @@
         }).map(function (node) {
             return Object.assign({}, node, { id: String(node.id) });
         });
-        var leader = nodes.find(function (node) { return node.leader; });
+        var localID = store.node_id == null ? "" : String(store.node_id);
+        var localState = store.raft && store.raft.state;
+        var leaders = nodes.filter(function (node) { return node.leader; });
+        var leader = leaders[0];
         if (!leader) {
             leader = nodes.find(function (node) {
                 return node.id === String(reportedLeader.node_id) && node.addr === reportedLeader.addr;
             });
         }
+        // /status and /nodes can straddle an election. Don't draw replication
+        // links or label a leader until the observations agree again.
+        var conflict = leaders.length > 1 || !!(leader && (
+            (reportedLeader.node_id && String(reportedLeader.node_id) !== leader.id) ||
+            (localID && localState && (localState === "Leader") !== (leader.id === localID))
+        ));
+        if (conflict) leader = undefined;
         nodes.forEach(function (node) {
             node.isLeader = node === leader;
             node.role = node.isLeader ? (node.leader ? "Leader" : "Reported leader") :
                 (node.voter ? "Follower" : "Read Replica");
             // Without a known leader, we cannot infer a voting node's Raft state.
             if (!leader && node.voter) node.role = "Voter";
+            if (!conflict && node.id === localID && node.voter && localState) node.role = localState;
         });
-        var localID = store.node_id == null ? "" : String(store.node_id);
-        var local = nodes.find(function (node) { return node.id === localID; });
-        if (local && local.voter && store.raft && store.raft.state) local.role = store.raft.state;
-        return { nodes: nodes, leader: leader, localID: localID };
+        return { nodes: nodes, leader: leader, localID: localID, leadershipConflict: conflict };
     }
 
     function layout(model) {
@@ -628,9 +636,10 @@
             stale = false;
             render();
             document.dispatchEvent(new CustomEvent("rqlite:cluster-updated", {
-                detail: { status: responses[0], nodes: responses[1].nodes }
+                detail: { status: responses[0], nodes: responses[1].nodes, leadershipConflict: model.leadershipConflict }
             }));
             setMessage(!model.nodes.length ? "No cluster members reported." :
+                model.leadershipConflict ? "Conflicting leader reports. Leadership may be changing. Refresh to check again." :
                 !model.leader ? "No leader reported. Showing membership without replication connections." :
                 !model.leader.leader ? "The reported leader could not be reached. Leadership may be changing." :
                 responses[0].store.ready === false ? "This node is not ready to serve requests." : "");

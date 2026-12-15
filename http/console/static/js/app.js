@@ -198,15 +198,16 @@
     var nodeIdText = document.getElementById("node-id-text");
     var raftStateBadge = document.getElementById("raft-state-badge");
 
-    function updateNodeInfo(data) {
+    function updateNodeInfo(data, leadershipConflict) {
         var store = data.store || {};
         var raft = store.raft || {};
-        var state = (raft.state || "").toLowerCase();
+        var label = leadershipConflict ? "Unknown" : raft.state || "";
+        var state = label.toLowerCase();
 
         currentNodeId = store.node_id != null && store.node_id !== "" ? String(store.node_id) : "";
         nodeIdText.textContent = currentNodeId ? "Node " + currentNodeId : "";
 
-        raftStateBadge.textContent = raft.state || "";
+        raftStateBadge.textContent = label;
         raftStateBadge.className = "raft-state-badge";
         if (state === "leader" || state === "follower" || state === "candidate") {
             raftStateBadge.classList.add(state);
@@ -695,7 +696,7 @@
         lastStatusTime = new Date();
         nodesStale = false;
         renderStatus(lastStatusData);
-        updateNodeInfo(lastStatusData);
+        updateNodeInfo(lastStatusData, event.detail.leadershipConflict);
         lastNodesData = event.detail.nodes;
     });
 

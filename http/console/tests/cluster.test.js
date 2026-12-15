@@ -3,6 +3,30 @@
 const assert = require("assert");
 const cluster = require("../static/js/cluster.js");
 
+// Independent status and membership observations can straddle an election.
+{
+    const a = { id: "a", addr: "a:4002", voter: true };
+    const b = { id: "b", addr: "b:4002", voter: true, leader: true };
+    const nodes = [a, b];
+    const local = state => ({ store: { node_id: "a", raft: { state } } });
+    for (const model of [
+        cluster.topology(local("Leader"), { nodes }),
+        cluster.topology(local("Follower"), { nodes: [{ ...a, leader: true }] }),
+        cluster.topology({}, { nodes: [{ ...a, leader: true }, b] }),
+        cluster.topology({ store: { leader: { node_id: "a", addr: a.addr } } }, { nodes })
+    ]) {
+        assert(model.leadershipConflict);
+        assert(!model.leader);
+        assert(model.nodes.every(n => !n.isLeader && n.role === "Voter"));
+    }
+    const stable = cluster.topology(local("Follower"), { nodes });
+    assert(!stable.leadershipConflict);
+    assert.strictEqual(stable.leader.id, "b");
+    assert.deepStrictEqual(stable.nodes.map(n => n.role), ["Follower", "Leader"]);
+    const reported = cluster.topology({ store: { leader: { node_id: "a", addr: a.addr } } }, { nodes: [a] });
+    assert.strictEqual(reported.leader.role, "Reported leader");
+}
+
 // Both HTTP and Raft TLS disabled (string values from /status).
 {
     const tls = cluster.tlsStatus({
