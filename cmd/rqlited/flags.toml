@@ -570,9 +570,9 @@ name = "AutoOptimizeInterval"
 cli = "auto-optimize-int"
 section = "SQLite database"
 type = "time.Duration"
-short_help = "Interval between leader checks for tables to ANALYZE. Set to 0h to disable"
+short_help = "Period between automatic 'PRAGMA optimize'. Set to 0h to disable"
 long_help = """
-At each interval the leader asks SQLite which tables would benefit from updated query planner statistics. It replicates a full ANALYZE of those tables through Raft. This can improve query performance but may delay writes while analysis runs. Setting this interval to zero disables scheduling on this node. It still applies analysis requested by another leader.
+If set to a non-zero interval rqlite will execute PRAGMA OPTIMIZE on the specified interval. This can help SQLite query performance. See the SQLite documentation for more information.
 """
 default = "24h"
 

@@ -2780,6 +2780,46 @@ func Test_SingleNodeBoot_InvalidFail_WALOK(t *testing.T) {
 	}
 }
 
+func Test_OpenStoreSingleNode_OptimizeTimes(t *testing.T) {
+	s0, ln0 := mustNewStore(t)
+	defer s0.Close(true)
+	defer ln0.Close()
+	if err := s0.Open(); err != nil {
+		t.Fatalf("failed to open single-node store: %s", err.Error())
+	}
+	_, err := s0.LastOptimizeTime()
+	if err == nil {
+		t.Fatal("expected error getting last optimize time")
+	}
+	_, err = s0.getKeyTime(baseOptimizeTimeKey)
+	if err == nil {
+		t.Fatal("expected error getting base time")
+	}
+
+	s1, ln1 := mustNewStore(t)
+	s1.AutoOptimizeInterval = time.Hour
+	defer s1.Close(true)
+	defer ln1.Close()
+	if err := s1.Open(); err != nil {
+		t.Fatalf("failed to open single-node store: %s", err.Error())
+	}
+
+	time.Sleep(100 * time.Millisecond)
+	now := time.Now()
+	_, err = s1.LastOptimizeTime()
+	if err == nil {
+		t.Fatal("expected error getting last optimize time")
+	}
+	bt, err := s1.getKeyTime(baseOptimizeTimeKey)
+	if err != nil {
+		t.Fatalf("error getting base time: %s", err.Error())
+	}
+
+	if !bt.Before(now) {
+		t.Fatal("expected last base time to be before now")
+	}
+}
+
 func Test_SingleNodeSelfJoinNoChangeOK(t *testing.T) {
 	s0, ln0 := mustNewStore(t)
 	defer ln0.Close()

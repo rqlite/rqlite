@@ -151,8 +151,10 @@ const (
 	trailingScale          = 1.25
 	observerChanLen        = 50
 
-	baseVacuumTimeKey = "rqlite_base_vacuum"
-	lastVacuumTimeKey = "rqlite_last_vacuum"
+	baseVacuumTimeKey   = "rqlite_base_vacuum"
+	lastVacuumTimeKey   = "rqlite_last_vacuum"
+	baseOptimizeTimeKey = "rqlite_base_optimize"
+	lastOptimizeTimeKey = "rqlite_last_optimize"
 )
 
 const (
@@ -455,6 +457,7 @@ type Store struct {
 	numIncSnapshots          atomic.Uint64
 	numIncSnapshotsRetryable atomic.Uint64
 	numAutoVacuums           int
+	numAutoOptimizes         int
 	numIgnoredJoins          int
 	numNoops                 atomic.Uint64
 	numSnapshots             atomic.Uint64
@@ -893,6 +896,9 @@ func (s *Store) Open() (retErr error) {
 	if err := s.initVacuumTime(); err != nil {
 		return fmt.Errorf("failed to initialize auto-vacuum times: %s", err.Error())
 	}
+	if err := s.initOptimizeTime(); err != nil {
+		return fmt.Errorf("failed to initialize auto-optimize times: %s", err.Error())
+	}
 	if s.AutoOptimizeInterval > 0 {
 		s.autoOptimizeClose, s.autoOptimizeDone = s.runAutoOptimize()
 	}
@@ -1170,6 +1176,11 @@ func (s *Store) State() ClusterState {
 // LastVacuumTime returns the time of the last automatic VACUUM.
 func (s *Store) LastVacuumTime() (time.Time, error) {
 	return s.getKeyTime(lastVacuumTimeKey)
+}
+
+// LastOptimizeTime returns the time of the last automatic OPTIMIZE.
+func (s *Store) LastOptimizeTime() (time.Time, error) {
+	return s.getKeyTime(lastOptimizeTimeKey)
 }
 
 // Path returns the path to the store's storage directory.
@@ -2471,6 +2482,26 @@ func (s *Store) initVacuumTime() error {
 	return nil
 }
 
+// initOptimizeTime initializes the last optimize times in the Config store.
+// If auto-optimize is disabled, then all auto-optimize related state is removed.
+// If enabled, but no last optimize time is set, then the auto-optimize baseline
+// time i.e. now is set. If a last optimize time is set, then it is left as is.
+func (s *Store) initOptimizeTime() error {
+	if s.AutoOptimizeInterval == 0 {
+		if err := s.clearKeyTime(baseOptimizeTimeKey); err != nil {
+			return fmt.Errorf("failed to clear base optimize time: %s", err)
+		}
+		if err := s.clearKeyTime(lastOptimizeTimeKey); err != nil {
+			return fmt.Errorf("failed to clear last optimize time: %s", err)
+		}
+		return nil
+	}
+	if _, err := s.LastOptimizeTime(); err != nil {
+		return s.setKeyTime(baseOptimizeTimeKey, time.Now())
+	}
+	return nil
+}
+
 func (s *Store) setKeyTime(key string, t time.Time) error {
 	buf := bytes.NewBuffer(make([]byte, 0, 8))
 	if err := binary.Write(buf, binary.LittleEndian, t.UnixNano()); err != nil {
@@ -3337,6 +3368,22 @@ func (s *Store) doAutoVac() error {
 	return s.setKeyTime(lastVacuumTimeKey, time.Now())
 }
 
+func (s *Store) autoOptimizeNeeded(t time.Time) (bool, error) {
+	if s.AutoOptimizeInterval == 0 {
+		return false, nil
+	}
+	ot, err := s.LastOptimizeTime()
+	if err == nil {
+		return t.Sub(ot) > s.AutoOptimizeInterval, nil
+	}
+	// OK, check if we have a base time from which we can start.
+	bt, err := s.getKeyTime(baseOptimizeTimeKey)
+	if err != nil {
+		return false, err
+	}
+	return t.Sub(bt) > s.AutoOptimizeInterval, nil
+}
+
 func (s *Store) doAutoOptimize() error {
 	optStart := time.Now()
 	tables, err := s.db.TablesToAnalyze()
@@ -3369,7 +3416,8 @@ func (s *Store) doAutoOptimize() error {
 	s.logger.Printf("analyzed %d tables in %s", len(tables), time.Since(optStart))
 	recordDuration(autoOptimizeDuration, optStart)
 	stats.Add(numAutoOptimizes, 1)
-	return nil
+	s.numAutoOptimizes++
+	return s.setKeyTime(lastOptimizeTimeKey, time.Now())
 }
 
 // resolveAutoLevel maps AUTO read consistency level to the right level. If the level is not
