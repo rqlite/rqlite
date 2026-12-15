@@ -15,6 +15,7 @@ import (
 
 	"github.com/rqlite/rqlite/v10/command/proto"
 	"github.com/rqlite/rqlite/v10/internal/fsutil"
+	pb "google.golang.org/protobuf/proto"
 )
 
 func Test_MultiNode_Leader_Followers(t *testing.T) {
@@ -430,6 +431,91 @@ func Test_MultiNode_AutoOptimize(t *testing.T) {
 	if got := s1.DBAppliedIndex(); got != idx {
 		t.Fatalf("unexpected database write at index %d after analysis at %d", got, idx)
 	}
+}
+
+// Test_MultiNode_AutoOptimize_NoDivergence checks that auto-optimization leaves
+// both nodes with identical data after INSERT ... SELECT without ORDER BY.
+// The index visits matching rows in descending ID order, while a table scan
+// visits them in ascending order. Analyzing only the leader can therefore
+// change both the row chosen by LIMIT 1 and the IDs assigned to a full copy.
+func Test_MultiNode_AutoOptimize_NoDivergence(t *testing.T) {
+	openStore := func() *Store {
+		t.Helper()
+		s, ln := mustNewStore(t)
+		t.Cleanup(func() { ln.Close() })
+		s.AutoOptimizeInterval = 0
+		if err := s.Open(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { s.Close(true) })
+		return s
+	}
+	leader := openStore()
+	if err := leader.Bootstrap(NewServer(leader.ID(), leader.Addr(), true)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := leader.WaitForLeader(10 * time.Second); err != nil {
+		t.Fatal(err)
+	}
+	follower := openStore()
+	if err := leader.Join(joinRequest(follower.ID(), follower.Addr(), true)); err != nil {
+		t.Fatal(err)
+	}
+
+	execute := func(stmts ...string) {
+		t.Helper()
+		results, idx, err := leader.Execute(t.Context(), executeRequestFromStrings(stmts, false, true))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, r := range results {
+			if r.GetE() == nil || r.GetE().GetError() != "" {
+				t.Fatalf("statement %d failed: %s", i, asJSON(r))
+			}
+		}
+		testPoll(t, func() bool { return follower.DBAppliedIndex() == idx }, 10*time.Millisecond, 5*time.Second)
+	}
+	localRows := func(s *Store, query string, want int) []*proto.Values {
+		t.Helper()
+		rows, err := s.db.QueryStringStmt(query)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rows) != 1 || rows[0].Error != "" || len(rows[0].Values) != want {
+			t.Fatalf("%s on node %s: expected %d rows, got %s", query, s.ID(), want, asJSON(rows))
+		}
+		return rows[0].Values
+	}
+
+	execute(
+		`CREATE TABLE src(id INTEGER PRIMARY KEY, bucket INTEGER, payload TEXT)`,
+		`CREATE INDEX by_bucket ON src(bucket, id DESC)`,
+		`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<1000)
+		 INSERT INTO src SELECT i, 1, 'row-' || i FROM n`,
+		`CREATE TABLE dst(id INTEGER PRIMARY KEY, payload TEXT)`,
+	)
+	if err := leader.doAutoOptimize(); err != nil {
+		t.Fatal(err)
+	}
+	// Without analysis both nodes could agree simply because neither changed plans.
+	localRows(leader, `SELECT stat FROM sqlite_stat1 WHERE idx='by_bucket'`, 1)
+
+	// Compare the stored ID-to-payload mappings without assuming which
+	// scan order SQLite chooses for the INSERT.
+	checkCopy := func(stmt string, want int) {
+		t.Helper()
+		execute(`DELETE FROM dst`, stmt)
+		const query = `SELECT id, payload FROM dst ORDER BY id`
+		l, f := localRows(leader, query, want), localRows(follower, query, want)
+		for i := range l {
+			if !pb.Equal(l[i], f[i]) {
+				t.Errorf("%s: row %d differs: leader %v, follower %v", stmt, i+1, l[i], f[i])
+				return
+			}
+		}
+	}
+	checkCopy(`INSERT INTO dst(payload) SELECT payload FROM src WHERE bucket=1 LIMIT 1`, 1)
+	checkCopy(`INSERT INTO dst(payload) SELECT payload FROM src WHERE bucket=1`, 1000)
 }
 
 // Test_MultiNode_TimePinned tests that INSERTs which result in SQLite inserting a timestamp
