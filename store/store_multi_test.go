@@ -432,6 +432,106 @@ func Test_MultiNode_AutoOptimize(t *testing.T) {
 	}
 }
 
+// Test_MultiNode_AutoOptimize_NoDivergence checks that auto-optimization leaves
+// both nodes with identical data after INSERT ... SELECT without ORDER BY.
+// The index visits matching rows in descending ID order, while a table scan
+// visits them in ascending order. Analyzing only the leader can therefore
+// change both the row chosen by LIMIT 1 and the IDs assigned to a full copy.
+func Test_MultiNode_AutoOptimize_NoDivergence(t *testing.T) {
+	// Disable both timers so the test controls exactly when analysis runs.
+	openStore := func() *Store {
+		t.Helper()
+		s, ln := mustNewStore(t)
+		t.Cleanup(func() { ln.Close() })
+		s.AutoOptimizeInterval = 0
+		if err := s.Open(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { s.Close(true) })
+		return s
+	}
+
+	// Bootstrap the first node and wait for it to become leader.
+	leader := openStore()
+	if err := leader.Bootstrap(NewServer(leader.ID(), leader.Addr(), true)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := leader.WaitForLeader(10 * time.Second); err != nil {
+		t.Fatal(err)
+	}
+
+	// Join the follower before submitting any writes.
+	follower := openStore()
+	if err := leader.Join(joinRequest(follower.ID(), follower.Addr(), true)); err != nil {
+		t.Fatal(err)
+	}
+
+	// Send each batch through Raft and wait for the follower to apply it.
+	execute := func(stmts ...string) {
+		t.Helper()
+		results, idx, err := leader.Execute(t.Context(), executeRequestFromStrings(stmts, false, true))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, r := range results {
+			if r.GetE() == nil || r.GetE().GetError() != "" {
+				t.Fatalf("statement %d failed: %s", i, asJSON(r))
+			}
+		}
+		testPoll(t, func() bool { return follower.DBAppliedIndex() == idx }, 10*time.Millisecond, 5*time.Second)
+	}
+
+	// Calling s.db.QueryStringStmt directly bypasses Store.Query and reads each node's own SQLite database.
+	localRows := func(s *Store, query string, want int) string {
+		t.Helper()
+		rows, err := s.db.QueryStringStmt(query)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rows) != 1 || rows[0].Error != "" || len(rows[0].Values) != want {
+			t.Fatalf("%s on node %s: expected %d rows, got %s", query, s.ID(), want, asJSON(rows))
+		}
+		return asJSON(rows[0].Values)
+	}
+
+	// Put all 1,000 rows in one bucket so the descending index and table scan visit them in opposite orders.
+	execute(
+		`CREATE TABLE src(id INTEGER PRIMARY KEY, bucket INTEGER, payload TEXT)`,
+		`CREATE INDEX by_bucket ON src(bucket, id DESC)`,
+		`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<1000)
+		 INSERT INTO src SELECT i, 1, 'row-' || i FROM n`,
+		`CREATE TABLE dst(id INTEGER PRIMARY KEY, payload TEXT)`,
+	)
+
+	// Trigger auto-optimization on the leader once both nodes have the same source data.
+	if err := leader.doAutoOptimize(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Confirm SQLite analyzed the index so skipping analysis can't make the test pass.
+	localRows(leader, `SELECT stat FROM sqlite_stat1 WHERE idx='by_bucket'`, 1)
+
+	// Compare the stored rows without assuming which scan order SQLite chose.
+	checkCopy := func(stmt string, want int) {
+		t.Helper()
+
+		// Clear dst so each copy starts with an empty table and IDs start at 1.
+		execute(`DELETE FROM dst`, stmt)
+
+		// Read back in ID order to compare the payload assigned to each generated ID.
+		const query = `SELECT id, payload FROM dst ORDER BY id`
+		if l, f := localRows(leader, query, want), localRows(follower, query, want); l != f {
+			t.Errorf("%s: rows differ: leader has %s, follower has %s", stmt, l, f)
+		}
+	}
+
+	// LIMIT 1 should pick the same source row on both nodes.
+	checkCopy(`INSERT INTO dst(payload) SELECT payload FROM src WHERE bucket=1 LIMIT 1`, 1)
+
+	// A full copy should assign the same ID to each of the 1,000 payloads on both nodes.
+	checkCopy(`INSERT INTO dst(payload) SELECT payload FROM src WHERE bucket=1`, 1000)
+}
+
 // Test_MultiNode_TimePinned tests that INSERTs which result in SQLite inserting a timestamp
 // result in the same timestamp on each node. This is to check that the timestamp stored in
 // the Raft log entry pins the SQLite time on each node during the write.
