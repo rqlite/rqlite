@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -916,6 +917,37 @@ func copyDatabaseConnection(dst, src *sqlite3.SQLiteConn) error {
 func (c *Conn) exec(ctx context.Context, query string) error {
 	_, err := c.conn.ExecContext(ctx, query)
 	return err
+}
+
+// SQLite reports each candidate as ANALYZE "schema"."table", doubling
+// embedded double quotes in both identifiers.
+var analyzeCandidateRE = regexp.MustCompile(`^ANALYZE "((?:[^"]|"")*)"\."((?:[^"]|"")*)"$`)
+
+func (c *Conn) tablesToAnalyze(ctx context.Context, schema string) ([]string, error) {
+	const debug = 0x01 // Report optimizations without performing them.
+	escapedSchema := strings.ReplaceAll(schema, `"`, `""`)
+	rows, err := c.conn.QueryContext(ctx, fmt.Sprintf(`PRAGMA "%s".optimize=0x%x`, escapedSchema, OptimizeAll|debug))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var tables []string
+	for rows.Next() {
+		var stmt string
+		if err := rows.Scan(&stmt); err != nil {
+			return nil, err
+		}
+		match := analyzeCandidateRE.FindStringSubmatch(stmt)
+		if match == nil || match[1] != escapedSchema {
+			return nil, fmt.Errorf("unexpected PRAGMA optimize result: %q", stmt)
+		}
+		tables = append(tables, strings.ReplaceAll(match[2], `""`, `"`))
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return tables, nil
 }
 
 // Checkpoint runs a WAL checkpoint on the main database. The busy timeout of

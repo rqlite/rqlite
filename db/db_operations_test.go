@@ -1033,6 +1033,59 @@ func Test_DB_TableColumnTypes_QuotedTableName(t *testing.T) {
 	}
 }
 
+// Test_DB_TablesToAnalyze verifies that TablesToAnalyze returns the names of
+// tables SQLite recommends analyzing without changing planner statistics.
+// It checks that names with embedded quotes are preserved and that analyzed
+// tables drop off the list until they grow substantially.
+func Test_DB_TablesToAnalyze(t *testing.T) {
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
+	defer db.Close()
+
+	check := func(want ...string) {
+		t.Helper()
+		got, err := db.TablesToAnalyze()
+		if err != nil {
+			t.Fatal(err)
+		}
+		slices.Sort(got)
+		if !slices.Equal(got, want) {
+			t.Fatalf("TablesToAnalyze() = %q, want %q", got, want)
+		}
+	}
+	check()
+	mustExecute(db, `CREATE TABLE foo(x INTEGER UNIQUE)`)
+	mustExecute(db, `INSERT INTO foo VALUES (1)`)
+
+	// Use a name with a dot, embedded quotes, and a space to check that
+	// TablesToAnalyze decodes SQLite's quoted identifier as a single name.
+	mustExecute(db, `CREATE TABLE "some.""quoted"" table"(x TEXT UNIQUE)`)
+	mustExecute(db, `INSERT INTO "some.""quoted"" table" VALUES ('a')`)
+	check("foo", `some."quoted" table`)
+
+	// Asking for recommendations must not create statistics.
+	q := mustQuery(db, `SELECT name FROM sqlite_schema WHERE name='sqlite_stat1'`)
+	if q[0].Error != "" || len(q[0].Values) != 0 {
+		t.Fatalf("expected no sqlite_stat1 table, got %s", asJSON(q))
+	}
+	mustExecute(db, `ANALYZE foo`)
+	check(`some."quoted" table`)
+	mustExecute(db, `ANALYZE main`)
+	check()
+
+	// A table that has grown substantially is eligible again, even if
+	// no query on this connection has used its statistics.
+	mustExecute(db, `WITH RECURSIVE n(i) AS (VALUES(2) UNION ALL SELECT i+1 FROM n WHERE i<100)
+		INSERT INTO foo SELECT i FROM n`)
+	check("foo")
+	check("foo") // If the first call had run ANALYZE, foo would no longer be recommended.
+
+	// Both the new table and the previously analyzed table should be recommended.
+	mustExecute(db, `CREATE TABLE main.bar(x INTEGER UNIQUE)`)
+	mustExecute(db, `INSERT INTO bar VALUES (1), (2), (3)`)
+	mustExecute(db, `INSERT INTO foo VALUES (101), (102), (103)`)
+	check("bar", "foo")
+}
+
 func Test_DBOptimize(t *testing.T) {
 	db, _ := mustCreateOnDiskDatabaseWAL(t)
 	defer db.Close()

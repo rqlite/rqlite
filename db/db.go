@@ -32,8 +32,7 @@ const (
 	// OptimizeDefault is the PRAGMA optimize mask used for routine optimization.
 	OptimizeDefault = 0xFFFE
 
-	// OptimizeAll is the PRAGMA optimize mask which also runs ANALYZE on all
-	// tables, used the first time a database is optimized.
+	// OptimizeAll asks PRAGMA optimize to consider all tables for ANALYZE.
 	OptimizeAll = 0x10002
 
 	bkDelay               = 50 * time.Millisecond
@@ -665,6 +664,20 @@ func (db *DB) Optimize() error {
 // OptimizeWithMask runs a PRAGMA OPTIMIZE on the database, using the given mask.
 func (db *DB) OptimizeWithMask(mask int) error {
 	return db.execOnWriter(fmt.Sprintf("PRAGMA optimize=0x%x", mask))
+}
+
+// TablesToAnalyze returns the unquoted names of tables in the main database
+// that SQLite recommends analyzing. It does not run ANALYZE.
+func (db *DB) TablesToAnalyze() ([]string, error) {
+	// Even in debug mode, SQLite starts a write transaction when it
+	// considers more than one table.
+	ctx := context.Background()
+	conn, err := db.AcquireWriter(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+	return conn.tablesToAnalyze(ctx, "main")
 }
 
 // Vacuum runs a VACUUM on the database.
