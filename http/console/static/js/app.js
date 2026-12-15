@@ -493,6 +493,25 @@
             '</div>';
     }
 
+    // Preserve each original name once, reserving even names that appear later
+    // so a generated suffix never takes another column's name.
+    function jsonColumnNames(columns) {
+        var reserved = new Set(columns);
+        var next = new Map();
+        return columns.map(function (name) {
+            if (!next.has(name)) {
+                next.set(name, 2);
+                return name;
+            }
+            var suffix = next.get(name);
+            var key;
+            do { key = name + "_" + suffix++; } while (reserved.has(key));
+            next.set(name, suffix);
+            reserved.add(key);
+            return key;
+        });
+    }
+
     function copyResultAs(format, resultIndex, btn) {
         if (!lastQueryResults || !lastQueryResults.results || !lastQueryResults.results[resultIndex]) return;
         var result = lastQueryResults.results[resultIndex];
@@ -514,9 +533,10 @@
             text = lines.join("\n");
         } else {
             var rows = [];
+            var keys = jsonColumnNames(columns);
             values.forEach(function (row) {
-                var obj = {};
-                columns.forEach(function (col, j) {
+                var obj = Object.create(null);
+                keys.forEach(function (col, j) {
                     obj[col] = j < row.length ? row[j] : null;
                 });
                 rows.push(obj);

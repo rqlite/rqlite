@@ -133,6 +133,11 @@ test("display and export preserve 64-bit integers, including insert IDs", async 
     assert.match(result.json, /"id": -9223372036854775808/);
 });
 
+test("JSON export preserves repeated and reserved column names", async () => {
+    const result = await queryAndCopy('{"results":[{"columns":["id","id","__proto__","id_2","id"],"values":[[1,2,3,4,5]]}]}');
+    assert.deepEqual(JSON.parse(result.json), [{ id: 1, id_3: 2, ["__proto__"]: 3, id_2: 4, id_4: 5 }]);
+});
+
 test("send each complete statement once and render all results", async () => {
     const requests = [];
     const { get } = consoleApp({
