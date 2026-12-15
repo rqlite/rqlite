@@ -1,6 +1,7 @@
 ## v10.10.1 (unreleased)
 - [PR #3143](https://github.com/rqlite/rqlite/pull/3143): Return stored integer for out-of-range time values. Fixes issue [#3142](https://github.com/rqlite/rqlite/issues/3142). Thanks @JiaPengShang
 - [PR #3147](https://github.com/rqlite/rqlite/pull/3147): Upgrade SQLite to 3.55.0.
+- [PR #3156](https://github.com/rqlite/rqlite/pull/3156): Upgrade rqlite SQLite driver to 1.63.0, bringing in seeded control for automatic row IDs.
 - [PR #3149](https://github.com/rqlite/rqlite/pull/3149): Refresh web console look 'n' feel.
 - [PR #3148](https://github.com/rqlite/rqlite/pull/3148): Use the SQLite driver C API for WAL checkpoints.
 - [PR #3155](https://github.com/rqlite/rqlite/pull/3155): Disable "vacuum" check box in Console when SQL text mode is selected for backups.
