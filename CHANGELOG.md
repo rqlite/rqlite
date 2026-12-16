@@ -1,4 +1,7 @@
 ## v10.10.3 (unreleased)
+### New features
+- [PR #3165](https://github.com/rqlite/rqlite/pull/3165): Expose database optimization via HTTP API.
+
 ### Implementation changes and bug fixes
 - [PR #3162](https://github.com/rqlite/rqlite/pull/3162): Various web console fixes.
 - [PR #3163](https://github.com/rqlite/rqlite/pull/3163): Set ANALYZE limit to 1000.
