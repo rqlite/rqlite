@@ -130,6 +130,7 @@
         node: ["Nodes", "This node"],
         schema: ["Workspace", "Schema"],
         query: ["Workspace", "Query"],
+        monitoring: ["Operations", "Monitoring"],
         backup: ["Operations", "Backup"],
         restore: ["Operations", "Restore"]
     };
@@ -874,6 +875,8 @@
             showTab("backup");
         } else if (hashTab === "#node") {
             showTab("node");
+        } else if (hashTab === "#monitoring") {
+            showTab("monitoring");
         } else if (hashTab === "#home" || hashTab === "#status" || hashTab === "#topology" || hashTab === "#cluster") {
             showTab("status");
         }
