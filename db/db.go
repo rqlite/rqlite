@@ -11,6 +11,7 @@ import (
 	"io"
 	"io/fs"
 	"log"
+	"math"
 	"os"
 	"slices"
 	"strings"
@@ -666,9 +667,15 @@ func (db *DB) OptimizeWithMask(mask int) error {
 	return db.execOnWriter(fmt.Sprintf("PRAGMA optimize=0x%x", mask))
 }
 
-// AnalyzeStatements returns the ANALYZE statements recommended by SQLite
-// for the main database. It validates each statement without executing it.
-func (db *DB) AnalyzeStatements() ([]string, error) {
+// AnalyzeStatements returns the validated ANALYZE statements SQLite recommends
+// for the main database, preceded by PRAGMA analysis_limit=N on nonempty batches.
+// A limit of zero requests a full analysis. Execute the returned statements in
+// order on the same write connection. This method executes none of them.
+func (db *DB) AnalyzeStatements(limit int) ([]string, error) {
+	// SQLite ignores negative limits and uses only the low 31 bits otherwise.
+	if limit < 0 || limit > math.MaxInt32 {
+		return nil, fmt.Errorf("invalid analysis limit: %d", limit)
+	}
 	// Even in debug mode, SQLite starts a write transaction when it
 	// considers more than one table.
 	ctx := context.Background()
@@ -677,7 +684,7 @@ func (db *DB) AnalyzeStatements() ([]string, error) {
 		return nil, err
 	}
 	defer conn.Close()
-	return conn.analyzeStatements(ctx)
+	return conn.analyzeStatements(ctx, limit)
 }
 
 // Vacuum runs a VACUUM on the database.

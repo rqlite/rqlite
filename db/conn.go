@@ -923,7 +923,7 @@ func (c *Conn) exec(ctx context.Context, query string) error {
 // SQLite doubles embedded double quotes in the table name.
 var analyzeStatementRE = regexp.MustCompile(`^ANALYZE "main"\."(?:[^"\x00]|"")*"$`)
 
-func (c *Conn) analyzeStatements(ctx context.Context) ([]string, error) {
+func (c *Conn) analyzeStatements(ctx context.Context, limit int) ([]string, error) {
 	const debug = 0x01 // Report optimizations without performing them.
 	rows, err := c.conn.QueryContext(ctx, fmt.Sprintf("PRAGMA optimize=0x%x", OptimizeAll|debug))
 	if err != nil {
@@ -939,6 +939,9 @@ func (c *Conn) analyzeStatements(ctx context.Context) ([]string, error) {
 		}
 		if !analyzeStatementRE.MatchString(stmt) {
 			return nil, fmt.Errorf("unexpected PRAGMA optimize result: %q", stmt)
+		}
+		if len(stmts) == 0 {
+			stmts = append(stmts, fmt.Sprintf("PRAGMA analysis_limit=%d", limit))
 		}
 		stmts = append(stmts, stmt)
 	}

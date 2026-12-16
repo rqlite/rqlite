@@ -1033,11 +1033,15 @@ func Test_DB_TableColumnTypes_QuotedTableName(t *testing.T) {
 	}
 }
 
-// Test_DB_AnalyzeStatements verifies that SQLite's recommendations are
-// executable as returned and that asking for them leaves statistics unchanged.
+// Test_DB_AnalyzeStatements verifies that only nonempty batches start with
+// the requested limit and that asking for recommendations leaves statistics unchanged.
 func Test_DB_AnalyzeStatements(t *testing.T) {
 	db, _ := mustCreateOnDiskDatabaseWAL(t)
 	defer db.Close()
+
+	if _, err := db.AnalyzeStatements(-1); err == nil {
+		t.Fatal("expected an error for a negative analysis limit")
+	}
 
 	const (
 		foo    = `ANALYZE "main"."foo"`
@@ -1046,13 +1050,19 @@ func Test_DB_AnalyzeStatements(t *testing.T) {
 	)
 	check := func(want ...string) []string {
 		t.Helper()
-		got, err := db.AnalyzeStatements()
+		got, err := db.AnalyzeStatements(0)
 		if err != nil {
 			t.Fatal(err)
 		}
-		slices.Sort(got)
+		if len(want) > 0 {
+			if len(got) == 0 || got[0] != "PRAGMA analysis_limit=0" {
+				t.Fatalf("expected the analysis limit first, got %q", got)
+			}
+			got = got[1:]
+			slices.Sort(got)
+		}
 		if !slices.Equal(got, want) {
-			t.Fatalf("AnalyzeStatements() = %q, want %q", got, want)
+			t.Fatalf("got ANALYZE statements %q, want %q", got, want)
 		}
 		return got
 	}

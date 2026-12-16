@@ -45,6 +45,35 @@ If SQLite checkpointed and removed the WAL on close, a crash between "last write
 
 The fork also adds the preupdate, update, and commit hook registration methods (`RegisterPreUpdateHook`, `RegisterUpdateHook`, `RegisterCommitHook`) that the CDC integration depends on. Without the fork, neither the close-time control nor the preupdate hook would be available.
 
+## Query planner statistics and Raft
+
+SQLite uses statistics in `sqlite_stat1` to choose between plans such as an index scan and a table scan. The two scans can visit the same rows in different orders. For an `INSERT ... SELECT` without `ORDER BY`, that can change which row `LIMIT 1` selects or which generated ID each copied row receives. [Test_MultiNode_AutoOptimize_NoDivergence](../store/store_multi_test.go) covers both cases.
+
+Running `PRAGMA optimize` during local snapshots allowed nodes to update statistics at different points in the Raft log. Replicating the pragma would fix the timing but still leave each node to decide which tables to analyze. SQLite's [table selection rules](https://www.sqlite.org/pragma.html#pragma_optimize) depend on two local inputs.
+
+- **Connection history.** By default, SQLite considers tables whose index statistics the planner has used on this connection. It also considers tables with indexes missing statistics. Setting the `0x10000` bit makes SQLite consider all eligible tables, regardless of connection history.
+- **B-tree layout.** For tables with existing statistics, SQLite checks for roughly tenfold growth or shrinkage since the last analysis. The `IfSizeBetween` opcode estimates the current row count from the first leaf page and its ancestors. Two databases with identical rows can fall on opposite sides of the threshold. `PRAGMA optimize=0x10002` still performs this check.
+
+### How the leader chooses the tables
+
+The [Store leader](../store/DESIGN.md#other-background-activity) calls `DB.AnalyzeStatements` to run `PRAGMA optimize=0x10003`. The extra `0x01` bit asks SQLite to return the SQL it would run without executing it. This requires the writer because SQLite can start a write transaction even in debug mode. The DB layer validates each result as a single statement of the form `ANALYZE "main"."foo"` and preserves SQLite's quoting.
+
+The Store passes `autoAnalyzeLimit` (1,000) to `DB.AnalyzeStatements`. If SQLite recommends any tables, the DB layer prepends `PRAGMA analysis_limit=1000` to the returned statements. The leader submits the batch in one Raft transaction. The limit belongs to the connection, so each node sets it on the same write connection that runs the subsequent `ANALYZE` statements. The setting persists on that connection until changed or the connection closes. An empty batch produces no Raft entry.
+
+### Full and approximate analysis
+
+For a named table, `ANALYZE` derives statistics from the data. Query frequency does not enter the calculation. A limit of zero scans every index entry. With [`analysis_limit=1000`](https://www.sqlite.org/lang_analyze.html#approx), SQLite walks each index in key order. After about 1,000 entries it stops if the leading key has changed. Otherwise it seeks to the next distinct leading key and reads up to about 1,000 more entries. This sampling uses no randomness.
+
+We tested SQLite 3.55.0 (`go-sqlite3` v1.63.0) with three copies of a table analyzed at 6,000 rows. We inserted the same remaining rows in different orders to vary the B-tree layout. Each copy ended with 50,000 rows and 37 distinct values in the first column of a two-column index. The table shows that index's `sqlite_stat1.stat` after each operation.
+
+| Insertion order | Database pages | `optimize=0x10002` | Explicit `ANALYZE`, limit 1000 | Explicit `ANALYZE`, limit 0 |
+| --- | ---: | --- | --- | --- |
+| Ascending | 635 | `6000 163 1` | `50000 1001 1` | `50000 1352 1` |
+| Descending | 914 | `50000 1352 1` | `50000 1001 1` | `50000 1352 1` |
+| Shuffled | 663 | `6000 163 1` | `50000 1001 1` | `50000 1352 1` |
+
+Only the descending copy triggered reanalysis under `optimize`. Explicit `ANALYZE` produced identical statistics across layouts at each limit. In this build, even limited analysis uses an exact count for the first number. Sampling changed the estimated rows per distinct leading key from 1,352 to 1,001. SQLite may change the sampling algorithm, so recheck this behavior when upgrading SQLite or changing the replicated limit.
+
 ## SwappableDB
 
 `SwappableDB` is a thin synchronization wrapper around `*DB`. Every method takes an `RWMutex` read lock, delegates to the inner `*DB`, and unlocks. The single method that takes the write lock is `Swap`, which closes the current database, removes the on-disk files, renames a replacement file into place, reopens the writer and the reader pool from the `Config` the database was first opened with, and recreates the `CheckpointManager` (which has to start over because the new database has fresh WAL salt values).
