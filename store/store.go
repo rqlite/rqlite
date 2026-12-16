@@ -150,6 +150,7 @@ const (
 	raftLogCacheSize       = 512
 	trailingScale          = 1.25
 	observerChanLen        = 50
+	autoAnalyzeLimit       = 1000 // Approximate number of entries to analyze per index.
 
 	baseVacuumTimeKey = "rqlite_base_vacuum"
 	lastVacuumTimeKey = "rqlite_last_vacuum"
@@ -3339,7 +3340,7 @@ func (s *Store) doAutoVac() error {
 
 func (s *Store) doAutoOptimize() error {
 	optStart := time.Now()
-	analysis, err := s.db.AnalyzeStatements()
+	analysis, err := s.db.AnalyzeStatements(autoAnalyzeLimit)
 	if err != nil {
 		return err
 	}
@@ -3347,12 +3348,10 @@ func (s *Store) doAutoOptimize() error {
 		return nil
 	}
 
-	// Each node's SQLite write connection may have a different analysis_limit.
-	// Set it to zero so ANALYZE scans every index entry on every node.
-	stmts := make([]*proto.Statement, 0, len(analysis)+1)
-	stmts = append(stmts, &proto.Statement{Sql: "PRAGMA analysis_limit=0"})
-	for _, stmt := range analysis {
-		stmts = append(stmts, &proto.Statement{Sql: stmt})
+	// Apply the limit and the ANALYZE statements on the same write connection on each node.
+	stmts := make([]*proto.Statement, len(analysis))
+	for i, stmt := range analysis {
+		stmts[i] = &proto.Statement{Sql: stmt}
 	}
 	results, _, err := s.Execute(context.Background(), &proto.ExecuteRequest{
 		Request: &proto.Request{Statements: stmts, Transaction: true},
@@ -3365,7 +3364,8 @@ func (s *Store) doAutoOptimize() error {
 			return errors.New(msg)
 		}
 	}
-	s.logger.Printf("analyzed %d tables in %s", len(analysis), time.Since(optStart))
+	// The first statement sets the analysis limit.
+	s.logger.Printf("analyzed %d tables in %s", len(analysis)-1, time.Since(optStart))
 	recordDuration(autoOptimizeDuration, optStart)
 	stats.Add(numAutoOptimizes, 1)
 	return nil

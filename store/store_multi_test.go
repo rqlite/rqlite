@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"expvar"
+	"fmt"
 	"net"
 	"path/filepath"
 	"reflect"
@@ -379,11 +380,15 @@ func Test_MultiNode_AutoOptimize(t *testing.T) {
 	if err := s0.Join(joinRequest(s1.ID(), s1.Addr(), true)); err != nil {
 		t.Fatal(err)
 	}
+	// Start with a different limit and enough identical keys to distinguish
+	// the replicated limit from both the previous setting and a full scan.
+	const numRows = 2 * autoAnalyzeLimit
 	er := executeRequestFromStrings([]string{
 		`PRAGMA analysis_limit=1`,
 		`CREATE TABLE foo(x TEXT)`,
 		`CREATE INDEX foo_x ON foo(x)`,
-		`INSERT INTO foo VALUES ('a'), ('a'), ('a'), ('a'), ('a')`,
+		fmt.Sprintf(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<%d)
+		 INSERT INTO foo SELECT 'a' FROM n`, numRows),
 		`CREATE TABLE "some.""quoted"" table"(x INTEGER UNIQUE)`,
 		`INSERT INTO "some.""quoted"" table" VALUES (1), (2)`,
 	}, false, true)
@@ -400,8 +405,8 @@ func Test_MultiNode_AutoOptimize(t *testing.T) {
 
 	// Allow the follower's ticker to fire before checking that analysis is still pending.
 	time.Sleep(2 * s1.AutoOptimizeInterval)
-	if stmts, err := s1.db.AnalyzeStatements(); err != nil || len(stmts) != 2 {
-		t.Fatalf("expected two ANALYZE statements, got %q, err %v", stmts, err)
+	if stmts, err := s1.db.AnalyzeStatements(autoAnalyzeLimit); err != nil || len(stmts) != 3 {
+		t.Fatalf("expected a limit and two ANALYZE statements, got %q, err %v", stmts, err)
 	}
 
 	if err := s0.Stepdown(true, s1.ID()); err != nil {
@@ -411,12 +416,13 @@ func Test_MultiNode_AutoOptimize(t *testing.T) {
 		return s1.IsLeader() && s1.DBAppliedIndex() > idx && s0.DBAppliedIndex() == s1.DBAppliedIndex()
 	}, 10*time.Millisecond, 5*time.Second)
 
+	// With identical keys, SQLite counts the first entry past the limit and finds no next key.
+	want := fmt.Sprintf(`[{"columns":["tbl","stat"],"types":["text","text"],"values":[["foo","%d %d"],["some.\"quoted\" table","2 1"]]}]`, numRows, autoAnalyzeLimit+1)
 	for _, s := range []*Store{s0, s1} {
 		rows, err := s.db.QueryStringStmt(`SELECT tbl, stat FROM sqlite_stat1 ORDER BY tbl`)
 		if err != nil {
 			t.Fatal(err)
 		}
-		want := `[{"columns":["tbl","stat"],"types":["text","text"],"values":[["foo","5 5"],["some.\"quoted\" table","2 1"]]}]`
 		if got := asJSON(rows); got != want {
 			t.Fatalf("node %s: expected %s, got %s", s.ID(), want, got)
 		}
@@ -494,12 +500,14 @@ func Test_MultiNode_AutoOptimize_NoDivergence(t *testing.T) {
 		return asJSON(rows[0].Values)
 	}
 
-	// Put all 1,000 rows in one bucket so the descending index and table scan visit them in opposite orders.
+	// Keep all rows in one bucket. Sample more than half the index so SQLite
+	// switches from the descending index to a table scan after ANALYZE.
+	const numRows = autoAnalyzeLimit + autoAnalyzeLimit/2
 	execute(
 		`CREATE TABLE src(id INTEGER PRIMARY KEY, bucket INTEGER, payload TEXT)`,
 		`CREATE INDEX by_bucket ON src(bucket, id DESC)`,
-		`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<1000)
-		 INSERT INTO src SELECT i, 1, 'row-' || i FROM n`,
+		fmt.Sprintf(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<%d)
+		 INSERT INTO src SELECT i, 1, 'row-' || i FROM n`, numRows),
 		`CREATE TABLE dst(id INTEGER PRIMARY KEY, payload TEXT)`,
 	)
 
@@ -528,8 +536,8 @@ func Test_MultiNode_AutoOptimize_NoDivergence(t *testing.T) {
 	// LIMIT 1 should pick the same source row on both nodes.
 	checkCopy(`INSERT INTO dst(payload) SELECT payload FROM src WHERE bucket=1 LIMIT 1`, 1)
 
-	// A full copy should assign the same ID to each of the 1,000 payloads on both nodes.
-	checkCopy(`INSERT INTO dst(payload) SELECT payload FROM src WHERE bucket=1`, 1000)
+	// A full copy should assign the same ID to each payload on both nodes.
+	checkCopy(`INSERT INTO dst(payload) SELECT payload FROM src WHERE bucket=1`, numRows)
 }
 
 // Test_MultiNode_TimePinned tests that INSERTs which result in SQLite inserting a timestamp

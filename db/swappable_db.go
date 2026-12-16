@@ -176,10 +176,10 @@ func (s *SwappableDB) Optimize() error {
 }
 
 // AnalyzeStatements calls AnalyzeStatements on the underlying database.
-func (s *SwappableDB) AnalyzeStatements() ([]string, error) {
+func (s *SwappableDB) AnalyzeStatements(limit int) ([]string, error) {
 	s.dbMu.RLock()
 	defer s.dbMu.RUnlock()
-	return s.db.AnalyzeStatements()
+	return s.db.AnalyzeStatements(limit)
 }
 
 // SetSynchronousMode calls SetSynchronousMode on the underlying database.
