@@ -737,14 +737,20 @@ func (c *Conn) Dump(w io.Writer, tableNames ...string) (n int, retErr error) {
 		if err != nil {
 			return 0, err
 		}
-		var columnNames []string
+		var values []string
 		for _, vv := range r[0].Values {
-			columnNames = append(columnNames, fmt.Sprintf(`'||quote("%s")||'`, strings.ReplaceAll(vv.Parameters[1].GetS(), `"`, `""`)))
+			col := strings.ReplaceAll(vv.Parameters[1].GetS(), `"`, `""`)
+			// SQLite's quote() truncates TEXT at the first NUL. Quote the bytes
+			// in that case and restore the original storage class on load.
+			values = append(values, fmt.Sprintf(`'||CASE
+				WHEN typeof("%[1]s") = 'text' AND instr("%[1]s", char(0))
+				THEN 'CAST(' || quote(CAST("%[1]s" AS BLOB)) || ' AS TEXT)'
+				ELSE quote("%[1]s") END||'`, col))
 		}
 
 		query := fmt.Sprintf(`SELECT 'INSERT INTO "%s" VALUES(%s)' FROM "%s";`,
 			strings.ReplaceAll(tableIndent, "'", "''"),
-			strings.Join(columnNames, ","),
+			strings.Join(values, ","),
 			tableIndent)
 		r, err = c.Query(ctx, commReq(query), false)
 

@@ -1329,6 +1329,32 @@ func Test_DumpQuotedIdentifiers(t *testing.T) {
 	}
 }
 
+// A TEXT value can contain NUL bytes. Compare the storage class as well as
+// the bytes so a dump that restores the value as a BLOB also fails this test.
+func Test_DumpTextWithNUL(t *testing.T) {
+	src, _ := mustCreateOnDiskDatabaseWAL(t)
+	defer src.Close()
+	mustExecute(src, `CREATE TABLE t(v)`)
+	mustExecute(src, `INSERT INTO t VALUES
+		('a' || char(0) || 'b''c'),
+		(char(0) || '한글' || char(0)),
+		(X'610062'), ('ordinary'), (NULL)`)
+
+	var dump bytes.Buffer
+	if _, err := src.Dump(&dump); err != nil {
+		t.Fatal(err)
+	}
+	dst, _ := mustCreateOnDiskDatabaseWAL(t)
+	defer dst.Close()
+	mustExecute(dst, dump.String())
+
+	const query = `SELECT typeof(v), hex(v) FROM t ORDER BY 1, 2`
+	want := asJSON(mustQuery(src, query))
+	if got := asJSON(mustQuery(dst, query)); got != want {
+		t.Fatalf("restored rows: %s, want %s\ndump:\n%s", got, want, dump.String())
+	}
+}
+
 // Test_DB_DumpConcurrentWrite verifies that Dump reads schema and data from one
 // database snapshot when a write commits partway through the dump. Both tables
 // initially contain 0. During dumping, one transaction changes both values to 1
