@@ -3,6 +3,25 @@
 
     // --- Utility ---
 
+    // Storage may be blocked or full. Keep unsaved preferences and history
+    // usable for this page, even if an older value is still readable on disk.
+    var unsaved = new Map();
+
+    function readSetting(key) {
+        if (unsaved.has(key)) return unsaved.get(key);
+        try { return localStorage.getItem(key); } catch (_) { return null; }
+    }
+
+    function writeSetting(key, value) {
+        try {
+            if (value === null) localStorage.removeItem(key);
+            else localStorage.setItem(key, value);
+            unsaved.delete(key);
+        } catch (_) {
+            unsaved.set(key, value);
+        }
+    }
+
     function apiRequest(method, path, body) {
         var opts = {
             method: method,
@@ -85,13 +104,13 @@
         themeToggle.setAttribute("aria-label", label);
     }
 
-    var savedTheme = localStorage.getItem(THEME_KEY) || "light";
+    var savedTheme = readSetting(THEME_KEY) || "light";
     applyTheme(savedTheme);
 
     themeToggle.addEventListener("click", function () {
         var current = document.documentElement.getAttribute("data-theme") || "light";
         var next = current === "dark" ? "light" : "dark";
-        localStorage.setItem(THEME_KEY, next);
+        writeSetting(THEME_KEY, next);
         applyTheme(next);
     });
 
@@ -179,15 +198,16 @@
     var nodeIdText = document.getElementById("node-id-text");
     var raftStateBadge = document.getElementById("raft-state-badge");
 
-    function updateNodeInfo(data) {
+    function updateNodeInfo(data, leadershipConflict) {
         var store = data.store || {};
         var raft = store.raft || {};
-        var state = (raft.state || "").toLowerCase();
+        var label = leadershipConflict ? "Unknown" : raft.state || "";
+        var state = label.toLowerCase();
 
         currentNodeId = store.node_id != null && store.node_id !== "" ? String(store.node_id) : "";
         nodeIdText.textContent = currentNodeId ? "Node " + currentNodeId : "";
 
-        raftStateBadge.textContent = raft.state || "";
+        raftStateBadge.textContent = label;
         raftStateBadge.className = "raft-state-badge";
         if (state === "leader" || state === "follower" || state === "candidate") {
             raftStateBadge.classList.add(state);
@@ -256,19 +276,20 @@
     var executeBtn = document.getElementById("execute-btn");
     var resultsDiv = document.getElementById("query-results");
     var queryLevel = document.getElementById("query-level");
+    var queryTransaction = document.getElementById("query-transaction");
     var queryFreshness = document.getElementById("query-freshness");
     var queryFreshnessStrict = document.getElementById("query-freshness-strict");
     var queryActions = document.querySelector("#query .query-actions");
 
     var QUERY_LEVEL_KEY = "rqlite_query_level";
-    var savedLevel = localStorage.getItem(QUERY_LEVEL_KEY);
+    var savedLevel = readSetting(QUERY_LEVEL_KEY);
     if (savedLevel) {
         queryLevel.value = savedLevel;
     }
     updateFreshnessVisibility();
 
     queryLevel.addEventListener("change", function () {
-        localStorage.setItem(QUERY_LEVEL_KEY, queryLevel.value);
+        writeSetting(QUERY_LEVEL_KEY, queryLevel.value);
         updateFreshnessVisibility();
     });
 
@@ -306,7 +327,8 @@
 
     function getHistory() {
         try {
-            return JSON.parse(localStorage.getItem(HISTORY_KEY)) || [];
+            var history = JSON.parse(readSetting(HISTORY_KEY));
+            return Array.isArray(history) ? history.filter(function (q) { return typeof q === "string"; }) : [];
         } catch (e) {
             return [];
         }
@@ -321,7 +343,7 @@
         history.unshift(sql);
         // Limit size
         if (history.length > MAX_HISTORY) history = history.slice(0, MAX_HISTORY);
-        localStorage.setItem(HISTORY_KEY, JSON.stringify(history));
+        writeSetting(HISTORY_KEY, JSON.stringify(history));
         renderHistory();
     }
 
@@ -356,7 +378,7 @@
         var clearBtn = document.getElementById("clear-history-btn");
         if (clearBtn) {
             clearBtn.addEventListener("click", function () {
-                localStorage.removeItem(HISTORY_KEY);
+                writeSetting(HISTORY_KEY, null);
                 renderHistory();
             });
         }
@@ -366,6 +388,7 @@
 
     function buildRequestURL() {
         var params = ["timings"];
+        if (queryTransaction.checked) params.push("transaction");
         var level = queryLevel.value;
         if (level && level !== "weak") {
             params.push("level=" + encodeURIComponent(level));
@@ -386,15 +409,24 @@
     var lastQueryResults = null;
 
     function executeQuery() {
+        // Keyboard shortcuts and schema previews bypass the disabled button.
+        if (executeBtn.disabled) return;
         var sql = sqlInput.value.trim();
         if (!sql) return;
 
+        var statements;
+        try {
+            statements = ConsoleUtils.requestBody(sql, "");
+        } catch (err) {
+            resultsDiv.innerHTML = '<div class="result-error">' + escapeHTML(err.message) + '</div>';
+            return;
+        }
         executeBtn.disabled = true;
         resultsDiv.innerHTML = "";
 
         saveToHistory(sql);
 
-        apiRequest("POST", buildRequestURL(), [sql])
+        apiRequest("POST", buildRequestURL(), statements)
             .then(function (resp) {
                 lastQueryResults = resp.data;
                 renderResults(resp.data);
@@ -465,7 +497,7 @@
                     if (val === null || val === undefined) {
                         html += '<td class="null-value">NULL</td>';
                     } else {
-                        html += "<td>" + escapeHTML(val) + "</td>";
+                        html += "<td>" + escapeHTML(ConsoleUtils.cellText(val)) + "</td>";
                     }
                 });
                 html += "</tr>";
@@ -480,6 +512,25 @@
             '<button class="export-csv" data-result-index="' + resultIndex + '">Copy CSV</button>' +
             '<button class="export-json" data-result-index="' + resultIndex + '">Copy JSON</button>' +
             '</div>';
+    }
+
+    // Preserve each original name once, reserving even names that appear later
+    // so a generated suffix never takes another column's name.
+    function jsonColumnNames(columns) {
+        var reserved = new Set(columns);
+        var next = new Map();
+        return columns.map(function (name) {
+            if (!next.has(name)) {
+                next.set(name, 2);
+                return name;
+            }
+            var suffix = next.get(name);
+            var key;
+            do { key = name + "_" + suffix++; } while (reserved.has(key));
+            next.set(name, suffix);
+            reserved.add(key);
+            return key;
+        });
     }
 
     function copyResultAs(format, resultIndex, btn) {
@@ -503,14 +554,15 @@
             text = lines.join("\n");
         } else {
             var rows = [];
+            var keys = jsonColumnNames(columns);
             values.forEach(function (row) {
-                var obj = {};
-                columns.forEach(function (col, j) {
+                var obj = Object.create(null);
+                keys.forEach(function (col, j) {
                     obj[col] = j < row.length ? row[j] : null;
                 });
                 rows.push(obj);
             });
-            text = JSON.stringify(rows, null, 2);
+            text = ConsoleUtils.stringifyJSON(rows, true);
         }
 
         var orig = btn.textContent;
@@ -534,10 +586,10 @@
     function renderWriteResult(result) {
         var parts = [];
         if (result.rows_affected !== undefined) {
-            parts.push("Rows affected: " + result.rows_affected);
+            parts.push("Rows affected: " + ConsoleUtils.cellText(result.rows_affected));
         }
         if (result.last_insert_id !== undefined) {
-            parts.push("Last insert ID: " + result.last_insert_id);
+            parts.push("Last insert ID: " + ConsoleUtils.cellText(result.last_insert_id));
         }
         if (parts.length === 0) {
             parts.push("OK");
@@ -576,7 +628,7 @@
         if (!lastStatusData || rawJsonDialog.open) return;
         // Hold this observation steady while it is being read or copied.
         var nodeID = (lastStatusData.store || {}).node_id;
-        openJson(JSON.stringify(lastStatusData, null, 2),
+        openJson(ConsoleUtils.stringifyJSON(lastStatusData, true),
             (nodeID == null ? "This node" : "Node " + nodeID) + " · Snapshot from " + formatTimeOfDay(lastStatusTime) +
             (nodesStale ? " · Last successful observation" : ""));
     });
@@ -644,7 +696,7 @@
         lastStatusTime = new Date();
         nodesStale = false;
         renderStatus(lastStatusData);
-        updateNodeInfo(lastStatusData);
+        updateNodeInfo(lastStatusData, event.detail.leadershipConflict);
         lastNodesData = event.detail.nodes;
     });
 
@@ -929,6 +981,22 @@
     // Currently selected file and its detected attributes. Null when no file
     // is selected.
     var restoreSelection = null;
+    var restoreGeneration = 0;
+    var restoreBusy = false;
+    var restoreCountdown = null;
+
+    function cancelRestoreCountdown() {
+        clearInterval(restoreCountdown);
+        restoreCountdown = null;
+    }
+
+    function setRestoreBusy(busy) {
+        restoreBusy = busy;
+        restorePickBtn.disabled = busy;
+        restoreFileInput.disabled = busy;
+        restoreClearBtn.disabled = busy;
+        restoreBtn.disabled = busy || !restoreSelection;
+    }
 
     function formatBytes(n) {
         if (n < 1024) return n + " B";
@@ -943,15 +1011,21 @@
         return !nodesStale && lastNodesData.length === 1;
     }
 
-    function sniffFileType(file) {
-        return file.slice(0, SQLITE_MAGIC.length).arrayBuffer().then(function (buf) {
-            var bytes = new Uint8Array(buf);
-            var header = "";
-            for (var i = 0; i < bytes.length; i++) {
-                header += String.fromCharCode(bytes[i]);
+    async function prepareRestore(file) {
+        var data = file;
+        var bytes = new Uint8Array(await data.slice(0, SQLITE_MAGIC.length).arrayBuffer());
+        var gzip = bytes[0] === 0x1f && bytes[1] === 0x8b;
+        if (gzip) {
+            if (typeof DecompressionStream === "undefined") {
+                throw new Error("Decompress this gzip backup before selecting it in this browser.");
             }
-            return header === SQLITE_MAGIC ? "sqlite" : "sql";
-        });
+            var stream = file.stream().pipeThrough(new DecompressionStream("gzip"));
+            data = await new Response(stream).blob();
+            bytes = new Uint8Array(await data.slice(0, SQLITE_MAGIC.length).arrayBuffer());
+        }
+        if (!bytes.length) throw new Error("The backup is empty.");
+        var kind = String.fromCharCode.apply(null, bytes) === SQLITE_MAGIC ? "sqlite" : "sql";
+        return { file: file, data: data, kind: kind, gzip: gzip };
     }
 
     function pickMethod(fileKind) {
@@ -967,6 +1041,8 @@
     }
 
     function clearRestoreSelection() {
+        cancelRestoreCountdown();
+        restoreGeneration++;
         restoreSelection = null;
         restoreFileInput.value = "";
         restoreDropzone.classList.remove("has-file");
@@ -979,22 +1055,27 @@
     }
 
     function setRestoreFile(file) {
-        if (!file) {
-            clearRestoreSelection();
-            return;
-        }
-        restoreStatusDiv.innerHTML = "";
-        sniffFileType(file).then(function (kind) {
-            var method = pickMethod(kind);
-            restoreSelection = { file: file, kind: kind, method: method };
+        if (restoreBusy) return;
+        clearRestoreSelection();
+        if (!file) return;
+        // A later selection or Clear may win while the file header is being read.
+        var generation = restoreGeneration;
+        restoreStatusDiv.textContent = "Reading backup…";
+        prepareRestore(file).then(function (selection) {
+            if (generation !== restoreGeneration) return;
+            restoreStatusDiv.textContent = "";
+            restoreSelection = selection;
+            selection.method = pickMethod(selection.kind);
             restoreFileName.textContent = file.name;
             restoreFileSize.textContent = "(" + formatBytes(file.size) + ")";
-            restoreFileType.textContent = kind === "sqlite" ? "SQLite binary" : "SQL dump";
-            restoreMethodSpan.textContent = method.label;
+            restoreFileType.textContent = (selection.kind === "sqlite" ? "SQLite binary" : "SQL dump") +
+                (selection.gzip ? " (gzip)" : "");
+            restoreMethodSpan.textContent = selection.method.label;
             restoreDropzone.classList.add("has-file");
             restoreFileInfo.classList.remove("hidden");
             restoreBtn.disabled = false;
         }).catch(function (err) {
+            if (generation !== restoreGeneration) return;
             restoreStatusDiv.innerHTML = '<span class="error">Could not read file: ' + escapeHTML(err.message) + '</span>';
         });
     }
@@ -1035,7 +1116,7 @@
     });
 
     restoreBtn.addEventListener("click", function () {
-        if (!restoreSelection) return;
+        if (restoreBusy || !restoreSelection) return;
         var sel = restoreSelection;
         // Membership may have refreshed since the file was selected.
         sel.method = pickMethod(sel.kind);
@@ -1045,7 +1126,8 @@
             "This replaces ALL existing data in the database. This action cannot be undone.";
         if (!window.confirm(confirmMsg)) return;
 
-        restoreBtn.disabled = true;
+        cancelRestoreCountdown();
+        setRestoreBusy(true);
         restoreStatusDiv.innerHTML = "";
         restoreProgress.classList.remove("hidden");
         restoreProgressFill.classList.remove("processing");
@@ -1104,28 +1186,10 @@
 
         xhr.addEventListener("load", function () {
             stopProcessingTimer();
-            restoreBtn.disabled = false;
+            setRestoreBusy(false);
 
-            // /db/load can return 200 OK with a top-level request error or
-            // a SQL error nested in results[]. Treat either as a failure.
-            var jsonErr = null;
-            if (xhr.responseText) {
-                try {
-                    var resp = JSON.parse(xhr.responseText);
-                    if (resp && resp.error) {
-                        jsonErr = resp.error;
-                    } else if (resp && Array.isArray(resp.results)) {
-                        for (var i = 0; i < resp.results.length; i++) {
-                            if (resp.results[i] && resp.results[i].error) {
-                                jsonErr = resp.results[i].error;
-                                break;
-                            }
-                        }
-                    }
-                } catch (_) { /* not JSON; ignore */ }
-            }
-
-            if (xhr.status >= 200 && xhr.status < 300 && !jsonErr) {
+            var responseError = xhr.status === 200 ? ConsoleAPI.restoreError(sel.method.endpoint, xhr.responseText) : null;
+            if (xhr.status === 200 && !responseError) {
                 restoreProgressFill.style.width = "100%";
                 restoreProgressText.textContent = "100%";
                 var methodLabel = escapeHTML(sel.method.label);
@@ -1135,10 +1199,10 @@
                         '. <span class="restore-countdown">Returning to console home in ' + secs + '…</span></span>';
                 };
                 renderCountdown();
-                var countdownTimer = setInterval(function () {
+                restoreCountdown = setInterval(function () {
                     secs--;
                     if (secs <= 0) {
-                        clearInterval(countdownTimer);
+                        cancelRestoreCountdown();
                         // Only auto-navigate if the user is still on the
                         // Restore tab; otherwise leave them where they are.
                         var restoreSection = document.getElementById("restore");
@@ -1154,8 +1218,8 @@
             }
 
             var msg;
-            if (jsonErr) {
-                msg = jsonErr;
+            if (responseError) {
+                msg = responseError;
             } else if (xhr.status === 400) {
                 msg = "bad file (server rejected the upload as not a valid SQLite database or SQL dump)";
             } else {
@@ -1167,17 +1231,19 @@
 
         xhr.addEventListener("error", function () {
             stopProcessingTimer();
+            setRestoreBusy(false);
             clearRestoreSelection();
             restoreStatusDiv.innerHTML = '<span class="error">Restore failed: network error</span>';
         });
 
         xhr.addEventListener("abort", function () {
             stopProcessingTimer();
+            setRestoreBusy(false);
             clearRestoreSelection();
             restoreStatusDiv.innerHTML = '<span class="error">Restore aborted</span>';
         });
 
-        xhr.send(sel.file);
+        xhr.send(sel.data);
     });
 
     // --- Schema Tab ---
@@ -1186,12 +1252,17 @@
     var schemaRefreshBtn = document.getElementById("schema-refresh-btn");
     var schemaLastUpdated = document.getElementById("schema-last-updated");
 
-    var SCHEMA_TABLES_QUERY = "SELECT m.name AS table_name, m.sql AS table_sql, p.name AS column_name, p.type, p.\"notnull\" AS not_null, p.dflt_value, p.pk FROM sqlite_master m JOIN pragma_table_info(m.name) p WHERE m.type = 'table' ORDER BY m.name, p.cid";
+    // table_xinfo includes generated columns (2 and 3). Exclude only the
+    // hidden columns of virtual tables (1), which SELECT * also omits.
+    var SCHEMA_TABLES_QUERY = "SELECT m.name AS table_name, m.sql AS table_sql, p.name AS column_name, " +
+        "p.type, p.\"notnull\" AS not_null, p.dflt_value, p.pk, p.hidden " +
+        "FROM sqlite_master m JOIN pragma_table_xinfo(m.name) p " +
+        "WHERE m.type = 'table' AND p.hidden <> 1 ORDER BY m.name, p.cid";
     var SCHEMA_OBJECTS_QUERY = "SELECT name, type, tbl_name, sql FROM sqlite_master WHERE type IN ('index', 'trigger') AND sql IS NOT NULL ORDER BY type, tbl_name, name";
     var SCHEMA_COUNT_ROWS_KEY = "rqlite_schema_count_rows";
 
     function shouldCountRows() {
-        return localStorage.getItem(SCHEMA_COUNT_ROWS_KEY) === "true";
+        return readSetting(SCHEMA_COUNT_ROWS_KEY) === "true";
     }
 
     schemaRefreshBtn.addEventListener("click", loadSchema);
@@ -1300,7 +1371,8 @@
             var columnsStr = t.columns.length + ' column' + (t.columns.length === 1 ? '' : 's');
             html += ' <span class="schema-count">(' + escapeHTML(columnsStr);
             if (rowCounts.has(tableName)) {
-                var rc = Number(rowCounts.get(tableName));
+                var rc = rowCounts.get(tableName);
+                if (rc instanceof ConsoleUtils.ExactNumber) rc = BigInt(rc.literal);
                 var rowsStr = rc.toLocaleString() + ' row' + (rc === 1 ? '' : 's');
                 html += ', <span class="schema-rowcount-text" title="Row count read with &#39;none&#39; consistency &mdash; may be slightly stale">' + escapeHTML(rowsStr) + '</span>';
             }
@@ -1329,7 +1401,9 @@
                 html += '<td class="schema-center">' + (col.not_null
                     ? '<span class="schema-check" title="Value may not be NULL">&#10003;</span>'
                     : '<span class="schema-dash" title="Value may be NULL">&mdash;</span>') + '</td>';
-                if (col.dflt_value === null || col.dflt_value === undefined) {
+                if (col.hidden === 2 || col.hidden === 3) {
+                    html += '<td class="schema-center">Generated (' + (col.hidden === 2 ? "virtual" : "stored") + ')</td>';
+                } else if (col.dflt_value === null || col.dflt_value === undefined) {
                     if (col.not_null) {
                         html += '<td class="schema-center"><span class="schema-dash" title="No default; value required on insert">&mdash;</span></td>';
                     } else {
@@ -1403,6 +1477,7 @@
 
     function viewFirstRows(tableName) {
         showTab("query");
+        if (executeBtn.disabled) return;
         sqlInput.value = "SELECT *\nFROM " + sqlQuoteIdent(tableName) + "\nLIMIT 100;";
         autoGrow();
         executeQuery();
@@ -1452,7 +1527,7 @@
     schemaContent.addEventListener("change", function (e) {
         var t = e.target;
         if (t && t.classList && t.classList.contains("schema-count-rows")) {
-            localStorage.setItem(SCHEMA_COUNT_ROWS_KEY, t.checked ? "true" : "false");
+            writeSetting(SCHEMA_COUNT_ROWS_KEY, t.checked ? "true" : "false");
             loadSchema();
         }
     });
