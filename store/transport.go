@@ -59,6 +59,8 @@ type NodeTransport struct {
 	*raft.NetworkTransport
 	compressSnap bool
 
+	heartbeatMu sync.RWMutex
+
 	aeMu                   sync.RWMutex
 	appendEntriesTxHandler func(req *raft.AppendEntriesRequest) error
 	appendEntriesRxHandler func(req *raft.AppendEntriesRequest) error
@@ -127,11 +129,34 @@ func (n *NodeTransport) SetAppendEntriesRxHandler(cb func(req *raft.AppendEntrie
 	n.appendEntriesRxHandler = cb
 }
 
-// Close closes the transport
+// SetHeartbeatHandler wraps Raft's fast-path handler. It runs on connection
+// goroutines that Raft's shutdown future doesn't wait for, and can persist
+// a new term in the stable store.
+func (n *NodeTransport) SetHeartbeatHandler(cb func(raft.RPC)) {
+	if cb == nil {
+		n.NetworkTransport.SetHeartbeatHandler(nil)
+		return
+	}
+	n.NetworkTransport.SetHeartbeatHandler(func(rpc raft.RPC) {
+		n.heartbeatMu.RLock()
+		defer n.heartbeatMu.RUnlock()
+		select {
+		case <-n.done:
+			return
+		default:
+			cb(rpc)
+		}
+	})
+}
+
+// Close stops the transport and waits for in-flight heartbeats before the
+// Store closes the Raft stable store.
 func (n *NodeTransport) Close() error {
 	var err error
 	n.closeOnce.Do(func() {
 		close(n.done)
+		n.heartbeatMu.Lock()
+		defer n.heartbeatMu.Unlock()
 		if n.NetworkTransport == nil {
 			return
 		}
