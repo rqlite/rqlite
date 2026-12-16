@@ -106,6 +106,9 @@ var (
 	// compatible with vacuum.
 	ErrInvalidVacuum = errors.New("invalid vacuum")
 
+	// ErrInvalidAnalyzeLimit is returned when SQLite cannot use the requested analysis limit.
+	ErrInvalidAnalyzeLimit = errors.New("invalid analysis limit")
+
 	// ErrLoadInProgress is returned when a load is already in progress and the
 	// requested operation cannot be performed.
 	ErrLoadInProgress = errors.New("load in progress")
@@ -3098,7 +3101,7 @@ func (s *Store) Optimize(limit int64) error {
 	}
 	// Check SQLite's range before converting to int on 32-bit platforms.
 	if limit < 0 || limit > math.MaxInt32 {
-		return fmt.Errorf("invalid analysis limit: %d", limit)
+		return fmt.Errorf("%w: %d", ErrInvalidAnalyzeLimit, limit)
 	}
 	_, err := s.optimize(int(limit))
 	return err
@@ -3207,9 +3210,15 @@ func (s *Store) runAutoOptimize() (closeCh, doneCh chan struct{}) {
 				if !s.IsLeader() || !s.Ready() {
 					continue
 				}
-				if err := s.doAutoOptimize(); err != nil {
+				start := time.Now()
+				n, err := s.optimize(DefaultAnalyzeLimit)
+				if err != nil {
 					stats.Add(numAutoOptimizesFailed, 1)
 					s.logger.Printf("failed to auto-optimize database: %s", err)
+				} else if n > 0 {
+					s.logger.Printf("analyzed %d tables in %s", n, time.Since(start))
+					recordDuration(autoOptimizeDuration, start)
+					stats.Add(numAutoOptimizes, 1)
 				}
 			case <-closeCh:
 				return
@@ -3361,18 +3370,6 @@ func (s *Store) doAutoVac() error {
 	stats.Add(numAutoVacuums, 1)
 	s.numAutoVacuums++
 	return s.setKeyTime(lastVacuumTimeKey, time.Now())
-}
-
-func (s *Store) doAutoOptimize() error {
-	optStart := time.Now()
-	n, err := s.optimize(DefaultAnalyzeLimit)
-	if err != nil || n == 0 {
-		return err
-	}
-	s.logger.Printf("analyzed %d tables in %s", n, time.Since(optStart))
-	recordDuration(autoOptimizeDuration, optStart)
-	stats.Add(numAutoOptimizes, 1)
-	return nil
 }
 
 // optimize replicates SQLite's recommended analysis and returns the number of tables analyzed.

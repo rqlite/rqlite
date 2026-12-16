@@ -19,7 +19,6 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rqlite/rqlite/v10/auth"
 	cluster "github.com/rqlite/rqlite/v10/cluster/proto"
 	command "github.com/rqlite/rqlite/v10/command/proto"
 	"github.com/rqlite/rqlite/v10/db"
@@ -505,6 +504,7 @@ func Test_401Routes_BasicAuthBadPassword(t *testing.T) {
 		"/db/request",
 		"/db/backup",
 		"/db/load",
+		"/db/optimize",
 		"/boot",
 		"/status",
 		"/nodes",
@@ -554,6 +554,7 @@ func Test_401Routes_BasicAuthBadPerm(t *testing.T) {
 		"/db/backup",
 		"/db/request",
 		"/db/load",
+		"/db/optimize",
 		"/db/sql",
 		"/boot",
 		"/snapshot",
@@ -584,35 +585,25 @@ func Test_401Routes_BasicAuthBadPerm(t *testing.T) {
 	}
 }
 
-// Test_Optimize checks that authorized POSTs pass the requested limit to the
-// Store and that malformed requests and users without permission cannot run it.
+// Test_Optimize verifies the limit passed to the Store and the HTTP response
+// for malformed requests and Store errors.
 func Test_Optimize(t *testing.T) {
-	creds := auth.NewCredentialsStore()
-	if err := creds.Load(strings.NewReader(`[
-		{"username":"optimizer","password":"secret","perms":["optimize"]},
-		{"username":"writer","password":"secret","perms":["execute"]}
-	]`)); err != nil {
-		t.Fatal(err)
-	}
-
 	for _, tc := range []struct {
 		name       string
 		query      string
-		user       string
 		storeErr   error
 		wantStatus int
 		wantLimits []int64
 	}{
-		{"default", "", "optimizer", nil, http.StatusOK, []int64{1000}},
-		{"custom", "?limit=123", "optimizer", nil, http.StatusOK, []int64{123}},
-		{"full", "?limit=0", "optimizer", nil, http.StatusOK, []int64{0}},
-		{"invalid", "?limit=xyz", "optimizer", nil, http.StatusBadRequest, nil},
-		{"negative", "?limit=-1", "optimizer", nil, http.StatusBadRequest, nil},
-		{"unauthorized", "", "writer", nil, http.StatusUnauthorized, nil},
-		{"not ready", "", "optimizer", store.ErrNotReady, http.StatusServiceUnavailable, []int64{1000}},
-		{"follower", "", "optimizer", store.ErrNotLeader, http.StatusServiceUnavailable, []int64{1000}},
-		{"redirect", "?redirect&limit=7", "optimizer", store.ErrNotLeader, http.StatusMovedPermanently, []int64{7}},
-		{"failed", "", "optimizer", errors.New("analysis failed"), http.StatusInternalServerError, []int64{1000}},
+		{"default", "", nil, http.StatusOK, []int64{store.DefaultAnalyzeLimit}},
+		{"custom", "?limit=123", nil, http.StatusOK, []int64{123}},
+		{"full", "?limit=0", nil, http.StatusOK, []int64{0}},
+		{"invalid", "?limit=xyz", nil, http.StatusBadRequest, nil},
+		{"invalid limit", "?limit=-1", store.ErrInvalidAnalyzeLimit, http.StatusBadRequest, []int64{-1}},
+		{"not ready", "", store.ErrNotReady, http.StatusServiceUnavailable, []int64{store.DefaultAnalyzeLimit}},
+		{"follower", "", store.ErrNotLeader, http.StatusServiceUnavailable, []int64{store.DefaultAnalyzeLimit}},
+		{"redirect", "?redirect&limit=7", store.ErrNotLeader, http.StatusMovedPermanently, []int64{7}},
+		{"failed", "", errors.New("analysis failed"), http.StatusInternalServerError, []int64{store.DefaultAnalyzeLimit}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var limits []int64
@@ -622,10 +613,9 @@ func Test_Optimize(t *testing.T) {
 				return tc.storeErr
 			}
 			c := &mockClusterService{apiAddr: "http://leader:4001"}
-			s := New("127.0.0.1:0", m, c, proxy.New(m, c), creds)
+			s := New("127.0.0.1:0", m, c, proxy.New(m, c), nil)
 			path := "/db/optimize" + tc.query
 			req := httptest.NewRequest(http.MethodPost, path, nil)
-			req.SetBasicAuth(tc.user, "secret")
 			w := httptest.NewRecorder()
 			s.ServeHTTP(w, req)
 			if w.Code != tc.wantStatus {

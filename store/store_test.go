@@ -768,8 +768,8 @@ func Test_SingleNodeOptimize(t *testing.T) {
 	close(ready)
 	testPoll(t, s.Ready, 10*time.Millisecond, 2*time.Second)
 	for _, limit := range []int64{-1, 1 << 32} {
-		if err := s.Optimize(limit); err == nil {
-			t.Fatalf("accepted invalid limit %d", limit)
+		if err := s.Optimize(limit); !errors.Is(err, ErrInvalidAnalyzeLimit) {
+			t.Fatalf("Optimize(%d): expected ErrInvalidAnalyzeLimit, got %v", limit, err)
 		}
 	}
 

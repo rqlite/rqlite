@@ -1017,7 +1017,10 @@ func (s *Service) handleOptimize(w http.ResponseWriter, r *http.Request, qp Quer
 			return
 		}
 		status := http.StatusInternalServerError
-		if errors.Is(err, store.ErrNotLeader) || errors.Is(err, store.ErrNotReady) || errors.Is(err, store.ErrNotOpen) {
+		switch {
+		case errors.Is(err, store.ErrInvalidAnalyzeLimit):
+			status = http.StatusBadRequest
+		case errors.Is(err, store.ErrNotLeader), errors.Is(err, store.ErrNotReady), errors.Is(err, store.ErrNotOpen):
 			status = http.StatusServiceUnavailable
 		}
 		http.Error(w, err.Error(), status)

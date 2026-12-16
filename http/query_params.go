@@ -52,9 +52,8 @@ func NewQueryParams(r *http.Request) (QueryParams, error) {
 		}
 	}
 	if v, ok := qp["limit"]; ok {
-		// SQLite accepts nonnegative analysis limits up to 2^31-1.
-		if n, err := strconv.ParseInt(v, 10, 32); err != nil || n < 0 {
-			return nil, fmt.Errorf("limit must be an integer between 0 and 2147483647")
+		if _, err := strconv.ParseInt(v, 10, 64); err != nil {
+			return nil, fmt.Errorf("limit is not a valid integer")
 		}
 	}
 	q, ok := qp["q"]
@@ -245,14 +244,13 @@ func (qp QueryParams) Retries(def int) int {
 	return r
 }
 
-// Limit returns the requested analysis limit, or def if omitted.
-// An explicit zero requests a full analysis.
+// Limit returns the requested limit, or def if omitted.
 func (qp QueryParams) Limit(def int64) int64 {
 	v, ok := qp["limit"]
 	if !ok {
 		return def
 	}
-	n, _ := strconv.ParseInt(v, 10, 32)
+	n, _ := strconv.ParseInt(v, 10, 64)
 	return n
 }
 

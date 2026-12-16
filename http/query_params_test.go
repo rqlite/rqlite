@@ -25,8 +25,7 @@ func Test_NewQueryParams(t *testing.T) {
 		{"Valid Retry", "retries=4", QueryParams{"retries": "4"}, false},
 		{"Empty Limit", "limit=", nil, true},
 		{"Invalid Limit", "limit=abc", nil, true},
-		{"Negative Limit", "limit=-1", nil, true},
-		{"Excessive Limit", "limit=2147483648", nil, true},
+		{"Overflowing Limit", "limit=9223372036854775808", nil, true},
 		{"Empty Q", "q=", nil, true},
 		{"Invalid Q", "q", nil, true},
 		{"Valid Q, no case changes", "q=SELeCT", QueryParams{"q": "SELeCT"}, false},
@@ -187,7 +186,8 @@ func Test_QueryParams_Limit(t *testing.T) {
 		{"", 42},
 		{"limit=0", 0},
 		{"limit=17", 17},
-		{"limit=2147483647", 2147483647},
+		{"limit=-1", -1},
+		{"limit=4294967296", 4294967296},
 	} {
 		qp, err := NewQueryParams(&http.Request{URL: &url.URL{RawQuery: tc.rawQuery}})
 		if err != nil {
