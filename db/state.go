@@ -110,6 +110,7 @@ func SynchronousModeFromInt(i int) (SynchronousMode, error) {
 // bare name, =value, or (arg).
 var breakingPragmasAnyForm = []string{
 	"wal_checkpoint",
+	"optimize",
 }
 
 // breakingPragmasAssignment lists pragma names that are breaking only when

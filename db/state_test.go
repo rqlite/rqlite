@@ -36,6 +36,11 @@ func Test_IsDisallowedPragmas(t *testing.T) {
 		"PRAGMA schema.journal_mode=",
 		"PRAGMA main.journal_mode=",
 
+		"PRAGMA optimize",
+		"PRAGMA optimize(0x1002)",
+		"PRAGMA optimize = 0x1002",
+		"PRAGMA main.optimize = 0x1002",
+
 		"PRAGMA wal_autocheckpoint=1",
 		"PRAGMA wal_autocheckpoint = 1000",
 		"PRAGMA  wal_autocheckpoint=",
