@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rqlite/rqlite/v10/auth"
 	cluster "github.com/rqlite/rqlite/v10/cluster/proto"
 	command "github.com/rqlite/rqlite/v10/command/proto"
 	"github.com/rqlite/rqlite/v10/db"
@@ -363,6 +364,7 @@ func Test_405Routes(t *testing.T) {
 		{method: "GET", path: "/db/execute"},
 		{method: "GET", path: "/boot"},
 		{method: "GET", path: "/db/load"},
+		{method: "GET", path: "/db/optimize"},
 		{method: "GET", path: "/remove"},
 		{method: "POST", path: "/remove"},
 		{method: "GET", path: "/demote"},
@@ -456,6 +458,7 @@ func Test_401Routes_NoBasicAuth(t *testing.T) {
 		"/db/request",
 		"/db/backup",
 		"/db/load",
+		"/db/optimize",
 		"/boot",
 		"/remove",
 		"/demote",
@@ -578,6 +581,63 @@ func Test_401Routes_BasicAuthBadPerm(t *testing.T) {
 		if resp.StatusCode != 401 {
 			t.Fatalf("failed to get expected 401 for path %s, got %d", path, resp.StatusCode)
 		}
+	}
+}
+
+// Test_Optimize checks that authorized POSTs pass the requested limit to the
+// Store and that malformed requests and users without permission cannot run it.
+func Test_Optimize(t *testing.T) {
+	creds := auth.NewCredentialsStore()
+	if err := creds.Load(strings.NewReader(`[
+		{"username":"optimizer","password":"secret","perms":["optimize"]},
+		{"username":"writer","password":"secret","perms":["execute"]}
+	]`)); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		name       string
+		query      string
+		user       string
+		storeErr   error
+		wantStatus int
+		wantLimits []int64
+	}{
+		{"default", "", "optimizer", nil, http.StatusOK, []int64{1000}},
+		{"custom", "?limit=123", "optimizer", nil, http.StatusOK, []int64{123}},
+		{"full", "?limit=0", "optimizer", nil, http.StatusOK, []int64{0}},
+		{"invalid", "?limit=xyz", "optimizer", nil, http.StatusBadRequest, nil},
+		{"negative", "?limit=-1", "optimizer", nil, http.StatusBadRequest, nil},
+		{"unauthorized", "", "writer", nil, http.StatusUnauthorized, nil},
+		{"not ready", "", "optimizer", store.ErrNotReady, http.StatusServiceUnavailable, []int64{1000}},
+		{"follower", "", "optimizer", store.ErrNotLeader, http.StatusServiceUnavailable, []int64{1000}},
+		{"redirect", "?redirect&limit=7", "optimizer", store.ErrNotLeader, http.StatusMovedPermanently, []int64{7}},
+		{"failed", "", "optimizer", errors.New("analysis failed"), http.StatusInternalServerError, []int64{1000}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var limits []int64
+			m := &MockStore{leaderAddr: "leader:4002"}
+			m.optimizeFn = func(limit int64) error {
+				limits = append(limits, limit)
+				return tc.storeErr
+			}
+			c := &mockClusterService{apiAddr: "http://leader:4001"}
+			s := New("127.0.0.1:0", m, c, proxy.New(m, c), creds)
+			path := "/db/optimize" + tc.query
+			req := httptest.NewRequest(http.MethodPost, path, nil)
+			req.SetBasicAuth(tc.user, "secret")
+			w := httptest.NewRecorder()
+			s.ServeHTTP(w, req)
+			if w.Code != tc.wantStatus {
+				t.Fatalf("got status %d, want %d: %s", w.Code, tc.wantStatus, w.Body.String())
+			}
+			if !slices.Equal(limits, tc.wantLimits) {
+				t.Fatalf("Optimize called with %v, want %v", limits, tc.wantLimits)
+			}
+			if w.Code == http.StatusMovedPermanently && w.Header().Get("Location") != c.apiAddr+path {
+				t.Fatalf("unexpected redirect to %q", w.Header().Get("Location"))
+			}
+		})
 	}
 }
 
@@ -3797,6 +3857,7 @@ type MockStore struct {
 	requestFn   func(eqr *command.ExecuteQueryRequest) ([]*command.ExecuteQueryResponse, uint64, uint64, error)
 	backupFn    func(br *command.BackupRequest, dst io.Writer) (int, error)
 	loadFn      func(lr *command.LoadRequest) error
+	optimizeFn  func(limit int64) error
 	snapshotFn  func(n uint64) error
 	reapFn      func() (int, int, error)
 	readFromFn  func(r io.Reader) (int64, error)
@@ -3898,6 +3959,13 @@ func (m *MockStore) Backup(ctx context.Context, br *command.BackupRequest, w io.
 func (m *MockStore) Load(ctx context.Context, lr *command.LoadRequest) error {
 	if m.loadFn != nil {
 		return m.loadFn(lr)
+	}
+	return nil
+}
+
+func (m *MockStore) Optimize(limit int64) error {
+	if m.optimizeFn != nil {
+		return m.optimizeFn(limit)
 	}
 	return nil
 }

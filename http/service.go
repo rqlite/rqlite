@@ -59,6 +59,9 @@ type Store interface {
 	// Stats returns stats on the Store.
 	Stats() (map[string]any, error)
 
+	// Optimize updates query planner statistics through Raft.
+	Optimize(limit int64) error
+
 	// Snapshot triggers a Raft Snapshot and Log Truncation.
 	Snapshot(n uint64) error
 
@@ -191,6 +194,7 @@ const (
 	numLoad                           = "loads"
 	numBoot                           = "boot"
 	numSnapshots                      = "user_snapshots"
+	numOptimizes                      = "user_optimizes"
 	numReaps                          = "user_reaps"
 	numSQLAnalyze                     = "sql_analyze"
 	numAuthOK                         = "auth_ok"
@@ -270,6 +274,7 @@ func ResetStats() {
 	stats.Add(numLoad, 0)
 	stats.Add(numBoot, 0)
 	stats.Add(numSnapshots, 0)
+	stats.Add(numOptimizes, 0)
 	stats.Add(numReaps, 0)
 	stats.Add(numSQLAnalyze, 0)
 	stats.Add(numAuthOK, 0)
@@ -507,6 +512,9 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case strings.HasPrefix(r.URL.Path, "/db/load"):
 		stats.Add(numLoad, 1)
 		s.handleLoad(w, r, params)
+	case r.URL.Path == "/db/optimize":
+		stats.Add(numOptimizes, 1)
+		s.handleOptimize(w, r, params)
 	case strings.HasPrefix(r.URL.Path, "/db/sql"):
 		stats.Add(numSQLAnalyze, 1)
 		s.handleSQLAnalyze(w, r, params)
@@ -989,6 +997,30 @@ func (s *Service) handleBoot(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusServiceUnavailable)
 		return
+	}
+}
+
+// handleOptimize asks the leader to update SQLite's query planner statistics.
+func (s *Service) handleOptimize(w http.ResponseWriter, r *http.Request, qp QueryParams) {
+	if !s.CheckRequestPerm(r, auth.PermOptimize) {
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+
+	err := s.store.Optimize(qp.Limit(store.DefaultAnalyzeLimit))
+	if err != nil {
+		if errors.Is(err, store.ErrNotLeader) && s.DoRedirect(w, r, qp) {
+			return
+		}
+		status := http.StatusInternalServerError
+		if errors.Is(err, store.ErrNotLeader) || errors.Is(err, store.ErrNotReady) || errors.Is(err, store.ErrNotOpen) {
+			status = http.StatusServiceUnavailable
+		}
+		http.Error(w, err.Error(), status)
 	}
 }
 
