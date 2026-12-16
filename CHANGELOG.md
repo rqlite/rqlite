@@ -1,4 +1,4 @@
-## v10.10.3 (unreleased)
+## v10.11.0 (unreleased)
 ### New features
 - [PR #3165](https://github.com/rqlite/rqlite/pull/3165): Expose database optimization via HTTP API.
 
