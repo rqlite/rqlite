@@ -31,8 +31,10 @@ import (
 	"github.com/rqlite/rqlite/v10/db"
 	"github.com/rqlite/rqlite/v10/http/console"
 	"github.com/rqlite/rqlite/v10/http/licenses"
+	"github.com/rqlite/rqlite/v10/internal/expvarutil"
 	"github.com/rqlite/rqlite/v10/internal/rsync"
 	"github.com/rqlite/rqlite/v10/internal/rtls"
+	"github.com/rqlite/rqlite/v10/monitor"
 	"github.com/rqlite/rqlite/v10/proxy"
 	"github.com/rqlite/rqlite/v10/queue"
 	"github.com/rqlite/rqlite/v10/store"
@@ -104,6 +106,15 @@ type CredentialStore interface {
 // StatusReporter is the interface status providers must implement.
 type StatusReporter interface {
 	Stats() (map[string]any, error)
+}
+
+// HistoryReader provides read access to a node's retained samples.
+type HistoryReader interface {
+	NodeID() string
+	Interval() time.Duration
+	// All returns samples oldest first, or an empty slice when history is empty.
+	All() []monitor.Sample
+	AtOrBefore(time.Time) (monitor.Sample, bool)
 }
 
 // DBResults stores either an Execute result, a Query result, or
@@ -190,6 +201,8 @@ const (
 	numRequestStmtsRx                 = "request_stmts_rx"
 	numReadyz                         = "num_readyz"
 	numStatus                         = "num_status"
+	numMetricsHistory                 = "num_metrics_history"
+	numMetricsMetadata                = "num_metrics_metadata"
 	numBackups                        = "backups"
 	numLoad                           = "loads"
 	numBoot                           = "boot"
@@ -242,44 +255,61 @@ const (
 
 func init() {
 	stats = expvar.NewMap("http")
+	monitor.RegisterDefinitions("http", MetricDefinitions())
 	ResetStats()
+}
+
+// ExpvarStats returns a point-in-time copy of the HTTP expvar metrics.
+func ExpvarStats() (map[string]any, error) {
+	return expvarutil.Numbers(stats), nil
+}
+
+// MetricDefinitions returns the definitions keyed by the field names in ExpvarStats.
+func MetricDefinitions() map[string]monitor.Definition {
+	return map[string]monitor.Definition{
+		numLeaderNotFound:                 {Type: monitor.Counter, Description: "HTTP operations for which the service could not locate a leader."},
+		numUI:                             {Type: monitor.Counter, Description: "Requests routed to the web console file handler."},
+		numExecutions:                     {Type: monitor.Counter, Description: "Requests routed to /db/execute, including queued writes."},
+		numExecuteStmtsRx:                 {Type: monitor.Counter, Description: "SQL statements received by the synchronous execute handler."},
+		numQueuedExecutions:               {Type: monitor.Counter, Description: "Execute requests handled in queued mode."},
+		numQueuedExecutionsOK:             {Type: monitor.Counter, Description: "Queued batches released after processing, including empty batches and exhausted retries."},
+		numQueuedExecutionsStmtsRx:        {Type: monitor.Counter, Description: "Statements drained from the HTTP write queue."},
+		numQueuedExecutionsStmtsTx:        {Type: monitor.Counter, Description: "Statements in queued batches released after processing, including exhausted retries."},
+		numQueuedExecutionsNoLeader:       {Type: monitor.Counter, Description: "Queued write attempts that could not locate a leader."},
+		numQueuedExecutionsNotLeader:      {Type: monitor.Counter, Description: "Queued write attempts rejected because the target was not the leader."},
+		numQueuedExecutionsLeadershipLost: {Type: monitor.Counter, Description: "Queued write attempts that lost leadership during commit."},
+		numQueuedExecutionsUnknownError:   {Type: monitor.Counter, Description: "Queued write attempts that returned an unclassified error."},
+		numQueuedExecutionsFailed:         {Type: monitor.Counter, Description: "Failed attempts to write a queued batch that were followed by a retry."},
+		numQueuedExecutionsRetryLimited:   {Type: monitor.Counter, Description: "Queued batches that reached the retry limit."},
+		numQueuedExecutionsWait:           {Type: monitor.Counter, Description: "Queued execute requests that waited for their batch."},
+		numQueuedExecutionsWaitTimeout:    {Type: monitor.Counter, Description: "Queued execute requests that timed out waiting for their batch."},
+		numQueries:                        {Type: monitor.Counter, Description: "Requests routed to /db/query."},
+		numQueryStmtsRx:                   {Type: monitor.Counter, Description: "SQL statements received by the query handler."},
+		numRequests:                       {Type: monitor.Counter, Description: "Requests routed to /db/request."},
+		numRequestStmtsRx:                 {Type: monitor.Counter, Description: "SQL statements received by the unified request handler."},
+		numReadyz:                         {Type: monitor.Counter, Description: "Requests routed to /readyz."},
+		numStatus:                         {Type: monitor.Counter, Description: "Requests routed to /status."},
+		numMetricsHistory:                 {Type: monitor.Counter, Description: "Requests routed to /metrics/history."},
+		numMetricsMetadata:                {Type: monitor.Counter, Description: "Requests routed to /metrics/metadata."},
+		numBackups:                        {Type: monitor.Counter, Description: "Requests routed to /db/backup."},
+		numLoad:                           {Type: monitor.Counter, Description: "Requests routed to /db/load."},
+		numBoot:                           {Type: monitor.Counter, Description: "Requests routed to /boot."},
+		numSnapshots:                      {Type: monitor.Counter, Description: "Requests routed to /snapshot."},
+		numOptimizes:                      {Type: monitor.Counter, Description: "Requests routed to /db/optimize."},
+		numReaps:                          {Type: monitor.Counter, Description: "Requests routed to /reap."},
+		numSQLAnalyze:                     {Type: monitor.Counter, Description: "Requests routed to /db/sql."},
+		numAuthOK:                         {Type: monitor.Counter, Description: "Permission checks allowed by the HTTP service."},
+		numAuthFail:                       {Type: monitor.Counter, Description: "Permission checks denied by the HTTP service."},
+		numTLSCertFetched:                 {Type: monitor.Counter, Description: "Calls to fetch the server certificate during TLS negotiation."},
+	}
 }
 
 // ResetStats resets the expvar stats for this module. Mostly for test purposes.
 func ResetStats() {
 	stats.Init()
-	stats.Add(numLeaderNotFound, 0)
-	stats.Add(numUI, 0)
-	stats.Add(numExecutions, 0)
-	stats.Add(numExecuteStmtsRx, 0)
-	stats.Add(numQueuedExecutions, 0)
-	stats.Add(numQueuedExecutionsOK, 0)
-	stats.Add(numQueuedExecutionsStmtsRx, 0)
-	stats.Add(numQueuedExecutionsStmtsTx, 0)
-	stats.Add(numQueuedExecutionsNoLeader, 0)
-	stats.Add(numQueuedExecutionsNotLeader, 0)
-	stats.Add(numQueuedExecutionsLeadershipLost, 0)
-	stats.Add(numQueuedExecutionsUnknownError, 0)
-	stats.Add(numQueuedExecutionsFailed, 0)
-	stats.Add(numQueuedExecutionsRetryLimited, 0)
-	stats.Add(numQueuedExecutionsWait, 0)
-	stats.Add(numQueuedExecutionsWaitTimeout, 0)
-	stats.Add(numQueries, 0)
-	stats.Add(numQueryStmtsRx, 0)
-	stats.Add(numRequests, 0)
-	stats.Add(numRequestStmtsRx, 0)
-	stats.Add(numReadyz, 0)
-	stats.Add(numStatus, 0)
-	stats.Add(numBackups, 0)
-	stats.Add(numLoad, 0)
-	stats.Add(numBoot, 0)
-	stats.Add(numSnapshots, 0)
-	stats.Add(numOptimizes, 0)
-	stats.Add(numReaps, 0)
-	stats.Add(numSQLAnalyze, 0)
-	stats.Add(numAuthOK, 0)
-	stats.Add(numAuthFail, 0)
-	stats.Add(numTLSCertFetched, 0)
+	for key := range MetricDefinitions() {
+		stats.Add(key, 0)
+	}
 }
 
 // Service provides HTTP service.
@@ -328,6 +358,8 @@ type Service struct {
 	credentialStore CredentialStore
 
 	BuildInfo map[string]any
+
+	History HistoryReader // Local sample history. Set before Start.
 
 	EnablePprof bool // Whether pprof information is served over HTTP.
 
@@ -545,6 +577,12 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.handleReadyz(w, r, params)
 	case r.URL.Path == "/licenses":
 		s.handleLicenses(w, r, params)
+	case r.URL.Path == "/metrics/metadata":
+		stats.Add(numMetricsMetadata, 1)
+		s.handleMetricsMetadata(w, r, params)
+	case r.URL.Path == "/metrics/history":
+		stats.Add(numMetricsHistory, 1)
+		s.handleMetricsHistory(w, r, params)
 	case r.URL.Path == "/debug/vars":
 		s.handleExpvar(w, r, params)
 	case strings.HasPrefix(r.URL.Path, "/debug/pprof"):
@@ -1848,6 +1886,78 @@ func (s *Service) handleRequest(w http.ResponseWriter, r *http.Request, qp Query
 	}
 	resp.end = time.Now()
 	s.writeResponse(w, qp, resp)
+}
+
+// handleMetricsMetadata serves the definitions used to interpret history samples.
+func (s *Service) handleMetricsMetadata(w http.ResponseWriter, r *http.Request, qp QueryParams) {
+	if !s.CheckRequestPerm(r, auth.PermStatus) {
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", http.MethodGet)
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	enc := json.NewEncoder(w)
+	if qp.Pretty() {
+		enc.SetIndent("", "    ")
+	}
+	if err := enc.Encode(monitor.Definitions()); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+	}
+}
+
+// handleMetricsHistory serves the local history or the sample at or before a given time.
+func (s *Service) handleMetricsHistory(w http.ResponseWriter, r *http.Request, qp QueryParams) {
+	if !s.CheckRequestPerm(r, auth.PermStatus) {
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", http.MethodGet)
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+	if s.History == nil {
+		http.Error(w, "monitor history unavailable", http.StatusServiceUnavailable)
+		return
+	}
+
+	var samples []monitor.Sample
+	if at, ok := qp.At(); ok {
+		t, err := time.Parse(time.RFC3339Nano, at)
+		if err != nil {
+			http.Error(w, "at must be an RFC3339 timestamp", http.StatusBadRequest)
+			return
+		}
+		sample, found := s.History.AtOrBefore(t)
+		if !found {
+			http.Error(w, "no retained sample at or before the requested time", http.StatusNotFound)
+			return
+		}
+		samples = []monitor.Sample{sample}
+	} else {
+		samples = s.History.All()
+		if samples == nil {
+			samples = []monitor.Sample{}
+		}
+	}
+
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	enc := json.NewEncoder(w)
+	if qp.Pretty() {
+		enc.SetIndent("", "    ")
+	}
+	if err := enc.Encode(map[string]any{
+		"id":                  s.History.NodeID(),
+		"time":                time.Now().UTC(),
+		"collection_interval": s.History.Interval().String(),
+		"values":              samples,
+	}); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+	}
 }
 
 // handleExpvar serves registered expvar information over HTTP.

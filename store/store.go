@@ -31,11 +31,13 @@ import (
 	"github.com/rqlite/rqlite/v10/command/proto"
 	sql "github.com/rqlite/rqlite/v10/db"
 	"github.com/rqlite/rqlite/v10/db/humanize"
+	"github.com/rqlite/rqlite/v10/internal/expvarutil"
 	"github.com/rqlite/rqlite/v10/internal/fsutil"
 	"github.com/rqlite/rqlite/v10/internal/progress"
 	"github.com/rqlite/rqlite/v10/internal/random"
 	"github.com/rqlite/rqlite/v10/internal/rsum"
 	"github.com/rqlite/rqlite/v10/internal/rsync"
+	"github.com/rqlite/rqlite/v10/monitor"
 	"github.com/rqlite/rqlite/v10/snapshot"
 	rlog "github.com/rqlite/rqlite/v10/store/log"
 	"github.com/rqlite/rqlite/v10/store/throttler"
@@ -224,6 +226,8 @@ var stats *expvar.Map
 
 func init() {
 	stats = expvar.NewMap("store")
+	monitor.RegisterDefinitions("store", MetricDefinitions())
+	monitor.RegisterDefinitions("raft", RaftMetricDefinitions())
 	ResetStats()
 }
 
@@ -231,63 +235,87 @@ func recordDuration(stat string, startT time.Time) {
 	stats.Get(stat).(*expvar.Int).Set(time.Since(startT).Milliseconds())
 }
 
+// ExpvarStats returns a point-in-time copy of the store expvar metrics.
+func ExpvarStats() (map[string]any, error) {
+	return expvarutil.Numbers(stats), nil
+}
+
+// MetricDefinitions returns the definitions keyed by the field names in ExpvarStats.
+func MetricDefinitions() map[string]monitor.Definition {
+	return map[string]monitor.Definition{
+		numSnapshots:                {Type: monitor.Counter, Description: "FSM snapshots successfully created."},
+		numSnapshotsFailed:          {Type: monitor.Counter, Description: "FSM snapshot creation attempts recorded as failures."},
+		numUserSnapshots:            {Type: monitor.Counter, Description: "Successful application-requested snapshots."},
+		numUserSnapshotsFailed:      {Type: monitor.Counter, Description: "Application-requested snapshot operations recorded as failures."},
+		numWALSnapshots:             {Type: monitor.Counter, Description: "Successful snapshots triggered by the WAL size threshold."},
+		numWALSnapshotsFailed:       {Type: monitor.Counter, Description: "Snapshot attempts triggered by the WAL size threshold that failed."},
+		numSnapshotsFull:            {Type: monitor.Counter, Description: "Full FSM snapshots created."},
+		numSnapshotsIncremental:     {Type: monitor.Counter, Description: "Incremental FSM snapshots created."},
+		numAutoVacuums:              {Type: monitor.Counter, Description: "Successful automatic database vacuums."},
+		numAutoVacuumsFailed:        {Type: monitor.Counter, Description: "Automatic database vacuums that failed."},
+		autoVacuumDuration:          {Type: monitor.Gauge, Unit: "ms", Description: "Duration of the most recently timed automatic SQLite vacuum."},
+		numAutoOptimizes:            {Type: monitor.Counter, Description: "Successful automatic database optimizations."},
+		numAutoOptimizesFailed:      {Type: monitor.Counter, Description: "Automatic database optimizations that failed."},
+		autoOptimizeDuration:        {Type: monitor.Gauge, Unit: "ms", Description: "Duration of the most recently timed automatic SQLite optimization."},
+		numBoots:                    {Type: monitor.Counter, Description: "Successful loads of a database through the store boot operation."},
+		numBackups:                  {Type: monitor.Counter, Description: "Successful store backup operations."},
+		numLoads:                    {Type: monitor.Counter, Description: "Successful store load operations."},
+		numRestores:                 {Type: monitor.Counter, Description: "Successful FSM restores from a Raft snapshot."},
+		numRestoresFailed:           {Type: monitor.Counter, Description: "Failed FSM restores from a Raft snapshot."},
+		numRestoresStart:            {Type: monitor.Counter, Description: "Startups with snapshots where the local database required a restore."},
+		numRestoresStartSkipped:     {Type: monitor.Counter, Description: "Snapshot restores skipped at startup after verifying the local database."},
+		numAutoRestores:             {Type: monitor.Counter, Description: "Successful automatic database restores."},
+		numAutoRestoresSkipped:      {Type: monitor.Counter, Description: "Automatic database restores skipped by this node."},
+		numAutoRestoresFailed:       {Type: monitor.Counter, Description: "Automatic database restores that failed."},
+		numRecoveries:               {Type: monitor.Counter, Description: "Store recoveries using a supplied Raft peers configuration."},
+		numProviderChecks:           {Type: monitor.Counter, Description: "Backup provider checks of the database's last applied index."},
+		numProviderProvides:         {Type: monitor.Counter, Description: "Attempts to supply a database through the backup provider."},
+		numProviderProvidesFail:     {Type: monitor.Counter, Description: "Backup provider attempts that returned an error."},
+		numUncompressedCommands:     {Type: monitor.Counter, Description: "Raft commands marshaled without compression."},
+		numCompressedCommands:       {Type: monitor.Counter, Description: "Raft commands marshaled with compression."},
+		numJoins:                    {Type: monitor.Counter, Description: "Successful cluster joins."},
+		numIgnoredJoins:             {Type: monitor.Counter, Description: "Join requests ignored because the requested membership already existed."},
+		numRemovedBeforeJoins:       {Type: monitor.Counter, Description: "Existing cluster members removed before admitting a join."},
+		numRejectedJoins:            {Type: monitor.Counter, Description: "Join requests rejected due to conflicting cluster membership."},
+		numDemotes:                  {Type: monitor.Counter, Description: "Successful cluster membership demotions."},
+		numIgnoredDemotes:           {Type: monitor.Counter, Description: "Demotion requests ignored because the node was already a nonvoter."},
+		numPromotes:                 {Type: monitor.Counter, Description: "Successful cluster membership promotions."},
+		numIgnoredPromotes:          {Type: monitor.Counter, Description: "Promotion requests ignored because the node was already a voter."},
+		numDBStatsErrors:            {Type: monitor.Counter, Description: "Errors retrieving SQLite diagnostic statistics for the store."},
+		numVerifyLeader:             {Type: monitor.Counter, Description: "Successful Raft leadership verifications."},
+		numVerifyLeaderFailed:       {Type: monitor.Counter, Description: "Raft leadership verification attempts that failed."},
+		verifyLeaderDuration:        {Type: monitor.Gauge, Unit: "ms", Description: "Duration of the most recent successful Raft leadership verification."},
+		fsmApplyDuration:            {Type: monitor.Gauge, Unit: "us", Description: "Time spent applying the most recent log entry in the rqlite FSM."},
+		snapshotCreateDuration:      {Type: monitor.Gauge, Unit: "ms", Description: "Duration of the most recent successful FSM snapshot creation."},
+		snapshotSyncDuration:        {Type: monitor.Gauge, Unit: "ms", Description: "Time spent synchronizing before the most recently timed FSM snapshot."},
+		numSnapshotPersists:         {Type: monitor.Counter, Description: "FSM snapshots successfully persisted to their sink."},
+		numSnapshotPersistsFailed:   {Type: monitor.Counter, Description: "FSM snapshot persistence attempts that failed."},
+		snapshotPersistDuration:     {Type: monitor.Gauge, Unit: "ms", Description: "Duration of the most recent successful FSM snapshot persistence."},
+		snapshotCRC32CreateDuration: {Type: monitor.Gauge, Unit: "ms", Description: "Time spent computing the most recently recorded database fingerprint checksum."},
+		leaderChangesObserved:       {Type: monitor.Counter, Description: "Leadership notifications delivered to registered local observers."},
+		leaderChangesDropped:        {Type: monitor.Counter, Description: "Leadership notifications dropped during delivery to registered local observers."},
+		failedHeartbeatObserved:     {Type: monitor.Counter, Description: "Failed peer heartbeat notifications received by this node's Raft observer."},
+		nodesReapedOK:               {Type: monitor.Counter, Description: "Unreachable nodes successfully removed from the cluster."},
+		nodesReapedFailed:           {Type: monitor.Counter, Description: "Failed attempts to remove an unreachable node from the cluster."},
+	}
+}
+
+// RaftMetricDefinitions returns the definitions for the local RaftStats fields.
+func RaftMetricDefinitions() map[string]monitor.Definition {
+	return map[string]monitor.Definition{
+		"applied_index": {Type: monitor.Gauge, Description: "Last Raft log index sent to the local FSM. SQLite may still be processing it."},
+		"commit_index":  {Type: monitor.Gauge, Description: "Highest Raft log index known to be committed on this node."},
+		"role":          {Type: monitor.Info, Description: "Local Raft role: Follower, Candidate, Leader, or Shutdown."},
+		"term":          {Type: monitor.Gauge, Description: "Current election term as observed by this node."},
+	}
+}
+
 // ResetStats resets the expvar stats for this module. Mostly for test purposes.
 func ResetStats() {
 	stats.Init()
-	stats.Add(numSnapshots, 0)
-	stats.Add(numSnapshotsFailed, 0)
-	stats.Add(numUserSnapshots, 0)
-	stats.Add(numUserSnapshotsFailed, 0)
-	stats.Add(numWALSnapshots, 0)
-	stats.Add(numWALSnapshotsFailed, 0)
-	stats.Add(numSnapshotsFull, 0)
-	stats.Add(numSnapshotsIncremental, 0)
-	stats.Add(numAutoVacuums, 0)
-	stats.Add(numAutoVacuumsFailed, 0)
-	stats.Add(autoVacuumDuration, 0)
-	stats.Add(numAutoOptimizes, 0)
-	stats.Add(numAutoOptimizesFailed, 0)
-	stats.Add(autoOptimizeDuration, 0)
-	stats.Add(numBoots, 0)
-	stats.Add(numBackups, 0)
-	stats.Add(numLoads, 0)
-	stats.Add(numRestores, 0)
-	stats.Add(numRestoresFailed, 0)
-	stats.Add(numRestoresStart, 0)
-	stats.Add(numRestoresStartSkipped, 0)
-	stats.Add(numRecoveries, 0)
-	stats.Add(numProviderChecks, 0)
-	stats.Add(numProviderProvides, 0)
-	stats.Add(numProviderProvidesFail, 0)
-	stats.Add(numAutoRestores, 0)
-	stats.Add(numAutoRestoresSkipped, 0)
-	stats.Add(numAutoRestoresFailed, 0)
-	stats.Add(numUncompressedCommands, 0)
-	stats.Add(numCompressedCommands, 0)
-	stats.Add(numJoins, 0)
-	stats.Add(numIgnoredJoins, 0)
-	stats.Add(numRemovedBeforeJoins, 0)
-	stats.Add(numRejectedJoins, 0)
-	stats.Add(numDemotes, 0)
-	stats.Add(numIgnoredDemotes, 0)
-	stats.Add(numPromotes, 0)
-	stats.Add(numIgnoredPromotes, 0)
-	stats.Add(numDBStatsErrors, 0)
-	stats.Add(numVerifyLeader, 0)
-	stats.Add(numVerifyLeaderFailed, 0)
-	stats.Add(verifyLeaderDuration, 0)
-	stats.Add(fsmApplyDuration, 0)
-	stats.Add(snapshotCreateDuration, 0)
-	stats.Add(snapshotSyncDuration, 0)
-	stats.Add(numSnapshotPersists, 0)
-	stats.Add(numSnapshotPersistsFailed, 0)
-	stats.Add(snapshotPersistDuration, 0)
-	stats.Add(snapshotCRC32CreateDuration, 0)
-	stats.Add(leaderChangesObserved, 0)
-	stats.Add(leaderChangesDropped, 0)
-	stats.Add(failedHeartbeatObserved, 0)
-	stats.Add(nodesReapedOK, 0)
-	stats.Add(nodesReapedFailed, 0)
+	for key := range MetricDefinitions() {
+		stats.Add(key, 0)
+	}
 }
 
 // SnapshotStore is the interface Snapshot stores must implement.
@@ -1382,6 +1410,22 @@ func (s *Store) WaitForLeader(timeout time.Duration) (string, error) {
 func (s *Store) SetRequestCompression(batch, size int) {
 	s.reqMarshaller.BatchThreshold = batch
 	s.reqMarshaller.SizeThreshold = size
+}
+
+// RaftStats returns local Raft progress without querying SQLite or contacting peers.
+func (s *Store) RaftStats() (map[string]any, error) {
+	if !s.open.Is() {
+		return nil, ErrNotOpen
+	}
+	// Read applied before commit so that progress during collection cannot
+	// make the applied index appear ahead of the commit index.
+	applied := s.raft.AppliedIndex()
+	return map[string]any{
+		"role":          s.raft.State().String(),
+		"term":          s.raft.CurrentTerm(),
+		"commit_index":  s.raft.CommitIndex(),
+		"applied_index": applied,
+	}, nil
 }
 
 // Stats returns stats for the store.

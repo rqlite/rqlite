@@ -7,6 +7,8 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/rqlite/rqlite/v10/db"
+	"github.com/rqlite/rqlite/v10/monitor"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 )
@@ -21,7 +23,7 @@ func newTestMap() (*expvar.Map, string) {
 	return expvar.NewMap(name), name
 }
 
-func Test_Classify(t *testing.T) {
+func Test_ExpvarDefinition(t *testing.T) {
 	for _, tt := range []struct {
 		mapName   string
 		key       string
@@ -42,7 +44,7 @@ func Test_Classify(t *testing.T) {
 		{"db.wal", "compact_frames_ratio", true, "1"},
 		{"uploader", "last_upload_bytes", true, "By"},
 
-		// Gauges with units set via unitOverrides.
+		// Gauges with explicit units.
 		{"snapshot", "persist_size", true, "By"},
 		{"db", "precompact_wal_size", true, "By"},
 		{"db", "compacted_wal_size", true, "By"},
@@ -56,7 +58,8 @@ func Test_Classify(t *testing.T) {
 		// Overrides are per-map, so the same key elsewhere is a counter.
 		{"store", "reap_snapshots", false, ""},
 	} {
-		gauge, unit := classify(tt.mapName, tt.key)
+		d := definition(tt.mapName, tt.key)
+		gauge, unit := d.Type == monitor.Gauge, d.Unit
 		if gauge != tt.wantGauge {
 			t.Fatalf("classify(%s, %s) gauge = %v, want %v", tt.mapName, tt.key, gauge, tt.wantGauge)
 		}
@@ -150,6 +153,21 @@ func Test_BridgeProduce(t *testing.T) {
 	}
 	if !sum2Data.DataPoints[0].StartTime.Equal(sumData.DataPoints[0].StartTime) {
 		t.Fatalf("start time changed between Produce calls")
+	}
+}
+
+func Test_BridgeUsesHistoryDefinition(t *testing.T) {
+	sms, err := NewBridge().Produce(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	metric := findMetric(t, sms, "rqlite.db.precompact_wal_size")
+	d, ok := db.MetricDefinitions()["precompact_wal_size"]
+	if !ok || metric.Description == "" || metric.Description != d.Description || metric.Unit != d.Unit {
+		t.Fatalf("exported metadata does not match the catalog: %+v, %+v", metric, d)
+	}
+	if _, ok := metric.Data.(metricdata.Gauge[int64]); !ok {
+		t.Fatalf("got %T, want a gauge", metric.Data)
 	}
 }
 

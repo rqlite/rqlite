@@ -19,9 +19,11 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rqlite/rqlite/v10/auth"
 	cluster "github.com/rqlite/rqlite/v10/cluster/proto"
 	command "github.com/rqlite/rqlite/v10/command/proto"
 	"github.com/rqlite/rqlite/v10/db"
+	"github.com/rqlite/rqlite/v10/monitor"
 	"github.com/rqlite/rqlite/v10/proxy"
 	"github.com/rqlite/rqlite/v10/queue"
 	"github.com/rqlite/rqlite/v10/store"
@@ -98,6 +100,27 @@ func Test_ResponseJSONMarshal(t *testing.T) {
 	}
 	if exp, got := `{"results":[{"columns":["id","name"],"types":["int","string"],"values":[["fiona",5]]}]}`, string(b); exp != got {
 		t.Fatalf("Incorrect marshal, exp: %s, got: %s", exp, got)
+	}
+}
+
+func Test_ExpvarStatsSnapshot(t *testing.T) {
+	before, err := ExpvarStats()
+	if err != nil {
+		t.Fatal(err)
+	}
+	queries, ok := before[numQueries].(int64)
+	if !ok {
+		t.Fatalf("expected an integer query counter, got %T", before[numQueries])
+	}
+	stats.Add(numQueries, 1)
+	defer stats.Add(numQueries, -1)
+
+	after, err := ExpvarStats()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if before[numQueries] != queries || after[numQueries] != queries+1 {
+		t.Fatalf("query counter before %v, after %v, want %d then %d", before[numQueries], after[numQueries], queries, queries+1)
 	}
 }
 
@@ -470,6 +493,8 @@ func Test_401Routes_NoBasicAuth(t *testing.T) {
 		"/readyz",
 		"/licenses",
 		"/debug/vars",
+		"/metrics/history",
+		"/metrics/metadata",
 		"/debug/pprof/cmdline",
 		"/debug/pprof/profile",
 		"/debug/pprof/symbol",
@@ -513,6 +538,8 @@ func Test_401Routes_BasicAuthBadPassword(t *testing.T) {
 		"/reap",
 		"/readyz",
 		"/debug/vars",
+		"/metrics/history",
+		"/metrics/metadata",
 		"/debug/pprof/cmdline",
 		"/debug/pprof/profile",
 		"/debug/pprof/symbol",
@@ -565,6 +592,8 @@ func Test_401Routes_BasicAuthBadPerm(t *testing.T) {
 		"/reap",
 		"/readyz",
 		"/debug/vars",
+		"/metrics/history",
+		"/metrics/metadata",
 		"/debug/pprof/cmdline",
 		"/debug/pprof/profile",
 		"/debug/pprof/symbol",
@@ -1386,6 +1415,208 @@ func Test_getSubJSON_RejectsTrailingData(t *testing.T) {
 		if _, err := getSubJSON([]byte(input), "store"); err == nil {
 			t.Fatalf("expected error for %q", input)
 		}
+	}
+}
+
+func Test_MetricsRequestCounters(t *testing.T) {
+	s := New("", nil, nil, nil, nil)
+	s.History = &mockHistoryReader{nodeID: "node-1"}
+	for _, tc := range []struct{ path, counter string }{
+		{"/metrics/history", numMetricsHistory},
+		{"/metrics/metadata", numMetricsMetadata},
+	} {
+		before, err := ExpvarStats()
+		if err != nil {
+			t.Fatal(err)
+		}
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, httptest.NewRequest(http.MethodGet, tc.path, nil))
+		if w.Code != http.StatusOK {
+			t.Fatalf("%s returned %d", tc.path, w.Code)
+		}
+		after, err := ExpvarStats()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, key := range []string{numMetricsHistory, numMetricsMetadata} {
+			want := before[key].(int64)
+			if key == tc.counter {
+				want++
+			}
+			if after[key] != want {
+				t.Errorf("after %s, %s = %v, want %d", tc.path, key, after[key], want)
+			}
+		}
+	}
+}
+
+func Test_MetricsMetadata(t *testing.T) {
+	s := New("", nil, nil, nil, &mockCredentialStore{aaFunc: func(_, _, perm string) bool {
+		return perm == auth.PermStatus
+	}})
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/metrics/metadata?pretty", nil))
+	if w.Code != http.StatusOK || w.Header().Get("Content-Type") != "application/json; charset=utf-8" {
+		t.Fatalf("unexpected metadata response: %d %v", w.Code, w.Header())
+	}
+	var defs map[string]monitor.Definition
+	if err := json.Unmarshal(w.Body.Bytes(), &defs); err != nil {
+		t.Fatal(err)
+	}
+	for source, fields := range map[string]map[string]monitor.Definition{
+		"http":    MetricDefinitions(),
+		"db":      db.MetricDefinitions(),
+		"store":   store.MetricDefinitions(),
+		"raft":    store.RaftMetricDefinitions(),
+		"runtime": monitor.RuntimeMetricDefinitions(),
+	} {
+		for field, want := range fields {
+			path := source + "." + field
+			if got, ok := defs[path]; !ok || got != want {
+				t.Errorf("metadata for %s = %+v, want %+v", path, got, want)
+			}
+		}
+	}
+	for path, want := range map[string]monitor.Definition{
+		"http.queries":                {Type: "counter"},
+		"http.num_metrics_history":    {Type: "counter"},
+		"http.num_metrics_metadata":   {Type: "counter"},
+		"db.checkpoint_duration_ms":   {Type: "gauge", Unit: "ms"},
+		"store.fsm_apply_duration_us": {Type: "gauge", Unit: "us"},
+		"raft.role":                   {Type: "info"},
+		"raft.term":                   {Type: "gauge"},
+		"raft.commit_index":           {Type: "gauge"},
+		"raft.applied_index":          {Type: "gauge"},
+		"runtime.memstats.TotalAlloc": {Type: "counter", Unit: "By"},
+		"runtime.memstats.HeapAlloc":  {Type: "gauge", Unit: "By"},
+	} {
+		d := defs[path]
+		if d.Type != want.Type || d.Unit != want.Unit || d.Description == "" {
+			t.Errorf("unexpected definition for %s: %+v", path, d)
+		}
+	}
+	for source, stats := range map[string]func() (map[string]any, error){
+		"http": ExpvarStats, "db": db.ExpvarStats, "store": store.ExpvarStats,
+	} {
+		values, err := stats()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for key := range values {
+			if _, ok := defs[source+"."+key]; !ok {
+				t.Errorf("missing metadata for %s.%s", source, key)
+			}
+		}
+	}
+	w = httptest.NewRecorder()
+	s.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/metrics/metadata", nil))
+	if w.Code != http.StatusMethodNotAllowed {
+		t.Errorf("POST returned %d", w.Code)
+	}
+}
+
+func checkMetricsHistory(t *testing.T, body []byte, start time.Time, id, interval, values string) {
+	t.Helper()
+	end := time.Now()
+	var response struct {
+		ID                 string          `json:"id"`
+		Time               time.Time       `json:"time"`
+		CollectionInterval string          `json:"collection_interval"`
+		Values             json.RawMessage `json:"values"`
+	}
+	if err := json.Unmarshal(body, &response); err != nil {
+		t.Fatal(err)
+	}
+	if response.Time.Location() != time.UTC || response.Time.Before(start) || response.Time.After(end) {
+		t.Errorf("expected UTC response time between %v and %v, got %v", start, end, response.Time)
+	}
+	if response.CollectionInterval != interval {
+		t.Errorf("collection_interval = %q, want %q", response.CollectionInterval, interval)
+	}
+	if response.ID != id || string(response.Values) != values {
+		t.Errorf("got %s, want node %q with values %s", body, id, values)
+	}
+}
+
+func Test_MetricsHistory(t *testing.T) {
+	t1 := time.Date(2026, 12, 12, 12, 0, 0, 123, time.UTC)
+	t2 := t1.Add(10 * time.Second)
+	first := monitor.Sample{Timestamp: t1, Values: map[string]map[string]any{"http": {"queries": int64(9007199254740993)}}}
+	second := monitor.Sample{Timestamp: t2, Values: map[string]map[string]any{}, Errors: map[string]string{"http": "unavailable"}}
+	cred := &mockCredentialStore{aaFunc: func(user, pass, perm string) bool {
+		return user == "reader" && pass == "pass" && perm == auth.PermStatus
+	}}
+	s := New("", nil, nil, nil, cred)
+	s.History = &mockHistoryReader{
+		nodeID:   "node-2",
+		interval: 1500 * time.Millisecond,
+		samples:  []monitor.Sample{first, second},
+		lookup: func(at time.Time) (monitor.Sample, bool) {
+			want := t1.Add(time.Second)
+			if !at.Equal(want) {
+				t.Fatalf("history lookup time = %v, want %v", at, want)
+			}
+			return first, true
+		},
+	}
+	const firstJSON = `{"timestamp":"2026-12-12T12:00:00.000000123Z","values":{"http":{"queries":9007199254740993}}}`
+	const secondJSON = `{"timestamp":"2026-12-12T12:00:10.000000123Z","values":{},"errors":{"http":"unavailable"}}`
+	query := url.Values{"at": {"2026-12-12T13:00:01.000000123+01:00"}}
+	for _, tc := range []struct{ path, want string }{
+		{"/metrics/history", "[" + firstJSON + "," + secondJSON + "]"},
+		{"/metrics/history?" + query.Encode(), "[" + firstJSON + "]"},
+	} {
+		req := httptest.NewRequest(http.MethodGet, tc.path, nil)
+		req.SetBasicAuth("reader", "pass")
+		w := httptest.NewRecorder()
+		start := time.Now()
+		s.ServeHTTP(w, req)
+		if w.Code != http.StatusOK {
+			t.Fatalf("%s returned %d %s", tc.path, w.Code, w.Body)
+		}
+		checkMetricsHistory(t, w.Body.Bytes(), start, "node-2", "1.5s", tc.want)
+		if ct := w.Header().Get("Content-Type"); ct != "application/json; charset=utf-8" {
+			t.Errorf("Content-Type = %q", ct)
+		}
+	}
+}
+
+func Test_MetricsHistoryEmptyAndErrors(t *testing.T) {
+	empty := &mockHistoryReader{
+		nodeID:   "node-1",
+		interval: monitor.DefaultInterval,
+		samples:  []monitor.Sample{},
+		lookup:   func(time.Time) (monitor.Sample, bool) { return monitor.Sample{}, false },
+	}
+	for _, tc := range []struct {
+		name   string
+		method string
+		path   string
+		reader HistoryReader
+		status int
+	}{
+		{"empty", http.MethodGet, "/metrics/history", empty, http.StatusOK},
+		{"nil slice", http.MethodGet, "/metrics/history", &mockHistoryReader{nodeID: "node-1", interval: monitor.DefaultInterval}, http.StatusOK},
+		{"reserved parent path", http.MethodGet, "/metrics", empty, http.StatusNotFound},
+		{"no matching sample", http.MethodGet, "/metrics/history?at=2026-12-12T00:00:00Z", empty, http.StatusNotFound},
+		{"empty timestamp", http.MethodGet, "/metrics/history?at=", empty, http.StatusBadRequest},
+		{"bad timestamp", http.MethodGet, "/metrics/history?at=yesterday", empty, http.StatusBadRequest},
+		{"wrong method", http.MethodPost, "/metrics/history", empty, http.StatusMethodNotAllowed},
+		{"unavailable", http.MethodGet, "/metrics/history", nil, http.StatusServiceUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := New("", nil, nil, nil, nil)
+			s.History = tc.reader
+			w := httptest.NewRecorder()
+			start := time.Now()
+			s.ServeHTTP(w, httptest.NewRequest(tc.method, tc.path, nil))
+			if w.Code != tc.status {
+				t.Fatalf("got %d %s, want %d", w.Code, w.Body, tc.status)
+			}
+			if tc.status == http.StatusOK {
+				checkMetricsHistory(t, w.Body.Bytes(), start, "node-1", "10s", "[]")
+			}
+		})
 	}
 }
 
@@ -4105,6 +4336,29 @@ func (m *mockCredentialStore) AA(username, password, perm string) bool {
 
 func (m *mockClusterService) Stats() (map[string]any, error) {
 	return nil, nil
+}
+
+type mockHistoryReader struct {
+	nodeID   string
+	interval time.Duration
+	samples  []monitor.Sample
+	lookup   func(time.Time) (monitor.Sample, bool)
+}
+
+func (m *mockHistoryReader) NodeID() string {
+	return m.nodeID
+}
+
+func (m *mockHistoryReader) Interval() time.Duration {
+	return m.interval
+}
+
+func (m *mockHistoryReader) All() []monitor.Sample {
+	return m.samples
+}
+
+func (m *mockHistoryReader) AtOrBefore(at time.Time) (monitor.Sample, bool) {
+	return m.lookup(at)
 }
 
 type mockStatusReporter struct {

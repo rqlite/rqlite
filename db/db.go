@@ -21,8 +21,10 @@ import (
 	"github.com/rqlite/go-sqlite3"
 	command "github.com/rqlite/rqlite/v10/command/proto"
 	"github.com/rqlite/rqlite/v10/db/humanize"
+	"github.com/rqlite/rqlite/v10/internal/expvarutil"
 	"github.com/rqlite/rqlite/v10/internal/fsutil"
 	"github.com/rqlite/rqlite/v10/internal/rsum"
+	"github.com/rqlite/rqlite/v10/monitor"
 )
 
 const (
@@ -130,6 +132,7 @@ var stats *expvar.Map
 func init() {
 	DBVersion, _, _ = sqlite3.Version()
 	stats = expvar.NewMap("db")
+	monitor.RegisterDefinitions("db", MetricDefinitions())
 	ResetStats()
 }
 
@@ -137,42 +140,56 @@ func recordDuration(stat string, startT time.Time) {
 	stats.Get(stat).(*expvar.Int).Set(time.Since(startT).Milliseconds())
 }
 
+// ExpvarStats returns a point-in-time copy of the database expvar metrics.
+func ExpvarStats() (map[string]any, error) {
+	return expvarutil.Numbers(stats), nil
+}
+
+// MetricDefinitions returns the definitions keyed by the field names in ExpvarStats.
+func MetricDefinitions() map[string]monitor.Definition {
+	return map[string]monitor.Definition{
+		openDuration:                 {Type: monitor.Gauge, Unit: "ms", Description: "Duration of the most recent database open."},
+		numCheckpoints:               {Type: monitor.Counter, Description: "Database checkpoint calls that returned without an error."},
+		numCheckpointErrors:          {Type: monitor.Counter, Description: "Database checkpoint calls that returned an error."},
+		numCheckpointedMoves:         {Type: monitor.Counter, Description: "Sum of checkpointed frame counts reported by SQLite, including previously checkpointed frames."},
+		checkpointDuration:           {Type: monitor.Gauge, Unit: "ms", Description: "Duration of the last database checkpoint call that returned without an error."},
+		createCompactedWALDuration:   {Type: monitor.Gauge, Unit: "ms", Description: "Duration of the most recent successful WAL compaction."},
+		preCompactWALSize:            {Type: monitor.Gauge, Unit: "By", Description: "Size of the source WAL at the most recent checkpoint manager size check."},
+		compactedWALSize:             {Type: monitor.Gauge, Unit: "By", Description: "Bytes written in the most recent WAL compaction."},
+		numCheckpointTotal:           {Type: monitor.Counter, Description: "Calls to the WAL checkpoint manager."},
+		numCheckpointBusyErrors:      {Type: monitor.Counter, Description: "Busy checkpoints where the checkpoint manager could not use the WAL."},
+		numCheckpointInvariantErrors: {Type: monitor.Counter, Description: "Checkpoint results inconsistent with the checkpoint manager's expected WAL state."},
+		numCheckpointPartial:         {Type: monitor.Counter, Description: "Checkpoints where frames were copied but the manager had to track the untruncated WAL."},
+		numCheckpointWALTruncated:    {Type: monitor.Counter, Description: "Checkpoint manager operations that wrote a compacted WAL and truncated the source WAL."},
+		numExecutions:                {Type: monitor.Counter, Description: "Statements submitted to the database execute path."},
+		numExecutionErrors:           {Type: monitor.Counter, Description: "Errors during SQL statement execution on the execute path."},
+		numExecutionsForceQueries:    {Type: monitor.Counter, Description: "Executed statements explicitly forced through the query path to return rows."},
+		numQueries:                   {Type: monitor.Counter, Description: "Statements submitted to the database query path, including internal queries."},
+		numQueryErrors:               {Type: monitor.Counter, Description: "Errors recorded while running database queries."},
+		numRequests:                  {Type: monitor.Counter, Description: "Statements submitted to the unified database request path."},
+		numETx:                       {Type: monitor.Counter, Description: "Database execute requests that requested a transaction."},
+		numQTx:                       {Type: monitor.Counter, Description: "Database query requests that requested a transaction."},
+		numRTx:                       {Type: monitor.Counter, Description: "Unified database requests that requested a transaction."},
+		numBackupStepErrors:          {Type: monitor.Counter, Description: "Errors reported by SQLite backup steps."},
+		numBackupStepDones:           {Type: monitor.Counter, Description: "SQLite backup steps that reported completion."},
+		numBackupSleeps:              {Type: monitor.Counter, Description: "Waits between steps of SQLite online backups."},
+		numPreupdates:                {Type: monitor.Counter, Description: "SQLite preupdate hook invocations."},
+		numPreupdatesErrors:          {Type: monitor.Counter, Description: "Errors constructing changes from SQLite preupdate events."},
+		numPreupdatesCBErrors:        {Type: monitor.Counter, Description: "Errors returned by registered preupdate callbacks."},
+		numUpdateHooks:               {Type: monitor.Counter, Description: "SQLite update hook invocations."},
+		numUpdateHooksCBErrors:       {Type: monitor.Counter, Description: "Errors returned by registered update callbacks."},
+		numUpdateHooksErrors:         {Type: monitor.Counter, Description: "Errors constructing changes from SQLite update events."},
+		numCommitHooks:               {Type: monitor.Counter, Description: "SQLite commit hook invocations."},
+		cdcDroppedEvents:             {Type: monitor.Counter, Description: "Reserved database counter for dropped change events."},
+	}
+}
+
 // ResetStats resets the expvar stats for this module. Mostly for test purposes.
 func ResetStats() {
 	stats.Init()
-	stats.Add(openDuration, 0)
-	stats.Add(numCheckpoints, 0)
-	stats.Add(numCheckpointErrors, 0)
-	stats.Add(numCheckpointedMoves, 0)
-	stats.Add(checkpointDuration, 0)
-	stats.Add(createCompactedWALDuration, 0)
-	stats.Add(preCompactWALSize, 0)
-	stats.Add(compactedWALSize, 0)
-	stats.Add(numCheckpointTotal, 0)
-	stats.Add(numCheckpointBusyErrors, 0)
-	stats.Add(numCheckpointInvariantErrors, 0)
-	stats.Add(numCheckpointPartial, 0)
-	stats.Add(numCheckpointWALTruncated, 0)
-	stats.Add(numExecutions, 0)
-	stats.Add(numExecutionErrors, 0)
-	stats.Add(numExecutionsForceQueries, 0)
-	stats.Add(numQueries, 0)
-	stats.Add(numQueryErrors, 0)
-	stats.Add(numRequests, 0)
-	stats.Add(numETx, 0)
-	stats.Add(numQTx, 0)
-	stats.Add(numRTx, 0)
-	stats.Add(numBackupStepErrors, 0)
-	stats.Add(numBackupStepDones, 0)
-	stats.Add(numBackupSleeps, 0)
-	stats.Add(numPreupdates, 0)
-	stats.Add(numPreupdatesErrors, 0)
-	stats.Add(numPreupdatesCBErrors, 0)
-	stats.Add(numUpdateHooks, 0)
-	stats.Add(numUpdateHooksCBErrors, 0)
-	stats.Add(numUpdateHooksErrors, 0)
-	stats.Add(numCommitHooks, 0)
-	stats.Add(cdcDroppedEvents, 0)
+	for key := range MetricDefinitions() {
+		stats.Add(key, 0)
+	}
 }
 
 // Config describes how a database is opened: one connection policy for the
@@ -574,7 +591,8 @@ func (db *DB) CheckpointTruncateWithTimeout(dur time.Duration) (err error) {
 	if !meta.Success() {
 		return fmt.Errorf("checkpoint did not complete within %s", dur)
 	}
-	stats.Add(numCheckpointedMoves, int64(meta.Moved))
+	// SQLite reports -1 when there is no WAL to checkpoint.
+	stats.Add(numCheckpointedMoves, int64(max(meta.Moved, 0)))
 	return nil
 }
 
@@ -636,7 +654,8 @@ func (db *DB) CheckpointWithTimeout(mode CheckpointMode, dur time.Duration) (met
 	if err != nil {
 		return nil, fmt.Errorf("error checkpointing WAL: %s", err.Error())
 	}
-	stats.Add(numCheckpointedMoves, int64(meta.Moved))
+	// SQLite reports -1 when there is no WAL to checkpoint.
+	stats.Add(numCheckpointedMoves, int64(max(meta.Moved, 0)))
 	return meta, nil
 }
 
