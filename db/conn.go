@@ -740,11 +740,14 @@ func (c *Conn) Dump(w io.Writer, tableNames ...string) (n int, retErr error) {
 		var values []string
 		for _, vv := range r[0].Values {
 			col := strings.ReplaceAll(vv.Parameters[1].GetS(), `"`, `""`)
-			// SQLite's quote() truncates TEXT at the first NUL. Quote the bytes
-			// in that case and restore the original storage class on load.
+			// quote() truncates TEXT at NUL, and casting bytes back to TEXT
+			// depends on the database encoding. Double quotes within the SQL
+			// literal and encode ~ as ~1 before substituting ~0 for NUL below.
+			// Restore in reverse order, e.g. 'a~10~0b' becomes 'a~0<NUL>b'.
 			values = append(values, fmt.Sprintf(`'||CASE
 				WHEN typeof("%[1]s") = 'text' AND instr("%[1]s", char(0))
-				THEN 'CAST(' || quote(CAST("%[1]s" AS BLOB)) || ' AS TEXT)'
+				THEN 'replace(replace(''' || replace(replace("%[1]s", char(39), char(39,39)), '~', '~1')
+					|| ''',''~0'',char(0)),''~1'',''~'')'
 				ELSE quote("%[1]s") END||'`, col))
 		}
 
@@ -758,7 +761,8 @@ func (c *Conn) Dump(w io.Writer, tableNames ...string) (n int, retErr error) {
 			return 0, err
 		}
 		for _, x := range r[0].Values {
-			y := fmt.Sprintf("%s;\n", x.Parameters[0].GetS())
+			// Only the escaped TEXT above can contain a literal NUL.
+			y := strings.ReplaceAll(x.Parameters[0].GetS(), "\x00", "~0") + ";\n"
 			if _, err := cw.Write([]byte(y)); err != nil {
 				return 0, err
 			}

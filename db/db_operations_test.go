@@ -1329,29 +1329,38 @@ func Test_DumpQuotedIdentifiers(t *testing.T) {
 	}
 }
 
-// A TEXT value can contain NUL bytes. Compare the storage class as well as
-// the bytes so a dump that restores the value as a BLOB also fails this test.
+// Test_DumpTextWithNUL checks that an SQL dump preserves TEXT and BLOB
+// values even when the destination uses a different database encoding.
 func Test_DumpTextWithNUL(t *testing.T) {
-	src, _ := mustCreateOnDiskDatabaseWAL(t)
-	defer src.Close()
-	mustExecute(src, `CREATE TABLE t(v)`)
-	mustExecute(src, `INSERT INTO t VALUES
-		('a' || char(0) || 'b''c'),
-		(char(0) || '한글' || char(0)),
-		(X'610062'), ('ordinary'), (NULL)`)
+	for _, encoding := range []string{"UTF-8", "UTF-16le", "UTF-16be"} {
+		t.Run(encoding, func(t *testing.T) {
+			src, _ := mustCreateOnDiskDatabaseWAL(t)
+			defer src.Close()
+			mustExecute(src, "PRAGMA encoding = '"+encoding+"'")
+			mustExecute(src, "CREATE TABLE t(v)")
+			if got := mustQuery(src, "PRAGMA encoding")[0].Values[0].Parameters[0].GetS(); got != encoding {
+				t.Fatalf("database encoding = %q, want %q", got, encoding)
+			}
+			mustExecute(src, `INSERT INTO t VALUES
+				('a' || char(0) || 'b''c'),
+				(char(0) || '한글' || char(0)),
+				('~0~1~' || char(0,0) || '~0'),
+				(X'610062'), ('ordinary'), (NULL)`)
 
-	var dump bytes.Buffer
-	if _, err := src.Dump(&dump); err != nil {
-		t.Fatal(err)
-	}
-	dst, _ := mustCreateOnDiskDatabaseWAL(t)
-	defer dst.Close()
-	mustExecute(dst, dump.String())
+			var dump bytes.Buffer
+			if _, err := src.Dump(&dump); err != nil {
+				t.Fatal(err)
+			}
+			dst, _ := mustCreateOnDiskDatabaseWAL(t)
+			defer dst.Close()
+			mustExecute(dst, dump.String())
 
-	const query = `SELECT typeof(v), hex(v) FROM t ORDER BY 1, 2`
-	want := asJSON(mustQuery(src, query))
-	if got := asJSON(mustQuery(dst, query)); got != want {
-		t.Fatalf("restored rows: %s, want %s\ndump:\n%s", got, want, dump.String())
+			const query = `SELECT typeof(v), v FROM t ORDER BY rowid`
+			want := asJSON(mustQuery(src, query))
+			if got := asJSON(mustQuery(dst, query)); got != want {
+				t.Fatalf("restored rows: %s, want %s\ndump:\n%s", got, want, dump.String())
+			}
+		})
 	}
 }
 
