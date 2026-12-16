@@ -430,7 +430,7 @@ func Test_MultiNode_AutoOptimize(t *testing.T) {
 
 	// With no candidates another check must not append a Raft entry.
 	idx = s1.DBAppliedIndex()
-	if err := s1.Optimize(DefaultAnalyzeLimit); err != nil {
+	if _, err := s1.Optimize(DefaultAnalyzeLimit); err != nil {
 		t.Fatal(err)
 	}
 	if got := s1.DBAppliedIndex(); got != idx {
@@ -512,7 +512,7 @@ func Test_MultiNode_AutoOptimize_NoDivergence(t *testing.T) {
 	)
 
 	// Trigger auto-optimization on the leader once both nodes have the same source data.
-	if err := leader.Optimize(DefaultAnalyzeLimit); err != nil {
+	if _, err := leader.Optimize(DefaultAnalyzeLimit); err != nil {
 		t.Fatal(err)
 	}
 

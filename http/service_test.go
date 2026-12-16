@@ -585,32 +585,34 @@ func Test_401Routes_BasicAuthBadPerm(t *testing.T) {
 	}
 }
 
-// Test_Optimize verifies the limit passed to the Store and the HTTP response
-// for malformed requests and Store errors.
+// Test_Optimize checks the requested limit, the table count returned on success,
+// and the response to malformed requests and Store errors.
 func Test_Optimize(t *testing.T) {
 	for _, tc := range []struct {
 		name       string
 		query      string
+		tables     int
 		storeErr   error
 		wantStatus int
 		wantLimits []int64
 	}{
-		{"default", "", nil, http.StatusOK, []int64{store.DefaultAnalyzeLimit}},
-		{"custom", "?limit=123", nil, http.StatusOK, []int64{123}},
-		{"full", "?limit=0", nil, http.StatusOK, []int64{0}},
-		{"invalid", "?limit=xyz", nil, http.StatusBadRequest, nil},
-		{"invalid limit", "?limit=-1", store.ErrInvalidAnalyzeLimit, http.StatusBadRequest, []int64{-1}},
-		{"not ready", "", store.ErrNotReady, http.StatusServiceUnavailable, []int64{store.DefaultAnalyzeLimit}},
-		{"follower", "", store.ErrNotLeader, http.StatusServiceUnavailable, []int64{store.DefaultAnalyzeLimit}},
-		{"redirect", "?redirect&limit=7", store.ErrNotLeader, http.StatusMovedPermanently, []int64{7}},
-		{"failed", "", errors.New("analysis failed"), http.StatusInternalServerError, []int64{store.DefaultAnalyzeLimit}},
+		{"default", "", 3, nil, http.StatusOK, []int64{store.DefaultAnalyzeLimit}},
+		{"custom", "?limit=123", 1, nil, http.StatusOK, []int64{123}},
+		{"full", "?limit=0", 2, nil, http.StatusOK, []int64{0}},
+		{"no-op", "", 0, nil, http.StatusOK, []int64{store.DefaultAnalyzeLimit}},
+		{"invalid", "?limit=xyz", 0, nil, http.StatusBadRequest, nil},
+		{"invalid limit", "?limit=-1", 0, store.ErrInvalidAnalyzeLimit, http.StatusBadRequest, []int64{-1}},
+		{"not ready", "", 0, store.ErrNotReady, http.StatusServiceUnavailable, []int64{store.DefaultAnalyzeLimit}},
+		{"follower", "", 0, store.ErrNotLeader, http.StatusServiceUnavailable, []int64{store.DefaultAnalyzeLimit}},
+		{"redirect", "?redirect&limit=7", 0, store.ErrNotLeader, http.StatusMovedPermanently, []int64{7}},
+		{"failed", "", 0, errors.New("analysis failed"), http.StatusInternalServerError, []int64{store.DefaultAnalyzeLimit}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var limits []int64
 			m := &MockStore{leaderAddr: "leader:4002"}
-			m.optimizeFn = func(limit int64) error {
+			m.optimizeFn = func(limit int64) (int, error) {
 				limits = append(limits, limit)
-				return tc.storeErr
+				return tc.tables, tc.storeErr
 			}
 			c := &mockClusterService{apiAddr: "http://leader:4001"}
 			s := New("127.0.0.1:0", m, c, proxy.New(m, c), nil)
@@ -623,6 +625,17 @@ func Test_Optimize(t *testing.T) {
 			}
 			if !slices.Equal(limits, tc.wantLimits) {
 				t.Fatalf("Optimize called with %v, want %v", limits, tc.wantLimits)
+			}
+			if w.Code == http.StatusOK {
+				if got := w.Header().Get("Content-Type"); got != "application/json; charset=utf-8" {
+					t.Fatalf("unexpected content type %q", got)
+				}
+				want := fmt.Sprintf(`{"tables_optimized":%d}`, tc.tables)
+				if got := strings.TrimSpace(w.Body.String()); got != want {
+					t.Fatalf("got %s, want %s", got, want)
+				}
+			} else if strings.Contains(w.Body.String(), "tables_optimized") {
+				t.Fatalf("unexpected count on unsuccessful request: %s", w.Body.String())
 			}
 			if w.Code == http.StatusMovedPermanently && w.Header().Get("Location") != c.apiAddr+path {
 				t.Fatalf("unexpected redirect to %q", w.Header().Get("Location"))
@@ -3847,7 +3860,7 @@ type MockStore struct {
 	requestFn   func(eqr *command.ExecuteQueryRequest) ([]*command.ExecuteQueryResponse, uint64, uint64, error)
 	backupFn    func(br *command.BackupRequest, dst io.Writer) (int, error)
 	loadFn      func(lr *command.LoadRequest) error
-	optimizeFn  func(limit int64) error
+	optimizeFn  func(limit int64) (int, error)
 	snapshotFn  func(n uint64) error
 	reapFn      func() (int, int, error)
 	readFromFn  func(r io.Reader) (int64, error)
@@ -3953,11 +3966,11 @@ func (m *MockStore) Load(ctx context.Context, lr *command.LoadRequest) error {
 	return nil
 }
 
-func (m *MockStore) Optimize(limit int64) error {
+func (m *MockStore) Optimize(limit int64) (int, error) {
 	if m.optimizeFn != nil {
 		return m.optimizeFn(limit)
 	}
-	return nil
+	return 0, nil
 }
 
 func (m *MockStore) Snapshot(n uint64) error {

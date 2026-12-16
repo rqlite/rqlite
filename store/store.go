@@ -3085,26 +3085,26 @@ func (s *Store) observe() (closeCh, doneCh chan struct{}) {
 	return closeCh, doneCh
 }
 
-// Optimize updates query planner statistics for tables recommended by SQLite.
+// Optimize updates query planner statistics for tables recommended by SQLite
+// and returns the number of tables analyzed, or zero if none needed analysis.
 // The leader replicates the analysis through Raft so every node analyzes the
 // same tables at the same log index. The limit is the approximate number of
 // entries to scan per index. Zero requests a full scan of each selected index.
-func (s *Store) Optimize(limit int64) error {
+func (s *Store) Optimize(limit int64) (int, error) {
 	if !s.open.Is() {
-		return ErrNotOpen
+		return 0, ErrNotOpen
 	}
 	if !s.IsLeader() {
-		return ErrNotLeader
+		return 0, ErrNotLeader
 	}
 	if !s.Ready() {
-		return ErrNotReady
+		return 0, ErrNotReady
 	}
 	// Check SQLite's range before converting to int on 32-bit platforms.
 	if limit < 0 || limit > math.MaxInt32 {
-		return fmt.Errorf("%w: %d", ErrInvalidAnalyzeLimit, limit)
+		return 0, fmt.Errorf("%w: %d", ErrInvalidAnalyzeLimit, limit)
 	}
-	_, err := s.optimize(int(limit))
-	return err
+	return s.optimize(int(limit))
 }
 
 // Snapshot performs a snapshot, leaving n trailing logs behind. If n

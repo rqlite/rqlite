@@ -59,8 +59,8 @@ type Store interface {
 	// Stats returns stats on the Store.
 	Stats() (map[string]any, error)
 
-	// Optimize updates query planner statistics through Raft.
-	Optimize(limit int64) error
+	// Optimize updates query planner statistics through Raft and returns the number of tables analyzed.
+	Optimize(limit int64) (int, error)
 
 	// Snapshot triggers a Raft Snapshot and Log Truncation.
 	Snapshot(n uint64) error
@@ -1011,7 +1011,7 @@ func (s *Service) handleOptimize(w http.ResponseWriter, r *http.Request, qp Quer
 		return
 	}
 
-	err := s.store.Optimize(qp.Limit(store.DefaultAnalyzeLimit))
+	n, err := s.store.Optimize(qp.Limit(store.DefaultAnalyzeLimit))
 	if err != nil {
 		if errors.Is(err, store.ErrNotLeader) && s.DoRedirect(w, r, qp) {
 			return
@@ -1024,6 +1024,12 @@ func (s *Service) handleOptimize(w http.ResponseWriter, r *http.Request, qp Quer
 			status = http.StatusServiceUnavailable
 		}
 		http.Error(w, err.Error(), status)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	if err := json.NewEncoder(w).Encode(map[string]int{"tables_optimized": n}); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
 	}
 }
 
