@@ -255,6 +255,7 @@ const (
 
 func init() {
 	stats = expvar.NewMap("http")
+	monitor.RegisterDefinitions("http", MetricDefinitions())
 	ResetStats()
 }
 
@@ -266,40 +267,9 @@ func ExpvarStats() (map[string]any, error) {
 // ResetStats resets the expvar stats for this module. Mostly for test purposes.
 func ResetStats() {
 	stats.Init()
-	stats.Add(numLeaderNotFound, 0)
-	stats.Add(numUI, 0)
-	stats.Add(numExecutions, 0)
-	stats.Add(numExecuteStmtsRx, 0)
-	stats.Add(numQueuedExecutions, 0)
-	stats.Add(numQueuedExecutionsOK, 0)
-	stats.Add(numQueuedExecutionsStmtsRx, 0)
-	stats.Add(numQueuedExecutionsStmtsTx, 0)
-	stats.Add(numQueuedExecutionsNoLeader, 0)
-	stats.Add(numQueuedExecutionsNotLeader, 0)
-	stats.Add(numQueuedExecutionsLeadershipLost, 0)
-	stats.Add(numQueuedExecutionsUnknownError, 0)
-	stats.Add(numQueuedExecutionsFailed, 0)
-	stats.Add(numQueuedExecutionsRetryLimited, 0)
-	stats.Add(numQueuedExecutionsWait, 0)
-	stats.Add(numQueuedExecutionsWaitTimeout, 0)
-	stats.Add(numQueries, 0)
-	stats.Add(numQueryStmtsRx, 0)
-	stats.Add(numRequests, 0)
-	stats.Add(numRequestStmtsRx, 0)
-	stats.Add(numReadyz, 0)
-	stats.Add(numStatus, 0)
-	stats.Add(numMetricsHistory, 0)
-	stats.Add(numMetricsMetadata, 0)
-	stats.Add(numBackups, 0)
-	stats.Add(numLoad, 0)
-	stats.Add(numBoot, 0)
-	stats.Add(numSnapshots, 0)
-	stats.Add(numOptimizes, 0)
-	stats.Add(numReaps, 0)
-	stats.Add(numSQLAnalyze, 0)
-	stats.Add(numAuthOK, 0)
-	stats.Add(numAuthFail, 0)
-	stats.Add(numTLSCertFetched, 0)
+	for key := range MetricDefinitions() {
+		stats.Add(key, 0)
+	}
 }
 
 // Service provides HTTP service.

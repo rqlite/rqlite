@@ -24,6 +24,7 @@ import (
 	"github.com/rqlite/rqlite/v10/internal/expvarutil"
 	"github.com/rqlite/rqlite/v10/internal/fsutil"
 	"github.com/rqlite/rqlite/v10/internal/rsum"
+	"github.com/rqlite/rqlite/v10/monitor"
 )
 
 const (
@@ -131,6 +132,7 @@ var stats *expvar.Map
 func init() {
 	DBVersion, _, _ = sqlite3.Version()
 	stats = expvar.NewMap("db")
+	monitor.RegisterDefinitions("db", MetricDefinitions())
 	ResetStats()
 }
 
@@ -146,39 +148,9 @@ func ExpvarStats() (map[string]any, error) {
 // ResetStats resets the expvar stats for this module. Mostly for test purposes.
 func ResetStats() {
 	stats.Init()
-	stats.Add(openDuration, 0)
-	stats.Add(numCheckpoints, 0)
-	stats.Add(numCheckpointErrors, 0)
-	stats.Add(numCheckpointedMoves, 0)
-	stats.Add(checkpointDuration, 0)
-	stats.Add(createCompactedWALDuration, 0)
-	stats.Add(preCompactWALSize, 0)
-	stats.Add(compactedWALSize, 0)
-	stats.Add(numCheckpointTotal, 0)
-	stats.Add(numCheckpointBusyErrors, 0)
-	stats.Add(numCheckpointInvariantErrors, 0)
-	stats.Add(numCheckpointPartial, 0)
-	stats.Add(numCheckpointWALTruncated, 0)
-	stats.Add(numExecutions, 0)
-	stats.Add(numExecutionErrors, 0)
-	stats.Add(numExecutionsForceQueries, 0)
-	stats.Add(numQueries, 0)
-	stats.Add(numQueryErrors, 0)
-	stats.Add(numRequests, 0)
-	stats.Add(numETx, 0)
-	stats.Add(numQTx, 0)
-	stats.Add(numRTx, 0)
-	stats.Add(numBackupStepErrors, 0)
-	stats.Add(numBackupStepDones, 0)
-	stats.Add(numBackupSleeps, 0)
-	stats.Add(numPreupdates, 0)
-	stats.Add(numPreupdatesErrors, 0)
-	stats.Add(numPreupdatesCBErrors, 0)
-	stats.Add(numUpdateHooks, 0)
-	stats.Add(numUpdateHooksCBErrors, 0)
-	stats.Add(numUpdateHooksErrors, 0)
-	stats.Add(numCommitHooks, 0)
-	stats.Add(cdcDroppedEvents, 0)
+	for key := range MetricDefinitions() {
+		stats.Add(key, 0)
+	}
 }
 
 // Config describes how a database is opened: one connection policy for the

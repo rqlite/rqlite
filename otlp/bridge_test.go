@@ -7,6 +7,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/rqlite/rqlite/v10/db"
 	"github.com/rqlite/rqlite/v10/monitor"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
@@ -156,18 +157,12 @@ func Test_BridgeProduce(t *testing.T) {
 }
 
 func Test_BridgeUsesHistoryDefinition(t *testing.T) {
-	// Register a published history field in this test binary's expvar registry.
-	m, ok := expvar.Get("db").(*expvar.Map)
-	if !ok {
-		m = expvar.NewMap("db")
-	}
-	m.Add("precompact_wal_size", 0)
 	sms, err := NewBridge().Produce(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
 	metric := findMetric(t, sms, "rqlite.db.precompact_wal_size")
-	d, ok := monitor.LookupDefinition("db.precompact_wal_size")
+	d, ok := db.MetricDefinitions()["precompact_wal_size"]
 	if !ok || metric.Description == "" || metric.Description != d.Description || metric.Unit != d.Unit {
 		t.Fatalf("exported metadata does not match the catalog: %+v, %+v", metric, d)
 	}

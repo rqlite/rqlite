@@ -37,6 +37,7 @@ import (
 	"github.com/rqlite/rqlite/v10/internal/random"
 	"github.com/rqlite/rqlite/v10/internal/rsum"
 	"github.com/rqlite/rqlite/v10/internal/rsync"
+	"github.com/rqlite/rqlite/v10/monitor"
 	"github.com/rqlite/rqlite/v10/snapshot"
 	rlog "github.com/rqlite/rqlite/v10/store/log"
 	"github.com/rqlite/rqlite/v10/store/throttler"
@@ -225,6 +226,8 @@ var stats *expvar.Map
 
 func init() {
 	stats = expvar.NewMap("store")
+	monitor.RegisterDefinitions("store", MetricDefinitions())
+	monitor.RegisterDefinitions("raft", RaftMetricDefinitions())
 	ResetStats()
 }
 
@@ -240,60 +243,9 @@ func ExpvarStats() (map[string]any, error) {
 // ResetStats resets the expvar stats for this module. Mostly for test purposes.
 func ResetStats() {
 	stats.Init()
-	stats.Add(numSnapshots, 0)
-	stats.Add(numSnapshotsFailed, 0)
-	stats.Add(numUserSnapshots, 0)
-	stats.Add(numUserSnapshotsFailed, 0)
-	stats.Add(numWALSnapshots, 0)
-	stats.Add(numWALSnapshotsFailed, 0)
-	stats.Add(numSnapshotsFull, 0)
-	stats.Add(numSnapshotsIncremental, 0)
-	stats.Add(numAutoVacuums, 0)
-	stats.Add(numAutoVacuumsFailed, 0)
-	stats.Add(autoVacuumDuration, 0)
-	stats.Add(numAutoOptimizes, 0)
-	stats.Add(numAutoOptimizesFailed, 0)
-	stats.Add(autoOptimizeDuration, 0)
-	stats.Add(numBoots, 0)
-	stats.Add(numBackups, 0)
-	stats.Add(numLoads, 0)
-	stats.Add(numRestores, 0)
-	stats.Add(numRestoresFailed, 0)
-	stats.Add(numRestoresStart, 0)
-	stats.Add(numRestoresStartSkipped, 0)
-	stats.Add(numRecoveries, 0)
-	stats.Add(numProviderChecks, 0)
-	stats.Add(numProviderProvides, 0)
-	stats.Add(numProviderProvidesFail, 0)
-	stats.Add(numAutoRestores, 0)
-	stats.Add(numAutoRestoresSkipped, 0)
-	stats.Add(numAutoRestoresFailed, 0)
-	stats.Add(numUncompressedCommands, 0)
-	stats.Add(numCompressedCommands, 0)
-	stats.Add(numJoins, 0)
-	stats.Add(numIgnoredJoins, 0)
-	stats.Add(numRemovedBeforeJoins, 0)
-	stats.Add(numRejectedJoins, 0)
-	stats.Add(numDemotes, 0)
-	stats.Add(numIgnoredDemotes, 0)
-	stats.Add(numPromotes, 0)
-	stats.Add(numIgnoredPromotes, 0)
-	stats.Add(numDBStatsErrors, 0)
-	stats.Add(numVerifyLeader, 0)
-	stats.Add(numVerifyLeaderFailed, 0)
-	stats.Add(verifyLeaderDuration, 0)
-	stats.Add(fsmApplyDuration, 0)
-	stats.Add(snapshotCreateDuration, 0)
-	stats.Add(snapshotSyncDuration, 0)
-	stats.Add(numSnapshotPersists, 0)
-	stats.Add(numSnapshotPersistsFailed, 0)
-	stats.Add(snapshotPersistDuration, 0)
-	stats.Add(snapshotCRC32CreateDuration, 0)
-	stats.Add(leaderChangesObserved, 0)
-	stats.Add(leaderChangesDropped, 0)
-	stats.Add(failedHeartbeatObserved, 0)
-	stats.Add(nodesReapedOK, 0)
-	stats.Add(nodesReapedFailed, 0)
+	for key := range MetricDefinitions() {
+		stats.Add(key, 0)
+	}
 }
 
 // SnapshotStore is the interface Snapshot stores must implement.

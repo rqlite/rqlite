@@ -1463,6 +1463,20 @@ func Test_MetricsMetadata(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &defs); err != nil {
 		t.Fatal(err)
 	}
+	for source, fields := range map[string]map[string]monitor.Definition{
+		"http":    MetricDefinitions(),
+		"db":      db.MetricDefinitions(),
+		"store":   store.MetricDefinitions(),
+		"raft":    store.RaftMetricDefinitions(),
+		"runtime": monitor.RuntimeMetricDefinitions(),
+	} {
+		for field, want := range fields {
+			path := source + "." + field
+			if got, ok := defs[path]; !ok || got != want {
+				t.Errorf("metadata for %s = %+v, want %+v", path, got, want)
+			}
+		}
+	}
 	for path, want := range map[string]monitor.Definition{
 		"http.queries":                {Type: "counter"},
 		"http.num_metrics_history":    {Type: "counter"},

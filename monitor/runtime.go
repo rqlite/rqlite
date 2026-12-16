@@ -44,3 +44,24 @@ func RuntimeStats() (map[string]any, error) {
 		"memstats":      mem,
 	}, nil
 }
+
+func init() {
+	RegisterDefinitions("runtime", RuntimeMetricDefinitions())
+}
+
+// RuntimeMetricDefinitions returns the definitions for the RuntimeStats fields.
+func RuntimeMetricDefinitions() map[string]Definition {
+	return map[string]Definition{
+		"GOMAXPROCS":            {Type: Gauge, Description: "Maximum number of CPUs that may execute Go code simultaneously."},
+		"memstats.HeapAlloc":    {Type: Gauge, Unit: "By", Description: "Bytes in allocated Go heap objects, including unreachable objects awaiting collection."},
+		"memstats.HeapObjects":  {Type: Gauge, Description: "Number of allocated Go heap objects."},
+		"memstats.HeapReleased": {Type: Gauge, Unit: "By", Description: "Physical memory returned to the OS from idle heap spans."},
+		"memstats.NextGC":       {Type: Gauge, Unit: "By", Description: "Target heap size for the next garbage collection."},
+		"memstats.NumGC":        {Type: Counter, Description: "Completed Go garbage collection cycles."},
+		"memstats.StackInuse":   {Type: Gauge, Unit: "By", Description: "Memory in stack spans."},
+		"memstats.Sys":          {Type: Gauge, Unit: "By", Description: "Memory obtained from the OS by the Go runtime, including reserved virtual memory."},
+		"memstats.TotalAlloc":   {Type: Counter, Unit: "By", Description: "Heap bytes allocated since process start, including objects subsequently freed."},
+		"num_cpu":               {Type: Gauge, Description: "Logical CPUs available to the Go process at startup."},
+		"num_goroutine":         {Type: Gauge, Description: "Goroutines currently in the process."},
+	}
+}
