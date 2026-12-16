@@ -36,6 +36,9 @@ func Test_NonOpenStore(t *testing.T) {
 	if err := s.Stepdown(false, ""); err != ErrNotOpen {
 		t.Fatalf("wrong error received for non-open store: %s", err)
 	}
+	if _, err := s.Optimize(DefaultAnalyzeLimit); err != ErrNotOpen {
+		t.Fatalf("Optimize on unopened store returned %v", err)
+	}
 	if s.IsLeader() {
 		t.Fatalf("store incorrectly marked as leader")
 	}
@@ -736,6 +739,79 @@ func Test_StoreReady(t *testing.T) {
 	close(ch2)
 	close(ch3)
 	testPoll(t, s.Ready, 100*time.Millisecond, 2*time.Second)
+}
+
+// Test_SingleNodeOptimize verifies that a ready leader applies the requested
+// analysis limit and leaves the Raft log alone when no tables need analysis.
+func Test_SingleNodeOptimize(t *testing.T) {
+	s, ln := mustNewStore(t)
+	defer ln.Close()
+	if err := s.Open(); err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close(true)
+	if _, err := s.Optimize(DefaultAnalyzeLimit); err != ErrNotLeader {
+		t.Fatalf("expected ErrNotLeader, got %v", err)
+	}
+
+	ready := make(chan struct{})
+	s.RegisterReadyChannel(ready)
+	if err := s.Bootstrap(NewServer(s.ID(), s.Addr(), true)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.WaitForLeader(10 * time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Optimize(DefaultAnalyzeLimit); err != ErrNotReady {
+		t.Fatalf("expected ErrNotReady, got %v", err)
+	}
+	close(ready)
+	testPoll(t, s.Ready, 10*time.Millisecond, 2*time.Second)
+	for _, limit := range []int64{-1, 1 << 32} {
+		if _, err := s.Optimize(limit); !errors.Is(err, ErrInvalidAnalyzeLimit) {
+			t.Fatalf("Optimize(%d): expected ErrInvalidAnalyzeLimit, got %v", limit, err)
+		}
+	}
+
+	// Identical keys make the sample size visible in sqlite_stat1.
+	mustExecute(t, s, []string{
+		`CREATE TABLE foo(x INTEGER)`,
+		`CREATE INDEX foo_x ON foo(x)`,
+		`INSERT INTO foo VALUES (1), (1), (1), (1), (1)`,
+	})
+	check := func(limit int64, wantTables int, want string) {
+		t.Helper()
+		n, err := s.Optimize(limit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n != wantTables {
+			t.Fatalf("Optimize(%d): analyzed %d tables, want %d", limit, n, wantTables)
+		}
+		rows, err := s.db.QueryStringStmt(`SELECT stat FROM sqlite_stat1 WHERE idx='foo_x'`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := asJSON(rows[0].Values); got != want {
+			t.Fatalf("Optimize(%d): expected %s, got %s", limit, want, asJSON(rows))
+		}
+	}
+	check(1, 1, `[["5 2"]]`)
+
+	// Count each table once, even with two indexes on foo. Zero overrides the previous limit.
+	mustExecute(t, s, []string{
+		`CREATE INDEX foo_x2 ON foo(x)`,
+		`CREATE TABLE bar(x INTEGER UNIQUE)`,
+		`INSERT INTO bar VALUES (1)`,
+	})
+	check(0, 2, `[["5 5"]]`)
+
+	// No tables need analysis now, so the count is zero and the log stays unchanged.
+	idx := s.DBAppliedIndex()
+	check(DefaultAnalyzeLimit, 0, `[["5 5"]]`)
+	if got := s.DBAppliedIndex(); got != idx {
+		t.Fatalf("no-op optimization advanced the database index from %d to %d", idx, got)
+	}
 }
 
 // Test_SingleNodeExecuteQuery tests that a Store correctly responds to a simple

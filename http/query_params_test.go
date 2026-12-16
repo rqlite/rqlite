@@ -23,6 +23,9 @@ func Test_NewQueryParams(t *testing.T) {
 		{"Invalid Timeout", "timeout=invalid", nil, true},
 		{"Invalid Retry", "retries=invalid", nil, true},
 		{"Valid Retry", "retries=4", QueryParams{"retries": "4"}, false},
+		{"Empty Limit", "limit=", nil, true},
+		{"Invalid Limit", "limit=abc", nil, true},
+		{"Overflowing Limit", "limit=9223372036854775808", nil, true},
 		{"Empty Q", "q=", nil, true},
 		{"Invalid Q", "q", nil, true},
 		{"Valid Q, no case changes", "q=SELeCT", QueryParams{"q": "SELeCT"}, false},
@@ -172,6 +175,27 @@ func Test_QueryParams_BackupFormat(t *testing.T) {
 				t.Errorf("expected %v, got %v", tc.expected, result)
 			}
 		})
+	}
+}
+
+func Test_QueryParams_Limit(t *testing.T) {
+	for _, tc := range []struct {
+		rawQuery string
+		want     int64
+	}{
+		{"", 42},
+		{"limit=0", 0},
+		{"limit=17", 17},
+		{"limit=-1", -1},
+		{"limit=4294967296", 4294967296},
+	} {
+		qp, err := NewQueryParams(&http.Request{URL: &url.URL{RawQuery: tc.rawQuery}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := qp.Limit(42); got != tc.want {
+			t.Errorf("query %q: got %d, want %d", tc.rawQuery, got, tc.want)
+		}
 	}
 }
 

@@ -51,6 +51,11 @@ func NewQueryParams(r *http.Request) (QueryParams, error) {
 			}
 		}
 	}
+	if v, ok := qp["limit"]; ok {
+		if _, err := strconv.ParseInt(v, 10, 64); err != nil {
+			return nil, fmt.Errorf("limit is not a valid integer")
+		}
+	}
 	q, ok := qp["q"]
 	if ok {
 		if q == "" {
@@ -237,6 +242,16 @@ func (qp QueryParams) Retries(def int) int {
 	}
 	r, _ := strconv.Atoi(i)
 	return r
+}
+
+// Limit returns the requested limit, or def if omitted.
+func (qp QueryParams) Limit(def int64) int64 {
+	v, ok := qp["limit"]
+	if !ok {
+		return def
+	}
+	n, _ := strconv.ParseInt(v, 10, 64)
+	return n
 }
 
 // TrailingLogs returns the requested number of trailing logs

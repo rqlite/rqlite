@@ -382,7 +382,7 @@ func Test_MultiNode_AutoOptimize(t *testing.T) {
 	}
 	// Start with a different limit and enough identical keys to distinguish
 	// the replicated limit from both the previous setting and a full scan.
-	const numRows = 2 * autoAnalyzeLimit
+	const numRows = 2 * DefaultAnalyzeLimit
 	er := executeRequestFromStrings([]string{
 		`PRAGMA analysis_limit=1`,
 		`CREATE TABLE foo(x TEXT)`,
@@ -405,7 +405,7 @@ func Test_MultiNode_AutoOptimize(t *testing.T) {
 
 	// Allow the follower's ticker to fire before checking that analysis is still pending.
 	time.Sleep(2 * s1.AutoOptimizeInterval)
-	if stmts, err := s1.db.AnalyzeStatements(autoAnalyzeLimit); err != nil || len(stmts) != 3 {
+	if stmts, err := s1.db.AnalyzeStatements(DefaultAnalyzeLimit); err != nil || len(stmts) != 3 {
 		t.Fatalf("expected a limit and two ANALYZE statements, got %q, err %v", stmts, err)
 	}
 
@@ -417,7 +417,7 @@ func Test_MultiNode_AutoOptimize(t *testing.T) {
 	}, 10*time.Millisecond, 5*time.Second)
 
 	// With identical keys, SQLite counts the first entry past the limit and finds no next key.
-	want := fmt.Sprintf(`[{"columns":["tbl","stat"],"types":["text","text"],"values":[["foo","%d %d"],["some.\"quoted\" table","2 1"]]}]`, numRows, autoAnalyzeLimit+1)
+	want := fmt.Sprintf(`[{"columns":["tbl","stat"],"types":["text","text"],"values":[["foo","%d %d"],["some.\"quoted\" table","2 1"]]}]`, numRows, DefaultAnalyzeLimit+1)
 	for _, s := range []*Store{s0, s1} {
 		rows, err := s.db.QueryStringStmt(`SELECT tbl, stat FROM sqlite_stat1 ORDER BY tbl`)
 		if err != nil {
@@ -430,7 +430,7 @@ func Test_MultiNode_AutoOptimize(t *testing.T) {
 
 	// With no candidates another check must not append a Raft entry.
 	idx = s1.DBAppliedIndex()
-	if err := s1.doAutoOptimize(); err != nil {
+	if _, err := s1.Optimize(DefaultAnalyzeLimit); err != nil {
 		t.Fatal(err)
 	}
 	if got := s1.DBAppliedIndex(); got != idx {
@@ -502,7 +502,7 @@ func Test_MultiNode_AutoOptimize_NoDivergence(t *testing.T) {
 
 	// Keep all rows in one bucket. Sample more than half the index so SQLite
 	// switches from the descending index to a table scan after ANALYZE.
-	const numRows = autoAnalyzeLimit + autoAnalyzeLimit/2
+	const numRows = DefaultAnalyzeLimit + DefaultAnalyzeLimit/2
 	execute(
 		`CREATE TABLE src(id INTEGER PRIMARY KEY, bucket INTEGER, payload TEXT)`,
 		`CREATE INDEX by_bucket ON src(bucket, id DESC)`,
@@ -512,7 +512,7 @@ func Test_MultiNode_AutoOptimize_NoDivergence(t *testing.T) {
 	)
 
 	// Trigger auto-optimization on the leader once both nodes have the same source data.
-	if err := leader.doAutoOptimize(); err != nil {
+	if _, err := leader.Optimize(DefaultAnalyzeLimit); err != nil {
 		t.Fatal(err)
 	}
 
