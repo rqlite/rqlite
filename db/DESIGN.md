@@ -58,7 +58,7 @@ Running `PRAGMA optimize` during local snapshots allowed nodes to update statist
 
 The [Store leader](../store/DESIGN.md#other-background-activity) calls `DB.AnalyzeStatements` to run `PRAGMA optimize=0x10003`. The extra `0x01` bit asks SQLite to return the SQL it would run without executing it. This requires the writer because SQLite can start a write transaction even in debug mode. The DB layer validates each result as a single statement of the form `ANALYZE "main"."foo"` and preserves SQLite's quoting.
 
-The Store passes `autoAnalyzeLimit` (1,000) to `DB.AnalyzeStatements`. If SQLite recommends any tables, the DB layer prepends `PRAGMA analysis_limit=1000` to the returned statements. The leader submits the batch in one Raft transaction. The limit belongs to the connection, so each node sets it on the same write connection that runs the subsequent `ANALYZE` statements. The setting persists on that connection until changed or the connection closes. An empty batch produces no Raft entry.
+The Store passes the requested limit to `DB.AnalyzeStatements`. Automatic optimization uses `DefaultAnalyzeLimit` (1,000). If SQLite recommends any tables, the DB layer prepends `PRAGMA analysis_limit=N` with that limit to the returned statements. The leader submits the batch in one Raft transaction. The limit belongs to the connection, so each node sets it on the same write connection that runs the subsequent `ANALYZE` statements. The setting persists on that connection until changed or the connection closes. An empty batch produces no Raft entry.
 
 ### Full and approximate analysis
 

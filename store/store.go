@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"math"
 	"net"
 	"os"
 	"path/filepath"
@@ -125,6 +126,9 @@ var (
 	ErrNoWALToSnapshot = errors.New("no WAL data available for snapshot")
 )
 
+// DefaultAnalyzeLimit is the approximate number of entries to analyze per index.
+const DefaultAnalyzeLimit = 1000
+
 const (
 	cdcChanLen             = 100 // Size of the channel on which CDC events are sent.
 	cleanSnapshotName      = "clean_snapshot"
@@ -150,7 +154,6 @@ const (
 	raftLogCacheSize       = 512
 	trailingScale          = 1.25
 	observerChanLen        = 50
-	autoAnalyzeLimit       = 1000 // Approximate number of entries to analyze per index.
 
 	baseVacuumTimeKey = "rqlite_base_vacuum"
 	lastVacuumTimeKey = "rqlite_last_vacuum"
@@ -3079,6 +3082,28 @@ func (s *Store) observe() (closeCh, doneCh chan struct{}) {
 	return closeCh, doneCh
 }
 
+// Optimize updates query planner statistics for tables recommended by SQLite.
+// The leader replicates the analysis through Raft so every node analyzes the
+// same tables at the same log index. The limit is the approximate number of
+// entries to scan per index. Zero requests a full scan of each selected index.
+func (s *Store) Optimize(limit int64) error {
+	if !s.open.Is() {
+		return ErrNotOpen
+	}
+	if !s.IsLeader() {
+		return ErrNotLeader
+	}
+	if !s.Ready() {
+		return ErrNotReady
+	}
+	// Check SQLite's range before converting to int on 32-bit platforms.
+	if limit < 0 || limit > math.MaxInt32 {
+		return fmt.Errorf("invalid analysis limit: %d", limit)
+	}
+	_, err := s.optimize(int(limit))
+	return err
+}
+
 // Snapshot performs a snapshot, leaving n trailing logs behind. If n
 // is greater than zero, that many logs are left in the log after
 // snapshotting. If n is zero, then the number set at Store creation is used.
@@ -3340,12 +3365,24 @@ func (s *Store) doAutoVac() error {
 
 func (s *Store) doAutoOptimize() error {
 	optStart := time.Now()
-	analysis, err := s.db.AnalyzeStatements(autoAnalyzeLimit)
-	if err != nil {
+	n, err := s.optimize(DefaultAnalyzeLimit)
+	if err != nil || n == 0 {
 		return err
 	}
+	s.logger.Printf("analyzed %d tables in %s", n, time.Since(optStart))
+	recordDuration(autoOptimizeDuration, optStart)
+	stats.Add(numAutoOptimizes, 1)
+	return nil
+}
+
+// optimize replicates SQLite's recommended analysis and returns the number of tables analyzed.
+func (s *Store) optimize(limit int) (int, error) {
+	analysis, err := s.db.AnalyzeStatements(limit)
+	if err != nil {
+		return 0, err
+	}
 	if len(analysis) == 0 {
-		return nil
+		return 0, nil
 	}
 
 	// Apply the limit and the ANALYZE statements on the same write connection on each node.
@@ -3357,18 +3394,15 @@ func (s *Store) doAutoOptimize() error {
 		Request: &proto.Request{Statements: stmts, Transaction: true},
 	})
 	if err != nil {
-		return err
+		return 0, err
 	}
 	for _, result := range results {
 		if msg := result.GetE().GetError(); msg != "" {
-			return errors.New(msg)
+			return 0, errors.New(msg)
 		}
 	}
 	// The first statement sets the analysis limit.
-	s.logger.Printf("analyzed %d tables in %s", len(analysis)-1, time.Since(optStart))
-	recordDuration(autoOptimizeDuration, optStart)
-	stats.Add(numAutoOptimizes, 1)
-	return nil
+	return len(analysis) - 1, nil
 }
 
 // resolveAutoLevel maps AUTO read consistency level to the right level. If the level is not
