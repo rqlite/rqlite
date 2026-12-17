@@ -15,6 +15,9 @@ import (
 	pb "google.golang.org/protobuf/proto"
 )
 
+// Test_BackupReader checks that the reader strips and verifies the trailer
+// across read boundaries. It also checks that truncation, corruption, and
+// transport errors reach the caller.
 func Test_BackupReader(t *testing.T) {
 	data := bytes.Repeat([]byte("0123456789"), 10000)
 	sum := sha256.Sum256(data)
@@ -50,8 +53,9 @@ func Test_BackupReader(t *testing.T) {
 	}
 }
 
-// Even when the store finishes a valid gzip member, a subsequent backup
-// error must reach the caller in both output modes.
+// Test_ServiceBackupTrailer checks that the client detects a store failure
+// even after the store writes a complete gzip member. It covers both
+// compressed and decompressed output.
 func Test_ServiceBackupTrailer(t *testing.T) {
 	data := []byte("this is SQLite data")
 	compressed := mustGZIPCompress(data)
@@ -106,6 +110,9 @@ func Test_ServiceBackupTrailer(t *testing.T) {
 	}
 }
 
+// Test_ClientBackupTrailer checks that the client rejects bad digests and
+// truncated legacy streams. A complete legacy backup must leave the
+// connection available for reuse.
 func Test_ClientBackupTrailer(t *testing.T) {
 	data := []byte("backup")
 	compressed := mustGZIPCompress(data)
@@ -195,6 +202,9 @@ func (w *failingBackupWriter) Write(p []byte) (int, error) {
 	return n, nil
 }
 
+// Test_ClientBackupPartialWrite checks that a destination write failure
+// makes the client return the exact byte count and discard the connection,
+// whether or not the server supports trailers.
 func Test_ClientBackupPartialWrite(t *testing.T) {
 	compressed := mustGZIPCompress([]byte("backup"))
 	for _, trailer := range []bool{false, true} {
@@ -232,8 +242,9 @@ func Test_ClientBackupPartialWrite(t *testing.T) {
 	}
 }
 
-// Check the exact wire format independently of Client.Backup. A request
-// without the capability must leave the connection ready for another command.
+// Test_ServiceBackupNegotiation checks the wire format for two requests
+// on one connection. The service keeps it open after the legacy request
+// and closes it after sending the negotiated SHA-256 trailer.
 func Test_ServiceBackupNegotiation(t *testing.T) {
 	compressed := mustGZIPCompress([]byte("backup"))
 	db := mustNewMockDatabase()
