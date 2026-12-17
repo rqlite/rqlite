@@ -704,8 +704,10 @@ func (s *Service) handleConn(conn net.Conn) {
 			br.Compress = true
 			if _, err := s.db.Backup(context.Background(), br, conn); err != nil {
 				s.logger.Printf("failed to stream backup: %s", err.Error())
-				return
 			}
+			// Close the connection so clients know exactly when the stream finishes.
+			// This is necessary if clients explicitly requested a compressed backup.
+			return
 
 		case proto.Command_COMMAND_TYPE_LOAD:
 			stats.Add(numLoadRequest, 1)

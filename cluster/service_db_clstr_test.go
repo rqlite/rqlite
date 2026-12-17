@@ -275,52 +275,63 @@ func Test_ServiceQueryLarge(t *testing.T) {
 }
 
 func Test_ServiceBackup(t *testing.T) {
-	ln, mux := mustNewMux()
-	defer mux.Close()
-	go mux.Serve()
-	tn := mux.Listen(1) // Could be any byte value.
-	db := mustNewMockDatabase()
-	mgr := mustNewMockManager()
-	cred := mustNewMockCredentialStore()
-	s := New(tn, db, mgr, cred)
-	if s == nil {
-		t.Fatalf("failed to create cluster service")
-	}
+	for _, explicitCompress := range []bool{false, true} {
+		t.Run(fmt.Sprintf("backup with explicit compress: %t", explicitCompress), func(t *testing.T) {
+			ln, mux := mustNewMux()
+			defer mux.Close()
+			go mux.Serve()
+			tn := mux.Listen(1) // Could be any byte value.
+			db := mustNewMockDatabase()
+			mgr := mustNewMockManager()
+			cred := mustNewMockCredentialStore()
+			s := New(tn, db, mgr, cred)
+			if s == nil {
+				t.Fatalf("failed to create cluster service")
+			}
 
-	c := NewClient(mustNewDialer(1, false, false), 30*time.Second)
+			c := NewClient(mustNewDialer(1, false, false), 30*time.Second)
 
-	if err := s.Open(); err != nil {
-		t.Fatalf("failed to open cluster service: %s", err.Error())
-	}
+			if err := s.Open(); err != nil {
+				t.Fatalf("failed to open cluster service: %s", err.Error())
+			}
 
-	// Ready for Backup tests now.
-	testData := []byte("this is SQLite data")
-	db.backupFn = func(br *command.BackupRequest, dst io.Writer) (int, error) {
-		if br.Format != command.BackupRequest_BACKUP_REQUEST_FORMAT_BINARY {
-			t.Fatalf("wrong backup format requested")
-		}
-		return dst.Write(mustGZIPCompress(testData))
-	}
+			// Ready for Backup tests now.
+			testData := []byte("this is SQLite data")
+			db.backupFn = func(br *command.BackupRequest, dst io.Writer) (int, error) {
+				if br.Format != command.BackupRequest_BACKUP_REQUEST_FORMAT_BINARY {
+					t.Fatalf("wrong backup format requested")
+				}
+				return dst.Write(mustGZIPCompress(testData))
+			}
 
-	buf := new(bytes.Buffer)
-	n, err := c.Backup(context.Background(), backupRequestBinary(true), s.Addr(), NO_CREDS, longWait, buf)
-	if err != nil {
-		t.Fatalf("failed to backup database: %s", err.Error())
-	}
+			buf := new(bytes.Buffer)
+			br := backupRequestBinary(true)
+			br.Compress = explicitCompress
+			n, err := c.Backup(context.Background(), br, s.Addr(), NO_CREDS, longWait, buf)
+			if err != nil {
+				t.Fatalf("failed to backup database: %s", err.Error())
+			}
 
-	if n != buf.Len() {
-		t.Fatalf("backup byte count: got %d, want %d", n, buf.Len())
-	}
-	if !bytes.Equal(buf.Bytes(), testData) {
-		t.Fatalf("backup data is not as expected, exp: %s, got: %s", testData, buf.Bytes())
-	}
+			if n != buf.Len() {
+				t.Fatalf("backup byte count: got %d, want %d", n, buf.Len())
+			}
 
-	// Clean up resources.
-	if err := ln.Close(); err != nil {
-		t.Fatalf("failed to close Mux's listener: %s", err)
-	}
-	if err := s.Close(); err != nil {
-		t.Fatalf("failed to close cluster service")
+			expTestData := testData
+			if explicitCompress {
+				expTestData = mustGZIPCompress(expTestData)
+			}
+			if !bytes.Equal(buf.Bytes(), expTestData) {
+				t.Fatalf("backup data is not as expected, exp: %s, got: %s", expTestData, buf.Bytes())
+			}
+
+			// Clean up resources.
+			if err := ln.Close(); err != nil {
+				t.Fatalf("failed to close Mux's listener: %s", err)
+			}
+			if err := s.Close(); err != nil {
+				t.Fatalf("failed to close cluster service")
+			}
+		})
 	}
 }
 
