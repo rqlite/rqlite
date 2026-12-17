@@ -18,6 +18,7 @@ import (
 	"github.com/rqlite/rqlite/v10/db"
 	"github.com/rqlite/rqlite/v10/http"
 	"github.com/rqlite/rqlite/v10/internal/fsutil"
+	"github.com/rqlite/rqlite/v10/internal/rarchive"
 	"github.com/rqlite/rqlite/v10/queue"
 	"github.com/rqlite/rqlite/v10/store"
 	"github.com/rqlite/rqlite/v10/tcp"
@@ -1773,6 +1774,19 @@ COMMIT;
 `
 	if exp, got := schema, string(sql); exp != got {
 		t.Fatalf(`contents of backup file are incorrect exp: %s, got %s`, exp, got)
+	}
+
+	// The follower must strip the internode trailer before forwarding gzip.
+	if err := followers[0].Backup(backupFile, true, "sql"); err != nil {
+		t.Fatal(err)
+	}
+	plain, err := rarchive.Gunzip(backupFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fsutil.Remove(plain)
+	if got, err := os.ReadFile(plain); err != nil || string(got) != schema {
+		t.Fatalf("decompressed backup: got %q, want %q, err %v", got, schema, err)
 	}
 }
 

@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
 	"encoding/binary"
 	"errors"
 	"expvar"
@@ -694,16 +695,30 @@ func (s *Service) handleConn(conn net.Conn) {
 				return
 			}
 
-			// Tell the client the stream is coming, then stream it. Enable
-			// compressed mode regardless of what the client asked for, so the
-			// client can detect the end of the stream and to save space on
-			// the wire.
-			if err := marshalAndWrite(conn, &proto.CommandBackupResponse{}); err != nil {
+			// Older clients expect a single gzip member on a reusable connection.
+			resp := &proto.CommandBackupResponse{
+				Sha256Trailer:   c.SupportsSha256Trailer,
+				CloseConnection: c.SupportsSha256Trailer,
+			}
+			if err := marshalAndWrite(conn, resp); err != nil {
 				return
 			}
+			var dst io.Writer = conn
+			h := sha256.New()
+			if resp.Sha256Trailer {
+				dst = io.MultiWriter(conn, h)
+			}
 			br.Compress = true
-			if _, err := s.db.Backup(context.Background(), br, conn); err != nil {
+			if _, err := s.db.Backup(context.Background(), br, dst); err != nil {
 				s.logger.Printf("failed to stream backup: %s", err.Error())
+				return
+			}
+			// Even a failed backup can produce valid gzip. Only write the
+			// trailer after Backup succeeds, then close to delimit the stream.
+			if resp.Sha256Trailer {
+				if _, err := conn.Write(h.Sum(nil)); err != nil {
+					s.logger.Printf("failed to write backup trailer: %s", err)
+				}
 				return
 			}
 

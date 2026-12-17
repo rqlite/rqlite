@@ -248,10 +248,12 @@ type Command struct {
 	//	*Command_HighwaterMarkUpdateRequest
 	//	*Command_DemoteNodeRequest
 	//	*Command_PromoteNodeRequest
-	Request       isCommand_Request `protobuf_oneof:"request"`
-	Credentials   *Credentials      `protobuf:"bytes,4,opt,name=credentials,proto3" json:"credentials,omitempty"`
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	Request     isCommand_Request `protobuf_oneof:"request"`
+	Credentials *Credentials      `protobuf:"bytes,4,opt,name=credentials,proto3" json:"credentials,omitempty"`
+	// BACKUP_STREAM only. The client can verify a SHA-256 trailer.
+	SupportsSha256Trailer bool `protobuf:"varint,16,opt,name=supports_sha256_trailer,json=supportsSha256Trailer,proto3" json:"supports_sha256_trailer,omitempty"`
+	unknownFields         protoimpl.UnknownFields
+	sizeCache             protoimpl.SizeCache
 }
 
 func (x *Command) Reset() {
@@ -420,6 +422,13 @@ func (x *Command) GetCredentials() *Credentials {
 		return x.Credentials
 	}
 	return nil
+}
+
+func (x *Command) GetSupportsSha256Trailer() bool {
+	if x != nil {
+		return x.SupportsSha256Trailer
+	}
+	return false
 }
 
 type isCommand_Request interface {
@@ -721,8 +730,10 @@ type CommandBackupResponse struct {
 	Error           string                 `protobuf:"bytes,1,opt,name=error,proto3" json:"error,omitempty"`
 	Data            []byte                 `protobuf:"bytes,2,opt,name=data,proto3" json:"data,omitempty"`
 	CloseConnection bool                   `protobuf:"varint,3,opt,name=close_connection,json=closeConnection,proto3" json:"close_connection,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	// A successful BACKUP_STREAM ends with the raw SHA-256 of the gzip bytes and EOF.
+	Sha256Trailer bool `protobuf:"varint,4,opt,name=sha256_trailer,json=sha256Trailer,proto3" json:"sha256_trailer,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *CommandBackupResponse) Reset() {
@@ -772,6 +783,13 @@ func (x *CommandBackupResponse) GetData() []byte {
 func (x *CommandBackupResponse) GetCloseConnection() bool {
 	if x != nil {
 		return x.CloseConnection
+	}
+	return false
+}
+
+func (x *CommandBackupResponse) GetSha256Trailer() bool {
+	if x != nil {
+		return x.Sha256Trailer
 	}
 	return false
 }
@@ -1316,7 +1334,7 @@ const file_message_proto_rawDesc = "" +
 	"\x03url\x18\x01 \x01(\tR\x03url\x12!\n" +
 	"\fcommit_index\x18\x02 \x01(\x04R\vcommitIndex\x12\x18\n" +
 	"\aversion\x18\x03 \x01(\tR\aversion\x12)\n" +
-	"\x10close_connection\x18\x04 \x01(\bR\x0fcloseConnection\"\xf8\v\n" +
+	"\x10close_connection\x18\x04 \x01(\bR\x0fcloseConnection\"\xb0\f\n" +
 	"\aCommand\x12)\n" +
 	"\x04type\x18\x01 \x01(\x0e2\x15.cluster.Command.TypeR\x04type\x12B\n" +
 	"\x0fexecute_request\x18\x02 \x01(\v2\x17.command.ExecuteRequestH\x00R\x0eexecuteRequest\x12<\n" +
@@ -1333,7 +1351,8 @@ const file_message_proto_rawDesc = "" +
 	"\x1dhighwater_mark_update_request\x18\r \x01(\v2#.cluster.HighwaterMarkUpdateRequestH\x00R\x1ahighwaterMarkUpdateRequest\x12L\n" +
 	"\x13demote_node_request\x18\x0e \x01(\v2\x1a.command.DemoteNodeRequestH\x00R\x11demoteNodeRequest\x12O\n" +
 	"\x14promote_node_request\x18\x0f \x01(\v2\x1b.command.PromoteNodeRequestH\x00R\x12promoteNodeRequest\x126\n" +
-	"\vcredentials\x18\x04 \x01(\v2\x14.cluster.CredentialsR\vcredentials\"\xc7\x03\n" +
+	"\vcredentials\x18\x04 \x01(\v2\x14.cluster.CredentialsR\vcredentials\x126\n" +
+	"\x17supports_sha256_trailer\x18\x10 \x01(\bR\x15supportsSha256Trailer\"\xc7\x03\n" +
 	"\x04Type\x12\x18\n" +
 	"\x14COMMAND_TYPE_UNKNOWN\x10\x00\x12\x1e\n" +
 	"\x1aCOMMAND_TYPE_GET_NODE_META\x10\x01\x12\x18\n" +
@@ -1368,11 +1387,12 @@ const file_message_proto_rawDesc = "" +
 	"\bresponse\x18\x02 \x03(\v2\x1d.command.ExecuteQueryResponseR\bresponse\x12\x1c\n" +
 	"\traftIndex\x18\x03 \x01(\x04R\traftIndex\x12\x14\n" +
 	"\x05numRW\x18\x04 \x01(\x04R\x05numRW\x12)\n" +
-	"\x10close_connection\x18\x05 \x01(\bR\x0fcloseConnection\"l\n" +
+	"\x10close_connection\x18\x05 \x01(\bR\x0fcloseConnection\"\x93\x01\n" +
 	"\x15CommandBackupResponse\x12\x14\n" +
 	"\x05error\x18\x01 \x01(\tR\x05error\x12\x12\n" +
 	"\x04data\x18\x02 \x01(\fR\x04data\x12)\n" +
-	"\x10close_connection\x18\x03 \x01(\bR\x0fcloseConnection\"V\n" +
+	"\x10close_connection\x18\x03 \x01(\bR\x0fcloseConnection\x12%\n" +
+	"\x0esha256_trailer\x18\x04 \x01(\bR\rsha256Trailer\"V\n" +
 	"\x13CommandLoadResponse\x12\x14\n" +
 	"\x05error\x18\x01 \x01(\tR\x05error\x12)\n" +
 	"\x10close_connection\x18\x02 \x01(\bR\x0fcloseConnection\"[\n" +

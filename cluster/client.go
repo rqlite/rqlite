@@ -1,12 +1,16 @@
 package cluster
 
 import (
+	"bufio"
+	"bytes"
 	"compress/gzip"
 	"context"
+	"crypto/sha256"
 	"crypto/tls"
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"hash"
 	"io"
 	"net"
 	"os"
@@ -16,6 +20,7 @@ import (
 	"github.com/rqlite/rqlite/v10/auth"
 	"github.com/rqlite/rqlite/v10/cluster/proto"
 	command "github.com/rqlite/rqlite/v10/command/proto"
+	"github.com/rqlite/rqlite/v10/internal/progress"
 	"github.com/rqlite/rqlite/v10/internal/rtls"
 	"github.com/rqlite/rqlite/v10/tcp"
 	"github.com/rqlite/rqlite/v10/tcp/pool"
@@ -271,7 +276,8 @@ func (c *Client) Backup(ctx context.Context, br *command.BackupRequest, nodeAddr
 	defer conn.Close()
 
 	command := &proto.Command{
-		Type: proto.Command_COMMAND_TYPE_BACKUP_STREAM,
+		Type:                  proto.Command_COMMAND_TYPE_BACKUP_STREAM,
+		SupportsSha256Trailer: true,
 		Request: &proto.Command_BackupRequest{
 			BackupRequest: br,
 		},
@@ -292,6 +298,7 @@ func (c *Client) Backup(ctx context.Context, br *command.BackupRequest, nodeAddr
 	a := &proto.CommandBackupResponse{}
 	err = pb.Unmarshal(p, a)
 	if err != nil {
+		handleConnError(conn)
 		return 0, err
 	}
 	if a.Error != "" {
@@ -301,27 +308,69 @@ func (c *Client) Backup(ctx context.Context, br *command.BackupRequest, nodeAddr
 		return 0, errors.New(a.Error)
 	}
 
-	// The backup stream is unconditionally compressed, so depending on whether
-	// the user requested compression, we may need to decompress the response.
-	// A stream that ends early leaves the connection mid-message, so it must
-	// not go back to the pool.
-	var rc io.ReadCloser
-	rc = conn
-	if !br.Compress {
-		gzr, err := gzip.NewReader(conn)
-		if err != nil {
-			handleConnError(conn)
-			return 0, err
-		}
-		gzr.Multistream(false)
-		rc = gzr
-		defer rc.Close()
+	var r io.Reader = conn
+	if a.Sha256Trailer {
+		r = newBackupReader(conn)
 	}
-	n, err := io.Copy(w, rc)
-	if err != nil {
+	var n int64
+	switch {
+	case !br.Compress:
+		n, err = copyGzipBackup(w, r, a.Sha256Trailer)
+	case a.Sha256Trailer:
+		n, err = io.Copy(w, r)
+	default:
+		// Legacy servers keep the connection open. Forward the original
+		// bytes while decoding just to locate the end of the gzip member.
+		cw := progress.NewCountingWriter(w)
+		_, err = copyGzipBackup(io.Discard, io.TeeReader(r, cw), false)
+		n = cw.Count()
+	}
+	if err != nil || a.CloseConnection || a.Sha256Trailer {
 		handleConnError(conn)
 	}
 	return int(n), err
+}
+
+func copyGzipBackup(w io.Writer, r io.Reader, trailer bool) (int64, error) {
+	gzr, err := gzip.NewReader(r)
+	if err != nil {
+		return 0, err
+	}
+	defer gzr.Close()
+	// Reading past the gzip member forces backupReader to verify the
+	// digest at EOF. Legacy streams end at the first member instead.
+	gzr.Multistream(trailer)
+	return io.Copy(w, gzr)
+}
+
+// backupReader holds back the last sha256.Size bytes of a backup stream.
+// It returns EOF only after verifying the trailer against the gzip bytes.
+type backupReader struct {
+	r *bufio.Reader
+	h hash.Hash
+}
+
+func newBackupReader(r io.Reader) *backupReader {
+	return &backupReader{r: bufio.NewReaderSize(r, 32*1024), h: sha256.New()}
+}
+
+func (b *backupReader) Read(p []byte) (int, error) {
+	tail, err := b.r.Peek(sha256.Size + 1)
+	if err == io.EOF {
+		if len(tail) < sha256.Size {
+			return 0, io.ErrUnexpectedEOF
+		}
+		if !bytes.Equal(tail, b.h.Sum(nil)) {
+			return 0, errors.New("backup SHA-256 checksum mismatch")
+		}
+		return 0, io.EOF
+	}
+	if err != nil {
+		return 0, err
+	}
+	n, err := b.r.Read(p[:min(len(p), b.r.Buffered()-sha256.Size)])
+	b.h.Write(p[:n])
+	return n, err
 }
 
 // Load loads a SQLite file into the database. If creds is nil, then no
