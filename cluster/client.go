@@ -16,6 +16,7 @@ import (
 	"github.com/rqlite/rqlite/v10/auth"
 	"github.com/rqlite/rqlite/v10/cluster/proto"
 	command "github.com/rqlite/rqlite/v10/command/proto"
+	"github.com/rqlite/rqlite/v10/internal/progress"
 	"github.com/rqlite/rqlite/v10/internal/rtls"
 	"github.com/rqlite/rqlite/v10/tcp"
 	"github.com/rqlite/rqlite/v10/tcp/pool"
@@ -301,25 +302,36 @@ func (c *Client) Backup(ctx context.Context, br *command.BackupRequest, nodeAddr
 		return 0, errors.New(a.Error)
 	}
 
-	// The backup stream is unconditionally compressed, so depending on whether
-	// the user requested compression, we may need to decompress the response.
-	// A stream that ends early leaves the connection mid-message, so it must
-	// not go back to the pool.
-	var rc io.ReadCloser
-	rc = conn
-	if !br.Compress {
-		gzr, err := gzip.NewReader(conn)
-		if err != nil {
-			handleConnError(conn)
-			return 0, err
-		}
-		gzr.Multistream(false)
-		rc = gzr
-		defer rc.Close()
+	// The backup stream is unconditionally gzip-compressed so the client can
+	// detect end-of-stream via the gzip trailer without closing the pooled
+	// connection. When the caller wants compressed output, tee the raw stream to
+	// w while driving gzip.NewReader to its EOF boundary. A stream that ends
+	// early leaves the connection mid-message, so it must not go back to the pool.
+	var src io.Reader = conn
+	var dst io.Writer = w
+	var cw *progress.CountingWriter
+	if br.Compress {
+		cw = progress.NewCountingWriter(w)
+		src = io.TeeReader(conn, cw)
+		dst = io.Discard
 	}
-	n, err := io.Copy(w, rc)
+	gzr, err := gzip.NewReader(src)
 	if err != nil {
 		handleConnError(conn)
+		if cw != nil {
+			return int(cw.Count()), err
+		}
+		return 0, err
+	}
+	gzr.Multistream(false)
+	defer gzr.Close()
+
+	n, err := io.Copy(dst, gzr)
+	if err != nil {
+		handleConnError(conn)
+	}
+	if cw != nil {
+		return int(cw.Count()), err
 	}
 	return int(n), err
 }

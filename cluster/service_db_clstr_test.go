@@ -324,6 +324,124 @@ func Test_ServiceBackup(t *testing.T) {
 	}
 }
 
+func Test_ServiceBackup_Compress(t *testing.T) {
+	ln, mux := mustNewMux()
+	defer mux.Close()
+	go mux.Serve()
+	tn := mux.Listen(1) // Could be any byte value.
+	db := mustNewMockDatabase()
+	mgr := mustNewMockManager()
+	cred := mustNewMockCredentialStore()
+	s := New(tn, db, mgr, cred)
+	if s == nil {
+		t.Fatalf("failed to create cluster service")
+	}
+
+	c := NewClient(mustNewDialer(1, false, false), 30*time.Second)
+
+	if err := s.Open(); err != nil {
+		t.Fatalf("failed to open cluster service: %s", err.Error())
+	}
+
+	testData := bytes.Repeat([]byte("this is SQLite data "), 4096)
+	compressedData := mustGZIPCompress(testData)
+	db.backupFn = func(br *command.BackupRequest, dst io.Writer) (int, error) {
+		if br.Format != command.BackupRequest_BACKUP_REQUEST_FORMAT_BINARY {
+			t.Fatalf("wrong backup format requested")
+		}
+		if !br.Compress {
+			t.Fatalf("expected compressed backup request on service")
+		}
+		return dst.Write(compressedData)
+	}
+
+	// Run twice sequentially to ensure end-of-stream is detected cleanly and the
+	// pooled connection remains usable for subsequent requests.
+	for i := range 2 {
+		buf := new(bytes.Buffer)
+		br := backupRequestBinary(true)
+		br.Compress = true
+		n, err := c.Backup(context.Background(), br, s.Addr(), NO_CREDS, shortWait, buf)
+		if err != nil {
+			t.Fatalf("attempt %d: failed to backup database: %s", i, err.Error())
+		}
+		if n != buf.Len() {
+			t.Fatalf("attempt %d: backup byte count: got %d, want %d", i, n, buf.Len())
+		}
+		if !bytes.Equal(buf.Bytes(), compressedData) {
+			t.Fatalf("attempt %d: compressed backup bytes mismatch: got %d bytes, want %d bytes", i, buf.Len(), len(compressedData))
+		}
+	}
+
+	// Verify an uncompressed backup still succeeds on the same client/pool after compressed streams.
+	buf := new(bytes.Buffer)
+	n, err := c.Backup(context.Background(), backupRequestBinary(true), s.Addr(), NO_CREDS, shortWait, buf)
+	if err != nil {
+		t.Fatalf("uncompressed follow-up backup failed: %s", err.Error())
+	}
+	if n != len(testData) || !bytes.Equal(buf.Bytes(), testData) {
+		t.Fatalf("uncompressed follow-up backup data mismatch: got %d bytes, want %d bytes", buf.Len(), len(testData))
+	}
+
+	// Corrupt/truncated stream must fail and poison the pooled connection so the next call recovers.
+	db.backupFn = func(br *command.BackupRequest, dst io.Writer) (int, error) {
+		return dst.Write(compressedData[:len(compressedData)/2])
+	}
+	br := backupRequestBinary(true)
+	br.Compress = true
+	if _, err := c.Backup(context.Background(), br, s.Addr(), NO_CREDS, shortWait, io.Discard); err == nil {
+		t.Fatalf("expected error on truncated compressed backup stream, got nil")
+	}
+
+	db.backupFn = func(br *command.BackupRequest, dst io.Writer) (int, error) {
+		return dst.Write(compressedData)
+	}
+	buf.Reset()
+	if n, err := c.Backup(context.Background(), br, s.Addr(), NO_CREDS, shortWait, buf); err != nil {
+		t.Fatalf("expected recovery after truncated stream, got: %s", err.Error())
+	} else if n != len(compressedData) || !bytes.Equal(buf.Bytes(), compressedData) {
+		t.Fatalf("recovered backup mismatch: got %d bytes, want %d bytes", buf.Len(), len(compressedData))
+	}
+
+	// Destination write error must return exact bytes written so far and the error.
+	failErr := errors.New("disk full")
+	fw := &failingWriter{limit: 16, err: failErr}
+	n, err = c.Backup(context.Background(), br, s.Addr(), NO_CREDS, shortWait, fw)
+	if !errors.Is(err, failErr) {
+		t.Fatalf("expected writer error %v, got %v", failErr, err)
+	}
+	if n != 16 {
+		t.Fatalf("expected 16 bytes written before error, got %d", n)
+	}
+
+	// Clean up resources.
+	if err := ln.Close(); err != nil {
+		t.Fatalf("failed to close Mux's listener: %s", err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatalf("failed to close cluster service")
+	}
+}
+
+type failingWriter struct {
+	limit   int
+	written int
+	err     error
+}
+
+func (f *failingWriter) Write(p []byte) (int, error) {
+	if f.written >= f.limit {
+		return 0, f.err
+	}
+	rem := f.limit - f.written
+	if len(p) > rem {
+		f.written += rem
+		return rem, f.err
+	}
+	f.written += len(p)
+	return len(p), nil
+}
+
 func Test_ServiceLoad(t *testing.T) {
 	ln, mux := mustNewMux()
 	defer mux.Close()

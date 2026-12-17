@@ -1,9 +1,11 @@
 package system
 
 import (
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/url"
 	"os"
@@ -1773,6 +1775,30 @@ COMMIT;
 `
 	if exp, got := schema, string(sql); exp != got {
 		t.Fatalf(`contents of backup file are incorrect exp: %s, got %s`, exp, got)
+	}
+
+	// Verify compressed backup forwarded via a follower completes promptly and decompresses cleanly.
+	compressedBackupFile := mustTempFile()
+	defer fsutil.Remove(compressedBackupFile)
+	if err := followers[0].Backup(compressedBackupFile, true, "sql"); err != nil {
+		t.Fatalf("failed to get compressed backup from follower: %s", err.Error())
+	}
+	f, err := os.Open(compressedBackupFile)
+	if err != nil {
+		t.Fatalf("failed to open compressed backup file: %s", err.Error())
+	}
+	defer f.Close()
+	gzr, err := gzip.NewReader(f)
+	if err != nil {
+		t.Fatalf("failed to create gzip reader: %s", err.Error())
+	}
+	defer gzr.Close()
+	decompressed, err := io.ReadAll(gzr)
+	if err != nil {
+		t.Fatalf("failed to decompress backup: %s", err.Error())
+	}
+	if exp, got := schema, string(decompressed); exp != got {
+		t.Fatalf("contents of compressed backup are incorrect exp: %s, got %s", exp, got)
 	}
 }
 
