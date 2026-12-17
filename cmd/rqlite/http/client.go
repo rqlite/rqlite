@@ -235,16 +235,12 @@ func (c *Client) nextHost() {
 }
 
 func (c *Client) requestFollowRedirect(method string, urlStr string, body io.Reader, headers http.Header) (*http.Response, error) {
+	req, err := http.NewRequest(method, urlStr, body)
+	if err != nil {
+		return nil, err
+	}
 	nRedirects := 0
-	var getBody func() (io.ReadCloser, error)
 	for {
-		req, err := http.NewRequest(method, urlStr, body)
-		if err != nil {
-			return nil, err
-		}
-		if nRedirects == 0 {
-			getBody = req.GetBody
-		}
 		maps.Copy(req.Header, headers)
 		c.setBasicAuth(req)
 
@@ -264,12 +260,19 @@ func (c *Client) requestFollowRedirect(method string, urlStr string, body io.Rea
 			if loc == "" {
 				return nil, fmt.Errorf("redirect from %s has no Location header", urlStr)
 			}
-			if getBody != nil {
-				body, err = getBody()
+			if req.GetBody != nil {
+				body, err = req.GetBody()
 				if err != nil {
 					return nil, err
 				}
 			}
+			nextReq, err := http.NewRequest(method, loc, body)
+			if err != nil {
+				return nil, err
+			}
+			// Recreated bodies are ReadClosers, so NewRequest cannot infer GetBody.
+			nextReq.GetBody = req.GetBody
+			req = nextReq
 			urlStr = loc
 			continue
 		}
