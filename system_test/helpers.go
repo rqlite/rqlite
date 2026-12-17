@@ -326,8 +326,13 @@ func (n *Node) Backup(filename string, compress bool, format string) error {
 		return err
 	}
 	defer f.Close()
-	_, err = io.Copy(f, resp.Body)
-	return err
+	if _, err := io.Copy(f, resp.Body); err != nil {
+		return err
+	}
+	if msg := resp.Trailer.Get(httpd.StreamErrorHeader); msg != "" {
+		return fmt.Errorf("backup stream failed: %s", msg)
+	}
+	return nil
 }
 
 // Boot boots a node using a SQLite database file.

@@ -95,7 +95,13 @@ CDC delivery is at-least-once, and downstream consumers acknowledge by advancing
 Two backup paths exist for historical and operational reasons:
 
 - **`BACKUP`** marshals the entire backup into a single response, gzip-compresses the whole protobuf, and writes it length-prefixed. The server has to materialize the full backup in memory before responding.
-- **`BACKUP_STREAM`** writes a small header response (with any error), then streams the backup bytes directly down the connection. The stream is *always* gzip-compressed, regardless of whether the requester asked for compression, so the client can detect end-of-stream by EOF on the gzip reader. If the user wanted uncompressed bytes, the client decompresses on its end.
+- **`BACKUP_STREAM`** writes a small header response (with any error), then streams the gzip-compressed backup.
+
+The client advertises `supports_sha256_trailer` on the command. When the service accepts, it sets `sha256_trailer` and `close_connection` on the response. It appends the 32-byte SHA-256 digest of the compressed bytes only after the store reports success, then closes the connection. A failed backup can still produce a complete gzip member, so the service closes without a digest on error.
+
+The client holds back the last 32 bytes and verifies the digest at EOF before reporting success. It can forward compressed output without decompressing it. It discards the connection even on success.
+
+If either peer lacks trailer support, the service sends only the gzip member and leaves the connection open for reuse. When talking to an older service, the new client decodes one member to find its end, forwarding the original gzip bytes if the caller requested compressed output. This detects truncated gzip but cannot verify that the store succeeded.
 
 `Client.Backup` always uses the stream variant; `BACKUP` exists for older protocol compatibility and for callers that want a single-buffer response.
 
