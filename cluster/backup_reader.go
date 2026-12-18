@@ -30,7 +30,7 @@ func NewBackupReader(r io.Reader, compressed, crc32cTrailer bool) (*BackupReader
 		}
 	} else if compressed {
 		pr, pw := io.Pipe()
-		go forwardLegacyBackup(pw, r)
+		go forwardLegacyCompressedBackup(pw, r)
 		return &BackupReader{r: pr}, nil
 	}
 
@@ -41,17 +41,17 @@ func NewBackupReader(r io.Reader, compressed, crc32cTrailer bool) (*BackupReader
 	return &BackupReader{r: gz}, nil
 }
 
-// forwardLegacyBackup decodes the gzip stream to find the end of the backup
-// because older servers send no trailer and keep the connection open.
-// It forwards the original compressed bytes to pw and discards the decoded data.
-func forwardLegacyBackup(pw *io.PipeWriter, r io.Reader) {
+// forwardLegacyCompressedBackup forwards the original gzip bytes to pw.
+// Older servers send no trailer and keep the connection open, so it decodes
+// the stream to find the end of the backup and discards the decoded data.
+func forwardLegacyCompressedBackup(pw *io.PipeWriter, r io.Reader) {
 	src, ok := r.(flate.Reader)
 	if !ok {
 		src = bufio.NewReader(r)
 	}
 	dst := bufio.NewWriter(pw)
-	tee := &legacyBackupTee{Reader: io.TeeReader(src, dst), src: src, dst: dst}
-	gz, err := newBackupGzipReader(tee, false)
+	forwarder := &gzipByteForwarder{Reader: io.TeeReader(src, dst), src: src, dst: dst}
+	gz, err := newBackupGzipReader(forwarder, false)
 	if err == nil {
 		_, err = io.Copy(io.Discard, gz)
 		gz.Close()
@@ -62,34 +62,36 @@ func forwardLegacyBackup(pw *io.PipeWriter, r io.Reader) {
 	pw.CloseWithError(err)
 }
 
-// legacyBackupTee copies the compressed bytes consumed by the gzip decoder
-// to dst. It uses io.TeeReader for Read and implements ReadByte so the
+// gzipByteForwarder forwards exactly the bytes the gzip decoder consumes.
+// It uses io.TeeReader for Read and implements ReadByte so the
 // decoder can stop at the end of the backup without reading the next message.
-type legacyBackupTee struct {
+type gzipByteForwarder struct {
 	io.Reader
 	src io.ByteReader
 	dst io.ByteWriter
 }
 
-func (t *legacyBackupTee) ReadByte() (byte, error) {
-	b, err := t.src.ReadByte()
+func (f *gzipByteForwarder) ReadByte() (byte, error) {
+	b, err := f.src.ReadByte()
 	if err != nil {
 		return 0, err
 	}
-	return b, t.dst.WriteByte(b)
+	return b, f.dst.WriteByte(b)
 }
 
+// newBackupGzipReader configures the gzip decoder to stop at the end of the
+// first gzip stream for older servers, which keep the connection open.
+// With a CRC-32C trailer, it reads through EOF so backupTrailerReader can
+// verify the checksum. An immediate EOF is an error because even an empty
+// backup must start with a gzip header.
 func newBackupGzipReader(r io.Reader, crc32cTrailer bool) (*gzip.Reader, error) {
 	gz, err := gzip.NewReader(r)
 	if err == io.EOF {
-		// Even an empty backup must start with a gzip header.
 		return nil, io.ErrUnexpectedEOF
 	}
 	if err != nil {
 		return nil, err
 	}
-	// With a trailer, read through EOF so backupTrailerReader verifies the
-	// checksum. Otherwise, stop at the end of the first gzip stream.
 	gz.Multistream(crc32cTrailer)
 	return gz, nil
 }
