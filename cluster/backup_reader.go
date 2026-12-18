@@ -18,10 +18,10 @@ type BackupReader struct {
 	r io.ReadCloser
 }
 
-// NewBackupReader reads from r immediately after the backup response header.
-// If compressed is true, it returns the original gzip bytes. crc32cTrailer
-// is the server's negotiated response flag. To preserve any data following
-// a legacy gzip member, pass a source that implements io.ByteReader.
+// NewBackupReader reads the backup from r after the response header.
+// If compressed is true, it returns the original gzip bytes. Set crc32cTrailer
+// to the value advertised by the server. If the server lacks trailer support,
+// r must also implement io.ByteReader to preserve data after the gzip stream.
 func NewBackupReader(r io.Reader, compressed, crc32cTrailer bool) (*BackupReader, error) {
 	if crc32cTrailer {
 		r = newBackupTrailerReader(r)
@@ -41,8 +41,9 @@ func NewBackupReader(r io.Reader, compressed, crc32cTrailer bool) (*BackupReader
 	return &BackupReader{r: gz}, nil
 }
 
-// Legacy servers keep the connection open. Decode one member to find its
-// end, forwarding only the bytes consumed by gzip through a bounded pipe.
+// forwardLegacyBackup decodes the gzip stream to find the end of the backup
+// because older servers send no trailer and keep the connection open.
+// It forwards the original compressed bytes to pw and discards the decoded data.
 func forwardLegacyBackup(pw *io.PipeWriter, r io.Reader) {
 	src, ok := r.(flate.Reader)
 	if !ok {
@@ -61,8 +62,9 @@ func forwardLegacyBackup(pw *io.PipeWriter, r io.Reader) {
 	pw.CloseWithError(err)
 }
 
-// io.TeeReader alone hides ReadByte, allowing gzip to read ahead into
-// the next message. Forward single-byte reads through the same buffer.
+// legacyBackupTee copies the compressed bytes consumed by the gzip decoder
+// to dst. It uses io.TeeReader for Read and implements ReadByte so the
+// decoder can stop at the end of the backup without reading the next message.
 type legacyBackupTee struct {
 	io.Reader
 	src io.ByteReader
@@ -80,14 +82,14 @@ func (t *legacyBackupTee) ReadByte() (byte, error) {
 func newBackupGzipReader(r io.Reader, crc32cTrailer bool) (*gzip.Reader, error) {
 	gz, err := gzip.NewReader(r)
 	if err == io.EOF {
-		// A successful backup always contains at least one gzip member.
+		// Even an empty backup must start with a gzip header.
 		return nil, io.ErrUnexpectedEOF
 	}
 	if err != nil {
 		return nil, err
 	}
-	// Read past the gzip member to verify the negotiated checksum at EOF.
-	// Legacy streams end at the first member instead.
+	// With a trailer, read through EOF so backupTrailerReader verifies the
+	// checksum. Otherwise, stop at the end of the first gzip stream.
 	gz.Multistream(crc32cTrailer)
 	return gz, nil
 }
@@ -100,7 +102,7 @@ func (b *BackupReader) Read(p []byte) (int, error) {
 	return b.r.Read(p)
 }
 
-// Close releases the reader without closing the underlying connection.
+// Close releases the reader without closing the underlying source.
 func (b *BackupReader) Close() error {
 	return b.r.Close()
 }

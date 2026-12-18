@@ -12,9 +12,9 @@ import (
 	"testing/iotest"
 )
 
-// Test_BackupReader checks both output formats with and without a trailer.
-// Small reads must deliver exactly the requested payload even when the
-// decoder consumes more compressed bytes than the caller can accept.
+// Test_BackupReader checks both output formats when the client reads from
+// servers with and without trailer support. Small reads exercise the case
+// where the decoder consumes more bytes than the caller can accept.
 func Test_BackupReader(t *testing.T) {
 	data := make([]byte, 100000)
 	rand.NewChaCha8([32]byte{}).Read(data)
@@ -31,7 +31,8 @@ func Test_BackupReader(t *testing.T) {
 		{"CRC plain", false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			// A legacy client must finish without waiting for transport EOF.
+			// Older servers keep the connection open. Fail the test if the
+			// client reads past the gzip stream while waiting for EOF.
 			var src io.Reader = io.MultiReader(bytes.NewReader(gzipData), iotest.ErrReader(io.ErrClosedPipe))
 			if tc.trailer {
 				src = bytes.NewReader(withTrailer)
@@ -56,10 +57,10 @@ func Test_BackupReader(t *testing.T) {
 // leaves the next message untouched, even if the source has buffered it.
 func Test_BackupReaderLegacyBoundary(t *testing.T) {
 	data := []byte("backup")
-	member := mustGZIPCompress(data)
+	gzipData := mustGZIPCompress(data)
 	next := []byte("next response")
 	for _, compressed := range []bool{false, true} {
-		src := bufio.NewReader(bytes.NewReader(bytes.Join([][]byte{member, next}, nil)))
+		src := bufio.NewReader(bytes.NewReader(bytes.Join([][]byte{gzipData, next}, nil)))
 		r, err := NewBackupReader(src, compressed, false)
 		if err != nil {
 			t.Fatal(err)
@@ -68,7 +69,7 @@ func Test_BackupReaderLegacyBoundary(t *testing.T) {
 		r.Close()
 		want := data
 		if compressed {
-			want = member
+			want = gzipData
 		}
 		if err != nil || !bytes.Equal(got, want) {
 			t.Fatalf("compressed=%t: got %x, want %x, err %v", compressed, got, want, err)

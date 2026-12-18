@@ -695,7 +695,7 @@ func (s *Service) handleConn(conn net.Conn) {
 				return
 			}
 
-			// Older clients expect a single gzip member on a reusable connection.
+			// Older clients expect only a gzip stream and may reuse the connection.
 			resp := &proto.CommandBackupResponse{
 				Crc32CTrailer:   c.SupportsCrc32CTrailer,
 				CloseConnection: c.SupportsCrc32CTrailer,

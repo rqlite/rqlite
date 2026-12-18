@@ -16,7 +16,7 @@ import (
 )
 
 // Test_ServiceBackupTrailer checks that the client detects a store failure
-// even after the store writes a complete gzip member. It covers both
+// even after the store writes a complete gzip stream. It covers both
 // compressed and decompressed output.
 func Test_ServiceBackupTrailer(t *testing.T) {
 	data := []byte("this is SQLite data")
