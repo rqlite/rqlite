@@ -3,6 +3,7 @@ package cluster
 import (
 	"bufio"
 	"bytes"
+	"compress/gzip"
 	"encoding/binary"
 	"errors"
 	"hash/crc32"
@@ -12,56 +13,167 @@ import (
 	"testing/iotest"
 )
 
-// Test_BackupReader checks both output formats when the client reads from
-// servers with and without trailer support. Small reads exercise the case
-// where the decoder consumes more bytes than the caller can accept.
-func Test_BackupReader(t *testing.T) {
+// Test_NewBackupReader checks that the server's trailer flag selects the
+// reader type and that a failed constructor returns a nil interface.
+func Test_NewBackupReader(t *testing.T) {
+	gzipData := mustGZIPCompress([]byte("backup"))
+	for _, trailer := range []bool{false, true} {
+		payload := gzipData
+		if trailer {
+			payload = withBackupCRC(gzipData)
+		}
+		r, err := NewBackupReader(bytes.NewReader(payload), false, trailer)
+		if err != nil {
+			t.Fatal(err)
+		}
+		r.Close()
+		if trailer {
+			if _, ok := r.(*CRC32BackupReader); !ok {
+				t.Fatalf("got %T, want *CRC32BackupReader", r)
+			}
+		} else if _, ok := r.(*LegacyBackupReader); !ok {
+			t.Fatalf("got %T, want *LegacyBackupReader", r)
+		}
+
+		r, err = NewBackupReader(bytes.NewReader(nil), false, trailer)
+		if r != nil || !errors.Is(err, io.ErrUnexpectedEOF) {
+			t.Fatalf("trailer=%t: got (%T, %v), want nil and unexpected EOF", trailer, r, err)
+		}
+	}
+}
+
+// Test_CRC32BackupReader checks both output formats across buffer boundaries.
+// The trailer covers the original gzip bytes and must never reach the caller.
+func Test_CRC32BackupReader(t *testing.T) {
 	data := make([]byte, 100000)
 	rand.NewChaCha8([32]byte{}).Read(data)
 	gzipData := mustGZIPCompress(data)
-	sum := crc32.Checksum(gzipData, crc32.MakeTable(crc32.Castagnoli))
-	withTrailer := binary.LittleEndian.AppendUint32(bytes.Clone(gzipData), sum)
+	stream := withBackupCRC(gzipData)
+	for _, compressed := range []bool{false, true} {
+		r, err := NewCRC32BackupReader(bytes.NewReader(stream), compressed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Close()
+		want := data
+		if compressed {
+			want = gzipData
+		}
+		if err := iotest.TestReader(r, want); err != nil {
+			t.Fatalf("compressed=%t: %v", compressed, err)
+		}
+	}
+}
+
+// Test_CRC32BackupReaderErrors checks that both output modes detect a
+// corrupt or missing checksum and require a clean EOF after the trailer.
+func Test_CRC32BackupReaderErrors(t *testing.T) {
+	payload := mustGZIPCompress([]byte("backup"))
+	stream := withBackupCRC(payload)
+	badCRC := bytes.Clone(stream)
+	badCRC[len(badCRC)-1] ^= 1
+	badPayload := bytes.Clone(stream)
+	badPayload[0] ^= 1
 	for _, tc := range []struct {
-		name                string
-		compressed, trailer bool
+		name         string
+		data         []byte
+		transportErr error
 	}{
-		{"legacy gzip", true, false},
-		{"legacy plain", false, false},
-		{"CRC gzip", true, true},
-		{"CRC plain", false, true},
+		{"empty", nil, nil},
+		{"too short", stream[:crc32.Size-1], nil},
+		{"missing trailer", payload, nil},
+		{"short trailer", stream[:len(stream)-1], nil},
+		{"invalid trailer", badCRC, nil},
+		{"corrupt payload", badPayload, nil},
+		{"read error", payload, io.ErrClosedPipe},
+		{"error after valid checksum", stream, io.ErrClosedPipe},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			// Older servers keep the connection open. Fail the test if the
-			// client reads past the gzip stream while waiting for EOF.
-			var src io.Reader = io.MultiReader(bytes.NewReader(gzipData), iotest.ErrReader(io.ErrClosedPipe))
-			if tc.trailer {
-				src = bytes.NewReader(withTrailer)
-			}
-			r, err := NewBackupReader(src, tc.compressed, tc.trailer)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer r.Close()
-			want := data
-			if tc.compressed {
-				want = gzipData
-			}
-			if err := iotest.TestReader(r, want); err != nil {
-				t.Fatal(err)
+			for _, compressed := range []bool{false, true} {
+				var src io.Reader = bytes.NewReader(tc.data)
+				if tc.transportErr != nil {
+					src = io.MultiReader(src, iotest.ErrReader(tc.transportErr))
+				}
+				r, err := NewCRC32BackupReader(src, compressed)
+				if err == nil {
+					_, err = io.Copy(io.Discard, r)
+					r.Close()
+				}
+				if err == nil || err == io.EOF {
+					t.Fatalf("compressed=%t: accepted invalid backup", compressed)
+				}
+				if tc.transportErr != nil && !errors.Is(err, tc.transportErr) {
+					t.Fatalf("compressed=%t: got %v, want %v", compressed, err, tc.transportErr)
+				}
 			}
 		})
 	}
 }
 
-// Test_BackupReaderLegacyBoundary checks that reading a legacy backup
+// Test_CRC32BackupReaderFragmented checks that the reader strips the trailer
+// even when its bytes arrive separately or the last read also returns EOF.
+func Test_CRC32BackupReaderFragmented(t *testing.T) {
+	data := bytes.Repeat([]byte("0123456789"), 10000)
+	stream := withBackupCRC(data)
+	for _, tc := range []struct {
+		name string
+		r    io.Reader
+	}{
+		{"single bytes", iotest.OneByteReader(bytes.NewReader(stream))},
+		{"data with EOF", iotest.DataErrReader(bytes.NewReader(stream))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, err := NewCRC32BackupReader(tc.r, true)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer r.Close()
+			got, err := io.ReadAll(r)
+			if err != nil || !bytes.Equal(got, data) {
+				t.Fatalf("read %d bytes, want %d matching bytes, err %v", len(got), len(data), err)
+			}
+		})
+	}
+}
+
+func withBackupCRC(data []byte) []byte {
+	sum := crc32.Checksum(data, crc32.MakeTable(crc32.Castagnoli))
+	return binary.LittleEndian.AppendUint32(bytes.Clone(data), sum)
+}
+
+// Test_LegacyBackupReader checks that the client stops at the end of gzip
+// without waiting for EOF from an older server. Small reads exercise
+// forwarding when the decoder consumes more bytes than the caller can accept.
+func Test_LegacyBackupReader(t *testing.T) {
+	data := make([]byte, 100000)
+	rand.NewChaCha8([32]byte{}).Read(data)
+	gzipData := mustGZIPCompress(data)
+	for _, compressed := range []bool{false, true} {
+		src := io.MultiReader(bytes.NewReader(gzipData), iotest.ErrReader(io.ErrClosedPipe))
+		r, err := NewLegacyBackupReader(src, compressed)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Close()
+		want := data
+		if compressed {
+			want = gzipData
+		}
+		if err := iotest.TestReader(r, want); err != nil {
+			t.Fatalf("compressed=%t: %v", compressed, err)
+		}
+	}
+}
+
+// Test_LegacyBackupReaderBoundary checks that reading a legacy backup
 // leaves the next message untouched, even if the source has buffered it.
-func Test_BackupReaderLegacyBoundary(t *testing.T) {
+func Test_LegacyBackupReaderBoundary(t *testing.T) {
 	data := []byte("backup")
 	gzipData := mustGZIPCompress(data)
 	next := []byte("next response")
 	for _, compressed := range []bool{false, true} {
 		src := bufio.NewReader(bytes.NewReader(bytes.Join([][]byte{gzipData, next}, nil)))
-		r, err := NewBackupReader(src, compressed, false)
+		r, err := NewLegacyBackupReader(src, compressed)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -80,86 +192,37 @@ func Test_BackupReaderLegacyBoundary(t *testing.T) {
 	}
 }
 
-// Test_BackupReaderErrors checks that a short or corrupt backup never
-// produces a clean EOF. It also verifies that transport errors reach
-// callers requesting either gzip or plain output.
-func Test_BackupReaderErrors(t *testing.T) {
+// Test_LegacyBackupReaderErrors verifies that both output modes report
+// gzip validation failures and preserve errors from the underlying source.
+func Test_LegacyBackupReaderErrors(t *testing.T) {
 	payload := mustGZIPCompress([]byte("backup"))
-	sum := crc32.Checksum(payload, crc32.MakeTable(crc32.Castagnoli))
-	badCRC := binary.LittleEndian.AppendUint32(bytes.Clone(payload), sum^1)
 	badGzip := bytes.Clone(payload)
 	badGzip[len(badGzip)-1] ^= 1
 	for _, tc := range []struct {
-		name         string
-		trailer      bool
-		data         []byte
-		transportErr error
+		name string
+		data []byte
+		want error
 	}{
-		{"empty", false, nil, nil},
-		{"short gzip", false, payload[:len(payload)-1], nil},
-		{"invalid gzip footer", false, badGzip, nil},
-		{"legacy read error", false, payload[:5], io.ErrClosedPipe},
-		{"missing trailer", true, payload, nil},
-		{"short trailer", true, badCRC[:len(badCRC)-1], nil},
-		{"invalid trailer", true, badCRC, nil},
-		{"CRC read error", true, payload, io.ErrClosedPipe},
+		{"empty", nil, io.ErrUnexpectedEOF},
+		{"short gzip", payload[:len(payload)-1], io.ErrUnexpectedEOF},
+		{"invalid gzip footer", badGzip, gzip.ErrChecksum},
+		{"read error", payload[:5], io.ErrClosedPipe},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			for _, compressed := range []bool{false, true} {
 				var src io.Reader = bytes.NewReader(tc.data)
-				if tc.transportErr != nil {
-					src = io.MultiReader(src, iotest.ErrReader(tc.transportErr))
+				if tc.want == io.ErrClosedPipe {
+					src = io.MultiReader(src, iotest.ErrReader(tc.want))
 				}
-				r, err := NewBackupReader(src, compressed, tc.trailer)
+				r, err := NewLegacyBackupReader(src, compressed)
 				if err == nil {
 					_, err = io.Copy(io.Discard, r)
 					r.Close()
 				}
-				if err == nil || err == io.EOF {
-					t.Fatalf("compressed=%t: accepted invalid backup", compressed)
-				}
-				if tc.transportErr != nil && !errors.Is(err, tc.transportErr) {
-					t.Fatalf("compressed=%t: got %v, want %v", compressed, err, tc.transportErr)
+				if !errors.Is(err, tc.want) {
+					t.Fatalf("compressed=%t: got %v, want %v", compressed, err, tc.want)
 				}
 			}
 		})
-	}
-}
-
-// Test_BackupTrailerReader checks that the reader strips and verifies the trailer
-// across read boundaries. It also checks that truncation, corruption, and
-// transport errors reach the caller.
-func Test_BackupTrailerReader(t *testing.T) {
-	data := bytes.Repeat([]byte("0123456789"), 10000)
-	sum := crc32.Checksum(data, crc32.MakeTable(crc32.Castagnoli))
-	stream := binary.LittleEndian.AppendUint32(data, sum)
-	for _, tc := range []struct {
-		name string
-		r    io.Reader
-	}{
-		{"single bytes", iotest.OneByteReader(bytes.NewReader(stream))},
-		{"data with EOF", iotest.DataErrReader(bytes.NewReader(stream))},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			got, err := io.ReadAll(newBackupTrailerReader(tc.r))
-			if err != nil || !bytes.Equal(got, data) {
-				t.Fatalf("read %d bytes, want %d matching bytes, err %v", len(got), len(data), err)
-			}
-		})
-	}
-
-	for _, n := range []int{0, crc32.Size - 1, len(data), len(stream) - 1} {
-		if _, err := io.Copy(io.Discard, newBackupTrailerReader(bytes.NewReader(stream[:n]))); err == nil {
-			t.Fatalf("accepted truncated stream of %d bytes", n)
-		}
-	}
-	// A matching checksum is only valid after a clean EOF.
-	broken := io.MultiReader(bytes.NewReader(stream), iotest.ErrReader(io.ErrClosedPipe))
-	if _, err := io.Copy(io.Discard, newBackupTrailerReader(broken)); !errors.Is(err, io.ErrClosedPipe) {
-		t.Fatalf("expected a transport error, got %v", err)
-	}
-	stream[0] ^= 1
-	if _, err := io.Copy(io.Discard, newBackupTrailerReader(bytes.NewReader(stream))); err == nil {
-		t.Fatal("accepted corrupt payload")
 	}
 }
