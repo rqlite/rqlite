@@ -1,6 +1,7 @@
 ## v10.11.0 (unreleased)
 ### New features
 - [PR #3165](https://github.com/rqlite/rqlite/pull/3165): Expose database optimization via HTTP API.
+- [PR #3172](https://github.com/rqlite/rqlite/pull/3172): Add `.web` command to the rqlite shell, which opens the web console of the connected node in the default browser.
 
 ### Implementation changes and bug fixes
 - [PR #3162](https://github.com/rqlite/rqlite/pull/3162): Various web console fixes.

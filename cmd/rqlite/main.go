@@ -22,6 +22,7 @@ import (
 	clix "github.com/mkideal/cli/ext"
 	"github.com/peterh/liner"
 	"github.com/rqlite/rqlite/v10/cmd"
+	"github.com/rqlite/rqlite/v10/cmd/rqlite/browser"
 	"github.com/rqlite/rqlite/v10/cmd/rqlite/history"
 	httpcl "github.com/rqlite/rqlite/v10/cmd/rqlite/http"
 	"github.com/rqlite/rqlite/v10/internal/rtls"
@@ -95,6 +96,7 @@ func init() {
 		`.sysdump FILE                                 Dump system diagnostics to FILE`,
 		`.tables                                       List names of tables`,
 		`.timer [on|off]                               Show setting, or set query timings on or off`,
+		`.web                                          Open the web console for connected node in your browser`,
 	}
 	sort.Strings(cliHelp)
 }
@@ -386,6 +388,12 @@ func main() {
 					nodeID = strings.TrimSpace(input[index+1:])
 				}
 				err = stepdown(client, nodeID)
+			case ".WEB":
+				if index != -1 && index < len(input)-1 {
+					err = errors.New(".web takes no arguments")
+					break
+				}
+				err = web(ctx, client, browser.New())
 			default:
 				err = requestWithClient(output, client, timer, forceWrites, changes, mode, input)
 			}
