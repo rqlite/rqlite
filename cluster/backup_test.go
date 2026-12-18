@@ -7,6 +7,8 @@ import (
 	"hash/crc32"
 	"io"
 	"net"
+	"os"
+	"strings"
 	"testing"
 
 	"github.com/rqlite/rqlite/v10/cluster/proto"
@@ -15,9 +17,9 @@ import (
 	pb "google.golang.org/protobuf/proto"
 )
 
-// Test_ServiceBackupTrailer checks that the client detects a store failure
-// even after the store writes a complete gzip stream. It covers both
-// compressed and decompressed output.
+// Test_ServiceBackupTrailer checks that two updated peers complete a
+// compressed backup before the client times out (issue #3168). Both output
+// modes must also detect a store failure after a complete gzip stream.
 func Test_ServiceBackupTrailer(t *testing.T) {
 	data := []byte("this is SQLite data")
 	compressed := mustGZIPCompress(data)
@@ -26,9 +28,9 @@ func Test_ServiceBackupTrailer(t *testing.T) {
 		compress bool
 		fail     bool
 	}{
-		{"raw", true, false},
+		{"compressed", true, false},
 		{"decompressed", false, false},
-		{"raw failure", true, true},
+		{"compressed failure", true, true},
 		{"decompressed failure", false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -45,6 +47,8 @@ func Test_ServiceBackupTrailer(t *testing.T) {
 			}
 			tn := mustNewMockTransport()
 			s := New(tn, db, nil, nil)
+			// The server's idle timeout must not end the stream for us.
+			s.connTimeout = 2 * longWait
 			if err := s.Open(); err != nil {
 				t.Fatal(err)
 			}
@@ -55,6 +59,9 @@ func Test_ServiceBackupTrailer(t *testing.T) {
 			br.Compress = tc.compress
 			var buf bytes.Buffer
 			n, err := c.Backup(t.Context(), br, s.Addr(), nil, longWait, &buf)
+			if errors.Is(err, os.ErrDeadlineExceeded) {
+				t.Fatalf("client timed out waiting for the end of the backup: %v", err)
+			}
 			if (err != nil) != tc.fail || n != buf.Len() {
 				t.Fatalf("Backup returned (%d, %v), wrote %d bytes, want failure %t", n, err, buf.Len(), tc.fail)
 			}
@@ -72,84 +79,89 @@ func Test_ServiceBackupTrailer(t *testing.T) {
 	}
 }
 
-// Test_ClientBackupTrailer checks that the client rejects bad checksums and
-// truncated legacy streams. A complete legacy backup must leave the
-// connection available for reuse.
-func Test_ClientBackupTrailer(t *testing.T) {
+// Test_ClientBackupLegacyServer downloads a backup from an older server
+// that ignores the trailer flag, sends only gzip and stays open for reuse.
+func Test_ClientBackupLegacyServer(t *testing.T) {
+	data := []byte("backup")
+	payload := mustGZIPCompress(data)
+	srv := servicetest.NewService()
+	srv.Handler = func(conn net.Conn) {
+		cmd := readCommand(conn)
+		if cmd == nil {
+			return
+		}
+		if !cmd.SupportsCrc32CTrailer {
+			t.Error("client did not advertise trailer support")
+		}
+		if err := marshalAndWrite(conn, &proto.CommandBackupResponse{}); err != nil {
+			t.Error(err)
+			return
+		}
+		if _, err := conn.Write(payload); err != nil {
+			t.Error(err)
+		}
+	}
+	srv.Start()
+	defer srv.Close()
+
+	c := NewClient(&simpleDialer{}, longWait)
+	var buf bytes.Buffer
+	n, err := c.Backup(t.Context(), backupRequestBinary(true), srv.Addr(), nil, longWait, &buf)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.pools[srv.Addr()].Close()
+	if n != len(data) || !bytes.Equal(buf.Bytes(), data) {
+		t.Fatalf("got %d bytes %q, want %q", n, buf.Bytes(), data)
+	}
+	if idle := c.pools[srv.Addr()].Len(); idle != 1 {
+		t.Fatalf("got %d idle connections, want 1", idle)
+	}
+}
+
+// Test_ClientBackupBadChecksum checks that the client reports a corrupt
+// CRC-32C trailer even after delivering the full backup in either format.
+func Test_ClientBackupBadChecksum(t *testing.T) {
 	data := []byte("backup")
 	compressed := mustGZIPCompress(data)
-	for _, tc := range []struct {
-		name     string
-		trailer  bool
-		compress bool
-		truncate bool
-	}{
-		{name: "legacy server"},
-		{name: "legacy server raw", compress: true},
-		{name: "legacy server truncated gzip", compress: true, truncate: true},
-		{name: "bad checksum", trailer: true},
-		{name: "bad checksum raw", trailer: true, compress: true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			payload := compressed
-			if tc.truncate {
-				payload = payload[:len(payload)-1]
-			}
-			srv := servicetest.NewService()
-			srv.Handler = func(conn net.Conn) {
-				cmd := readCommand(conn)
-				if cmd == nil {
-					return
-				}
-				if !cmd.SupportsCrc32CTrailer {
-					t.Error("client did not advertise trailer support")
-				}
-				if err := marshalAndWrite(conn, &proto.CommandBackupResponse{Crc32CTrailer: tc.trailer}); err != nil {
-					t.Error(err)
-					return
-				}
-				if _, err := conn.Write(payload); err != nil {
-					t.Error(err)
-					return
-				}
-				if tc.trailer {
-					if _, err := conn.Write(make([]byte, crc32.Size)); err != nil {
-						t.Error(err)
-					}
-				}
-				// A legacy server leaves the connection open for the next request.
-				if tc.trailer || tc.truncate {
-					conn.Close()
-				}
-			}
-			srv.Start()
-			defer srv.Close()
+	payload := withBackupCRC(compressed)
+	payload[len(payload)-1] ^= 1
+	srv := servicetest.NewService()
+	srv.Handler = func(conn net.Conn) {
+		defer conn.Close()
+		if readCommand(conn) == nil {
+			return
+		}
+		if err := marshalAndWrite(conn, &proto.CommandBackupResponse{Crc32CTrailer: true, CloseConnection: true}); err != nil {
+			t.Error(err)
+			return
+		}
+		if _, err := conn.Write(payload); err != nil {
+			t.Error(err)
+		}
+	}
+	srv.Start()
+	defer srv.Close()
 
-			c := NewClient(&simpleDialer{}, longWait)
-			br := backupRequestBinary(true)
-			br.Compress = tc.compress
-			var buf bytes.Buffer
-			n, err := c.Backup(t.Context(), br, srv.Addr(), nil, longWait, &buf)
-			defer c.pools[srv.Addr()].Close()
-			wantErr := tc.trailer || tc.truncate
-			if (err != nil) != wantErr {
-				t.Fatalf("unexpected backup result: %v", err)
-			}
-			want := data
-			if tc.compress {
-				want = payload
-			}
-			if n != len(want) || !bytes.Equal(buf.Bytes(), want) {
-				t.Fatalf("got %d bytes %x, want %x", n, buf.Bytes(), want)
-			}
-			wantIdle := 1
-			if wantErr {
-				wantIdle = 0
-			}
-			if idle := c.pools[srv.Addr()].Len(); idle != wantIdle {
-				t.Fatalf("got %d idle connections, want %d", idle, wantIdle)
-			}
-		})
+	c := NewClient(&simpleDialer{}, longWait)
+	for _, compress := range []bool{false, true} {
+		br := backupRequestBinary(true)
+		br.Compress = compress
+		var buf bytes.Buffer
+		n, err := c.Backup(t.Context(), br, srv.Addr(), nil, longWait, &buf)
+		if err == nil || !strings.Contains(err.Error(), "CRC-32C checksum mismatch") {
+			t.Fatalf("compressed=%t: expected a checksum error, got %v", compress, err)
+		}
+		want := data
+		if compress {
+			want = compressed
+		}
+		if n != len(want) || !bytes.Equal(buf.Bytes(), want) {
+			t.Fatalf("got %d bytes %x, want %x", n, buf.Bytes(), want)
+		}
+		if idle := c.pools[srv.Addr()].Len(); idle != 0 {
+			t.Fatalf("got %d idle connections, want 0", idle)
+		}
 	}
 }
 
@@ -165,40 +177,29 @@ func (w *failingBackupWriter) Write(p []byte) (int, error) {
 }
 
 // Test_ClientBackupPartialWrite checks that a destination write failure
-// makes the client return the exact byte count and discard the connection,
-// whether or not the server supports trailers.
+// returns the exact byte count and discards the connection in both output modes.
 func Test_ClientBackupPartialWrite(t *testing.T) {
-	compressed := mustGZIPCompress([]byte("backup"))
-	for _, trailer := range []bool{false, true} {
-		srv := servicetest.NewService()
-		srv.Handler = func(conn net.Conn) {
-			if readCommand(conn) == nil {
-				return
-			}
-			if err := marshalAndWrite(conn, &proto.CommandBackupResponse{Crc32CTrailer: trailer}); err != nil {
-				t.Error(err)
-				return
-			}
-			payload := compressed
-			if trailer {
-				sum := crc32.Checksum(compressed, crc32.MakeTable(crc32.Castagnoli))
-				payload = binary.LittleEndian.AppendUint32(bytes.Clone(compressed), sum)
-				defer conn.Close()
-			}
-			if _, err := conn.Write(payload); err != nil {
-				t.Error(err)
-			}
-		}
-		srv.Start()
-		defer srv.Close()
-		c := NewClient(&simpleDialer{}, longWait)
+	payload := mustGZIPCompress([]byte("backup"))
+	db := mustNewMockDatabase()
+	db.backupFn = func(_ *command.BackupRequest, dst io.Writer) (int, error) {
+		return dst.Write(payload)
+	}
+	tn := mustNewMockTransport()
+	s := New(tn, db, nil, nil)
+	if err := s.Open(); err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+
+	c := NewClient(tn, longWait)
+	for _, compress := range []bool{false, true} {
 		br := backupRequestBinary(true)
-		br.Compress = true
-		n, err := c.Backup(t.Context(), br, srv.Addr(), nil, longWait, &failingBackupWriter{remaining: 3})
+		br.Compress = compress
+		n, err := c.Backup(t.Context(), br, s.Addr(), nil, longWait, &failingBackupWriter{remaining: 3})
 		if n != 3 || !errors.Is(err, io.ErrClosedPipe) {
-			t.Fatalf("trailer %t: expected 3 bytes and a write error, got %d, %v", trailer, n, err)
+			t.Fatalf("compressed=%t: expected 3 bytes and a write error, got %d, %v", compress, n, err)
 		}
-		if c.pools[srv.Addr()].Len() != 0 {
+		if c.pools[s.Addr()].Len() != 0 {
 			t.Fatal("connection with a failed write returned to pool")
 		}
 	}

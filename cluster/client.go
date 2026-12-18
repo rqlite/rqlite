@@ -310,7 +310,8 @@ func (c *Client) Backup(ctx context.Context, br *command.BackupRequest, nodeAddr
 	defer r.Close()
 
 	n, err := io.Copy(w, r)
-	if err != nil || a.CloseConnection || a.Crc32CTrailer {
+	// Compressed passthrough and trailer verification both read to connection EOF.
+	if err != nil || a.CloseConnection || a.Crc32CTrailer || br.Compress {
 		handleConnError(conn)
 	}
 	return int(n), err

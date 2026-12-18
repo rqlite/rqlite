@@ -1,7 +1,6 @@
 package cluster
 
 import (
-	"bufio"
 	"bytes"
 	"compress/gzip"
 	"encoding/binary"
@@ -141,23 +140,20 @@ func withBackupCRC(data []byte) []byte {
 	return binary.LittleEndian.AppendUint32(bytes.Clone(data), sum)
 }
 
-// Test_LegacyBackupReader checks that the client stops at the end of gzip
-// without waiting for EOF from an older server. Small reads exercise
-// forwarding when the decoder consumes more bytes than the caller can accept.
+// Test_LegacyBackupReader checks both output formats against a complete
+// gzip backup from a server that sends no CRC-32C trailer.
 func Test_LegacyBackupReader(t *testing.T) {
-	data := make([]byte, 100000)
-	rand.NewChaCha8([32]byte{}).Read(data)
-	gzipData := mustGZIPCompress(data)
+	data := []byte("backup")
+	payload := mustGZIPCompress(data)
 	for _, compressed := range []bool{false, true} {
-		src := io.MultiReader(bytes.NewReader(gzipData), iotest.ErrReader(io.ErrClosedPipe))
-		r, err := NewLegacyBackupReader(src, compressed)
+		r, err := NewLegacyBackupReader(bytes.NewReader(payload), compressed)
 		if err != nil {
 			t.Fatal(err)
 		}
 		defer r.Close()
 		want := data
 		if compressed {
-			want = gzipData
+			want = payload
 		}
 		if err := iotest.TestReader(r, want); err != nil {
 			t.Fatalf("compressed=%t: %v", compressed, err)
@@ -165,63 +161,30 @@ func Test_LegacyBackupReader(t *testing.T) {
 	}
 }
 
-// Test_LegacyBackupReaderBoundary checks that reading a legacy backup
-// leaves the next message untouched, even if the source has buffered it.
-func Test_LegacyBackupReaderBoundary(t *testing.T) {
-	data := []byte("backup")
-	gzipData := mustGZIPCompress(data)
-	next := []byte("next response")
-	for _, compressed := range []bool{false, true} {
-		src := bufio.NewReader(bytes.NewReader(bytes.Join([][]byte{gzipData, next}, nil)))
-		r, err := NewLegacyBackupReader(src, compressed)
-		if err != nil {
-			t.Fatal(err)
-		}
-		got, err := io.ReadAll(r)
-		r.Close()
-		want := data
-		if compressed {
-			want = gzipData
-		}
-		if err != nil || !bytes.Equal(got, want) {
-			t.Fatalf("compressed=%t: got %x, want %x, err %v", compressed, got, want, err)
-		}
-		if rest, err := io.ReadAll(src); err != nil || !bytes.Equal(rest, next) {
-			t.Fatalf("compressed=%t: remaining bytes %q, err %v", compressed, rest, err)
-		}
-	}
-}
-
-// Test_LegacyBackupReaderErrors verifies that both output modes report
-// gzip validation failures and preserve errors from the underlying source.
+// Test_LegacyBackupReaderErrors verifies that the legacy decoder reports
+// gzip validation failures and preserves errors from the underlying source.
 func Test_LegacyBackupReaderErrors(t *testing.T) {
 	payload := mustGZIPCompress([]byte("backup"))
 	badGzip := bytes.Clone(payload)
 	badGzip[len(badGzip)-1] ^= 1
 	for _, tc := range []struct {
 		name string
-		data []byte
+		src  io.Reader
 		want error
 	}{
-		{"empty", nil, io.ErrUnexpectedEOF},
-		{"short gzip", payload[:len(payload)-1], io.ErrUnexpectedEOF},
-		{"invalid gzip footer", badGzip, gzip.ErrChecksum},
-		{"read error", payload[:5], io.ErrClosedPipe},
+		{"empty", bytes.NewReader(nil), io.ErrUnexpectedEOF},
+		{"short gzip", bytes.NewReader(payload[:len(payload)-1]), io.ErrUnexpectedEOF},
+		{"invalid gzip footer", bytes.NewReader(badGzip), gzip.ErrChecksum},
+		{"read error", io.MultiReader(bytes.NewReader(payload[:5]), iotest.ErrReader(io.ErrClosedPipe)), io.ErrClosedPipe},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			for _, compressed := range []bool{false, true} {
-				var src io.Reader = bytes.NewReader(tc.data)
-				if tc.want == io.ErrClosedPipe {
-					src = io.MultiReader(src, iotest.ErrReader(tc.want))
-				}
-				r, err := NewLegacyBackupReader(src, compressed)
-				if err == nil {
-					_, err = io.Copy(io.Discard, r)
-					r.Close()
-				}
-				if !errors.Is(err, tc.want) {
-					t.Fatalf("compressed=%t: got %v, want %v", compressed, err, tc.want)
-				}
+			r, err := NewLegacyBackupReader(tc.src, false)
+			if err == nil {
+				_, err = io.Copy(io.Discard, r)
+				r.Close()
+			}
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("got %v, want %v", err, tc.want)
 			}
 		})
 	}

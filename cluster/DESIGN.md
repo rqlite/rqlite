@@ -101,7 +101,7 @@ The client advertises `supports_crc32c_trailer` on the command. When the service
 
 The client holds back the last four bytes and verifies the checksum at EOF before reporting success. It can forward compressed output without decompressing it. It discards the connection even on success.
 
-If either peer lacks trailer support, the service sends only the gzip stream and leaves the connection open for reuse. When talking to an older service, the new client decodes the stream to find the end of the backup. If the caller requested compressed output, the client forwards the original gzip bytes. This detects truncated gzip but cannot verify that the store succeeded.
+If either peer lacks trailer support, the service sends only the gzip stream and leaves the connection open for reuse. For uncompressed output, the client stops at the end of the first gzip stream. For compressed output, it copies bytes until EOF or a read error, so the request can still time out in a mixed-version cluster. Both peers must support CRC-32C trailers for the client to verify that the backup succeeded.
 
 `Client.Backup` always uses the stream variant; `BACKUP` exists for older protocol compatibility and for callers that want a single-buffer response.
 
