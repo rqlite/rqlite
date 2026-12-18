@@ -55,8 +55,8 @@ message Command {
     }
 
     Credentials credentials = 4;
-    // BACKUP_STREAM only. The client can verify a SHA-256 trailer.
-    bool supports_sha256_trailer = 16;
+    // BACKUP_STREAM only. The client can verify a CRC-32C trailer.
+    bool supports_crc32c_trailer = 16;
 }
 
 message CommandExecuteResponse {
@@ -85,8 +85,8 @@ message CommandBackupResponse {
     string error = 1;
     bytes data = 2;
     bool close_connection = 3;
-    // A successful BACKUP_STREAM ends with the raw SHA-256 of the gzip bytes and EOF.
-    bool sha256_trailer = 4;
+    // A successful BACKUP_STREAM ends with the little-endian CRC-32C of the gzip bytes and EOF.
+    bool crc32c_trailer = 4;
 }
 
 message CommandLoadResponse {

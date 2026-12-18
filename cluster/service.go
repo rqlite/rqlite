@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
-	"crypto/sha256"
 	"encoding/binary"
 	"errors"
 	"expvar"
@@ -21,6 +20,7 @@ import (
 	"github.com/rqlite/rqlite/v10/auth"
 	"github.com/rqlite/rqlite/v10/cluster/proto"
 	command "github.com/rqlite/rqlite/v10/command/proto"
+	"github.com/rqlite/rqlite/v10/internal/rsum"
 	"github.com/rqlite/rqlite/v10/internal/rsync"
 	pb "google.golang.org/protobuf/proto"
 )
@@ -697,16 +697,17 @@ func (s *Service) handleConn(conn net.Conn) {
 
 			// Older clients expect a single gzip member on a reusable connection.
 			resp := &proto.CommandBackupResponse{
-				Sha256Trailer:   c.SupportsSha256Trailer,
-				CloseConnection: c.SupportsSha256Trailer,
+				Crc32CTrailer:   c.SupportsCrc32CTrailer,
+				CloseConnection: c.SupportsCrc32CTrailer,
 			}
 			if err := marshalAndWrite(conn, resp); err != nil {
 				return
 			}
 			var dst io.Writer = conn
-			h := sha256.New()
-			if resp.Sha256Trailer {
-				dst = io.MultiWriter(conn, h)
+			var crcW *rsum.CRC32Writer
+			if resp.Crc32CTrailer {
+				crcW = rsum.NewCRC32Writer(conn)
+				dst = crcW
 			}
 			br.Compress = true
 			if _, err := s.db.Backup(context.Background(), br, dst); err != nil {
@@ -715,8 +716,8 @@ func (s *Service) handleConn(conn net.Conn) {
 			}
 			// Even a failed backup can produce valid gzip. Only write the
 			// trailer after Backup succeeds, then close to delimit the stream.
-			if resp.Sha256Trailer {
-				if _, err := conn.Write(h.Sum(nil)); err != nil {
+			if crcW != nil {
+				if err := binary.Write(conn, binary.LittleEndian, crcW.Sum32()); err != nil {
 					s.logger.Printf("failed to write backup trailer: %s", err)
 				}
 				return

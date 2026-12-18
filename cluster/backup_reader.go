@@ -1,0 +1,138 @@
+package cluster
+
+import (
+	"bufio"
+	"compress/flate"
+	"compress/gzip"
+	"encoding/binary"
+	"fmt"
+	"hash/crc32"
+	"io"
+
+	"github.com/rqlite/rqlite/v10/internal/rsum"
+)
+
+// BackupReader reads the payload of a BACKUP_STREAM response. The caller
+// must read to EOF to verify the backup and call Close when finished.
+type BackupReader struct {
+	r io.ReadCloser
+}
+
+// NewBackupReader reads from r immediately after the backup response header.
+// If compressed is true, it returns the original gzip bytes. crc32cTrailer
+// is the server's negotiated response flag. To preserve any data following
+// a legacy gzip member, pass a source that implements io.ByteReader.
+func NewBackupReader(r io.Reader, compressed, crc32cTrailer bool) (*BackupReader, error) {
+	if crc32cTrailer {
+		r = newBackupTrailerReader(r)
+		if compressed {
+			return &BackupReader{r: io.NopCloser(r)}, nil
+		}
+	} else if compressed {
+		pr, pw := io.Pipe()
+		go forwardLegacyBackup(pw, r)
+		return &BackupReader{r: pr}, nil
+	}
+
+	gz, err := newBackupGzipReader(r, crc32cTrailer)
+	if err != nil {
+		return nil, err
+	}
+	return &BackupReader{r: gz}, nil
+}
+
+// Legacy servers keep the connection open. Decode one member to find its
+// end, forwarding only the bytes consumed by gzip through a bounded pipe.
+func forwardLegacyBackup(pw *io.PipeWriter, r io.Reader) {
+	src, ok := r.(flate.Reader)
+	if !ok {
+		src = bufio.NewReader(r)
+	}
+	dst := bufio.NewWriter(pw)
+	tee := &legacyBackupTee{Reader: io.TeeReader(src, dst), src: src, dst: dst}
+	gz, err := newBackupGzipReader(tee, false)
+	if err == nil {
+		_, err = io.Copy(io.Discard, gz)
+		gz.Close()
+	}
+	if flushErr := dst.Flush(); err == nil {
+		err = flushErr
+	}
+	pw.CloseWithError(err)
+}
+
+// io.TeeReader alone hides ReadByte, allowing gzip to read ahead into
+// the next message. Forward single-byte reads through the same buffer.
+type legacyBackupTee struct {
+	io.Reader
+	src io.ByteReader
+	dst io.ByteWriter
+}
+
+func (t *legacyBackupTee) ReadByte() (byte, error) {
+	b, err := t.src.ReadByte()
+	if err != nil {
+		return 0, err
+	}
+	return b, t.dst.WriteByte(b)
+}
+
+func newBackupGzipReader(r io.Reader, crc32cTrailer bool) (*gzip.Reader, error) {
+	gz, err := gzip.NewReader(r)
+	if err == io.EOF {
+		// A successful backup always contains at least one gzip member.
+		return nil, io.ErrUnexpectedEOF
+	}
+	if err != nil {
+		return nil, err
+	}
+	// Read past the gzip member to verify the negotiated checksum at EOF.
+	// Legacy streams end at the first member instead.
+	gz.Multistream(crc32cTrailer)
+	return gz, nil
+}
+
+// Read returns backup bytes and reports any stream or checksum error.
+func (b *BackupReader) Read(p []byte) (int, error) {
+	if len(p) == 0 {
+		return 0, nil
+	}
+	return b.r.Read(p)
+}
+
+// Close releases the reader without closing the underlying connection.
+func (b *BackupReader) Close() error {
+	return b.r.Close()
+}
+
+// backupTrailerReader verifies a backup stream ending in a little-endian CRC-32C
+// (Castagnoli) checksum. It returns only the payload to the caller.
+type backupTrailerReader struct {
+	r   *bufio.Reader
+	crc *rsum.CRC32Reader
+}
+
+// newBackupTrailerReader returns a reader that verifies the checksum at EOF.
+// The caller must read the stream to completion to detect a corrupt trailer.
+func newBackupTrailerReader(r io.Reader) *backupTrailerReader {
+	br := bufio.NewReaderSize(r, 32*1024)
+	return &backupTrailerReader{r: br, crc: rsum.NewCRC32Reader(br)}
+}
+
+// Read holds back the final four bytes so they never enter the checksum.
+func (c *backupTrailerReader) Read(p []byte) (int, error) {
+	tail, err := c.r.Peek(crc32.Size + 1)
+	if err == io.EOF {
+		if len(tail) < crc32.Size {
+			return 0, io.ErrUnexpectedEOF
+		}
+		if got, want := c.crc.Sum32(), binary.LittleEndian.Uint32(tail); got != want {
+			return 0, fmt.Errorf("backup CRC-32C checksum mismatch: got %08x, expected %08x", got, want)
+		}
+		return 0, io.EOF
+	}
+	if err != nil {
+		return 0, err
+	}
+	return c.crc.Read(p[:min(len(p), c.r.Buffered()-crc32.Size)])
+}
