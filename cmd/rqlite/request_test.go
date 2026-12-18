@@ -1,8 +1,55 @@
 package main
 
 import (
+	"bytes"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"testing"
+
+	cl "github.com/rqlite/rqlite/v10/cmd/rqlite/http"
 )
+
+func TestRequestWithClient_RedirectPreservesSQL(t *testing.T) {
+	const sql = "INSERT INTO foo VALUES ('hello')"
+	want := makeJSONBody(sql)
+	leader := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+		}
+		if r.Method != http.MethodPost || string(body) != want {
+			t.Errorf("leader received %s %q, want POST %q", r.Method, body, want)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		io.WriteString(w, `{"results":[{"rows_affected":1}]}`)
+	}))
+	defer leader.Close()
+	follower := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if _, err := io.Copy(io.Discard, r.Body); err != nil {
+			t.Error(err)
+		}
+		http.Redirect(w, r, leader.URL+r.URL.RequestURI(), http.StatusMovedPermanently)
+	}))
+	defer follower.Close()
+	u, err := url.Parse(follower.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	httpClient := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}}
+	client := cl.NewClient(httpClient, []string{u.Host})
+	var output bytes.Buffer
+	if err := requestWithClient(&output, client, false, false, false, "", sql); err != nil {
+		t.Fatal(err)
+	}
+	if got := output.String(); got != "1 row affected\n" {
+		t.Fatalf("unexpected output %q", got)
+	}
+}
 
 func TestUnifiedResult_isQueryResult(t *testing.T) {
 	tests := []struct {
