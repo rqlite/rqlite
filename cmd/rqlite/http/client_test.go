@@ -36,6 +36,14 @@ func TestClient_QueryWhenAllAvailable(t *testing.T) {
 		t.Errorf("expected to only forward requests to the first host")
 	}
 
+	if got, want := client.Host(), u1.Host; got != want {
+		t.Errorf("unexpected host, got %q, want %q", got, want)
+	}
+
+	if got, want := client.Scheme(), "http"; got != want {
+		t.Errorf("unexpected scheme, got %q, want %q", got, want)
+	}
+
 	if res.StatusCode != http.StatusOK {
 		t.Errorf("unexpected status code, expected '200' got '%d'", res.StatusCode)
 	}
@@ -81,6 +89,10 @@ func TestClient_QueryWhenSomeAreAvailable(t *testing.T) {
 
 	if client.currentHost != 1 {
 		t.Errorf("expected to move on to the following host")
+	}
+
+	if got, want := client.Host(), u2.Host; got != want {
+		t.Errorf("unexpected host after failover, got %q, want %q", got, want)
 	}
 
 	if res.StatusCode != http.StatusOK {
@@ -161,6 +173,13 @@ func TestClient_BasicAuthIsForwarded(t *testing.T) {
 
 	if res.StatusCode != http.StatusOK {
 		t.Errorf("expected successful authenticated request")
+	}
+}
+
+func TestClient_WithScheme(t *testing.T) {
+	client := NewClient(http.DefaultClient, []string{"localhost:4001"}, WithScheme("https"))
+	if got, want := client.Scheme(), "https"; got != want {
+		t.Fatalf("unexpected scheme, got %q, want %q", got, want)
 	}
 }
 

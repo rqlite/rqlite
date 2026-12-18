@@ -139,6 +139,18 @@ func (c *Client) withTimeout(d time.Duration) *Client {
 	return &clientCopy
 }
 
+// Scheme returns the scheme, "http" or "https", the client uses to talk to
+// its hosts.
+func (c *Client) Scheme() string {
+	return c.scheme
+}
+
+// Host returns the address, in host:port form, of the host the client is
+// currently using. It changes when the client fails over to another host.
+func (c *Client) Host() string {
+	return c.hosts[c.currentHost]
+}
+
 // GetDirect sends a GET request to the exact URL provided, with authentication
 // but without host override or failover. Use this when you need to target a
 // specific node rather than any node in the cluster.
