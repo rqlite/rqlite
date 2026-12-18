@@ -104,8 +104,7 @@ type LegacyBackupReader struct {
 }
 
 // NewLegacyBackupReader passes compressed bytes through until the source
-// returns EOF or an error. This can time out if the server keeps the source
-// open. Decompressed output stops at the end of the first gzip stream.
+// returns EOF or an error.
 func NewLegacyBackupReader(r io.Reader, compressed bool) (*LegacyBackupReader, error) {
 	if compressed {
 		return &LegacyBackupReader{r: io.NopCloser(r)}, nil
