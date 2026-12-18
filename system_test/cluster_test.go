@@ -1776,7 +1776,7 @@ COMMIT;
 		t.Fatalf(`contents of backup file are incorrect exp: %s, got %s`, exp, got)
 	}
 
-	// The follower must strip the internode trailer before forwarding gzip.
+	// Check that we can also retrieve a compressed backup from the leader via the follower.
 	if err := followers[0].Backup(backupFile, true, "sql"); err != nil {
 		t.Fatal(err)
 	}
