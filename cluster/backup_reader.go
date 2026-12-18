@@ -92,6 +92,12 @@ func newBackupGzipReader(r io.Reader, crc32cTrailer bool) (*gzip.Reader, error) 
 	if err != nil {
 		return nil, err
 	}
+	// With multistream disabled, gzip returns EOF as soon as the first
+	// stream ends. Enabling it makes gzip call backupTrailerReader.Read
+	// again to look for another gzip header. On that read, the reader
+	// reaches EOF on the source and checks the four bytes it held back
+	// against the computed CRC-32C. Skip this extra read for older servers
+	// because they keep the connection open and the read would block.
 	gz.Multistream(crc32cTrailer)
 	return gz, nil
 }
