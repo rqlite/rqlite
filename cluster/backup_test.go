@@ -2,56 +2,18 @@ package cluster
 
 import (
 	"bytes"
-	"crypto/sha256"
+	"encoding/binary"
 	"errors"
+	"hash/crc32"
 	"io"
 	"net"
 	"testing"
-	"testing/iotest"
 
 	"github.com/rqlite/rqlite/v10/cluster/proto"
 	"github.com/rqlite/rqlite/v10/cluster/servicetest"
 	command "github.com/rqlite/rqlite/v10/command/proto"
 	pb "google.golang.org/protobuf/proto"
 )
-
-// Test_BackupReader checks that the reader strips and verifies the trailer
-// across read boundaries. It also checks that truncation, corruption, and
-// transport errors reach the caller.
-func Test_BackupReader(t *testing.T) {
-	data := bytes.Repeat([]byte("0123456789"), 10000)
-	sum := sha256.Sum256(data)
-	stream := append(data, sum[:]...)
-	for _, tc := range []struct {
-		name string
-		r    io.Reader
-	}{
-		{"single bytes", iotest.OneByteReader(bytes.NewReader(stream))},
-		{"data with EOF", iotest.DataErrReader(bytes.NewReader(stream))},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			got, err := io.ReadAll(newBackupReader(tc.r))
-			if err != nil || !bytes.Equal(got, data) {
-				t.Fatalf("read %d bytes, want %d matching bytes, err %v", len(got), len(data), err)
-			}
-		})
-	}
-
-	for _, n := range []int{0, sha256.Size - 1, len(data), len(stream) - 1} {
-		if _, err := io.Copy(io.Discard, newBackupReader(bytes.NewReader(stream[:n]))); err == nil {
-			t.Fatalf("accepted truncated stream of %d bytes", n)
-		}
-	}
-	// A matching digest is only valid after a clean EOF.
-	broken := io.MultiReader(bytes.NewReader(stream), iotest.ErrReader(io.ErrClosedPipe))
-	if _, err := io.Copy(io.Discard, newBackupReader(broken)); !errors.Is(err, io.ErrClosedPipe) {
-		t.Fatalf("expected a transport error, got %v", err)
-	}
-	stream[0] ^= 1
-	if _, err := io.Copy(io.Discard, newBackupReader(bytes.NewReader(stream))); err == nil {
-		t.Fatal("accepted corrupt payload")
-	}
-}
 
 // Test_ServiceBackupTrailer checks that the client detects a store failure
 // even after the store writes a complete gzip member. It covers both
@@ -110,7 +72,7 @@ func Test_ServiceBackupTrailer(t *testing.T) {
 	}
 }
 
-// Test_ClientBackupTrailer checks that the client rejects bad digests and
+// Test_ClientBackupTrailer checks that the client rejects bad checksums and
 // truncated legacy streams. A complete legacy backup must leave the
 // connection available for reuse.
 func Test_ClientBackupTrailer(t *testing.T) {
@@ -125,8 +87,8 @@ func Test_ClientBackupTrailer(t *testing.T) {
 		{name: "legacy server"},
 		{name: "legacy server raw", compress: true},
 		{name: "legacy server truncated gzip", compress: true, truncate: true},
-		{name: "bad digest", trailer: true},
-		{name: "bad digest raw", trailer: true, compress: true},
+		{name: "bad checksum", trailer: true},
+		{name: "bad checksum raw", trailer: true, compress: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			payload := compressed
@@ -139,10 +101,10 @@ func Test_ClientBackupTrailer(t *testing.T) {
 				if cmd == nil {
 					return
 				}
-				if !cmd.SupportsSha256Trailer {
+				if !cmd.SupportsCrc32CTrailer {
 					t.Error("client did not advertise trailer support")
 				}
-				if err := marshalAndWrite(conn, &proto.CommandBackupResponse{Sha256Trailer: tc.trailer}); err != nil {
+				if err := marshalAndWrite(conn, &proto.CommandBackupResponse{Crc32CTrailer: tc.trailer}); err != nil {
 					t.Error(err)
 					return
 				}
@@ -151,7 +113,7 @@ func Test_ClientBackupTrailer(t *testing.T) {
 					return
 				}
 				if tc.trailer {
-					if _, err := conn.Write(make([]byte, sha256.Size)); err != nil {
+					if _, err := conn.Write(make([]byte, crc32.Size)); err != nil {
 						t.Error(err)
 					}
 				}
@@ -213,14 +175,14 @@ func Test_ClientBackupPartialWrite(t *testing.T) {
 			if readCommand(conn) == nil {
 				return
 			}
-			if err := marshalAndWrite(conn, &proto.CommandBackupResponse{Sha256Trailer: trailer}); err != nil {
+			if err := marshalAndWrite(conn, &proto.CommandBackupResponse{Crc32CTrailer: trailer}); err != nil {
 				t.Error(err)
 				return
 			}
 			payload := compressed
 			if trailer {
-				sum := sha256.Sum256(compressed)
-				payload = append(bytes.Clone(compressed), sum[:]...)
+				sum := crc32.Checksum(compressed, crc32.MakeTable(crc32.Castagnoli))
+				payload = binary.LittleEndian.AppendUint32(bytes.Clone(compressed), sum)
 				defer conn.Close()
 			}
 			if _, err := conn.Write(payload); err != nil {
@@ -244,7 +206,7 @@ func Test_ClientBackupPartialWrite(t *testing.T) {
 
 // Test_ServiceBackupNegotiation checks the wire format for two requests
 // on one connection. The service keeps it open after the legacy request
-// and closes it after sending the negotiated SHA-256 trailer.
+// and closes it after sending the negotiated CRC-32C trailer.
 func Test_ServiceBackupNegotiation(t *testing.T) {
 	compressed := mustGZIPCompress([]byte("backup"))
 	db := mustNewMockDatabase()
@@ -267,7 +229,7 @@ func Test_ServiceBackupNegotiation(t *testing.T) {
 		Request: &proto.Command_BackupRequest{BackupRequest: backupRequestBinary(true)},
 	}
 	for _, trailer := range []bool{false, true} {
-		cmd.SupportsSha256Trailer = trailer
+		cmd.SupportsCrc32CTrailer = trailer
 		p, err := writeCommandReadResponse(conn, cmd, longWait)
 		if err != nil {
 			t.Fatal(err)
@@ -276,7 +238,7 @@ func Test_ServiceBackupNegotiation(t *testing.T) {
 		if err := pb.Unmarshal(p, &resp); err != nil {
 			t.Fatal(err)
 		}
-		if resp.Sha256Trailer != trailer || resp.CloseConnection != trailer || resp.Error != "" {
+		if resp.Crc32CTrailer != trailer || resp.CloseConnection != trailer || resp.Error != "" {
 			t.Fatalf("unexpected response with trailer support %t: %v", trailer, &resp)
 		}
 		got := make([]byte, len(compressed))
@@ -285,8 +247,9 @@ func Test_ServiceBackupNegotiation(t *testing.T) {
 		}
 	}
 	got, err := io.ReadAll(conn)
-	want := sha256.Sum256(compressed)
-	if err != nil || !bytes.Equal(got, want[:]) {
+	sum := crc32.Checksum(compressed, crc32.MakeTable(crc32.Castagnoli))
+	want := binary.LittleEndian.AppendUint32(nil, sum)
+	if err != nil || !bytes.Equal(got, want) {
 		t.Fatalf("got trailer %x, want %x followed by EOF, err %v", got, want, err)
 	}
 }

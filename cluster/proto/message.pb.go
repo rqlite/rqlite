@@ -250,8 +250,8 @@ type Command struct {
 	//	*Command_PromoteNodeRequest
 	Request     isCommand_Request `protobuf_oneof:"request"`
 	Credentials *Credentials      `protobuf:"bytes,4,opt,name=credentials,proto3" json:"credentials,omitempty"`
-	// BACKUP_STREAM only. The client can verify a SHA-256 trailer.
-	SupportsSha256Trailer bool `protobuf:"varint,16,opt,name=supports_sha256_trailer,json=supportsSha256Trailer,proto3" json:"supports_sha256_trailer,omitempty"`
+	// BACKUP_STREAM only. The client can verify a CRC-32C trailer.
+	SupportsCrc32CTrailer bool `protobuf:"varint,16,opt,name=supports_crc32c_trailer,json=supportsCrc32cTrailer,proto3" json:"supports_crc32c_trailer,omitempty"`
 	unknownFields         protoimpl.UnknownFields
 	sizeCache             protoimpl.SizeCache
 }
@@ -424,9 +424,9 @@ func (x *Command) GetCredentials() *Credentials {
 	return nil
 }
 
-func (x *Command) GetSupportsSha256Trailer() bool {
+func (x *Command) GetSupportsCrc32CTrailer() bool {
 	if x != nil {
-		return x.SupportsSha256Trailer
+		return x.SupportsCrc32CTrailer
 	}
 	return false
 }
@@ -730,8 +730,8 @@ type CommandBackupResponse struct {
 	Error           string                 `protobuf:"bytes,1,opt,name=error,proto3" json:"error,omitempty"`
 	Data            []byte                 `protobuf:"bytes,2,opt,name=data,proto3" json:"data,omitempty"`
 	CloseConnection bool                   `protobuf:"varint,3,opt,name=close_connection,json=closeConnection,proto3" json:"close_connection,omitempty"`
-	// A successful BACKUP_STREAM ends with the raw SHA-256 of the gzip bytes and EOF.
-	Sha256Trailer bool `protobuf:"varint,4,opt,name=sha256_trailer,json=sha256Trailer,proto3" json:"sha256_trailer,omitempty"`
+	// A successful BACKUP_STREAM ends with the little-endian CRC-32C of the gzip bytes and EOF.
+	Crc32CTrailer bool `protobuf:"varint,4,opt,name=crc32c_trailer,json=crc32cTrailer,proto3" json:"crc32c_trailer,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -787,9 +787,9 @@ func (x *CommandBackupResponse) GetCloseConnection() bool {
 	return false
 }
 
-func (x *CommandBackupResponse) GetSha256Trailer() bool {
+func (x *CommandBackupResponse) GetCrc32CTrailer() bool {
 	if x != nil {
-		return x.Sha256Trailer
+		return x.Crc32CTrailer
 	}
 	return false
 }
@@ -1352,7 +1352,7 @@ const file_message_proto_rawDesc = "" +
 	"\x13demote_node_request\x18\x0e \x01(\v2\x1a.command.DemoteNodeRequestH\x00R\x11demoteNodeRequest\x12O\n" +
 	"\x14promote_node_request\x18\x0f \x01(\v2\x1b.command.PromoteNodeRequestH\x00R\x12promoteNodeRequest\x126\n" +
 	"\vcredentials\x18\x04 \x01(\v2\x14.cluster.CredentialsR\vcredentials\x126\n" +
-	"\x17supports_sha256_trailer\x18\x10 \x01(\bR\x15supportsSha256Trailer\"\xc7\x03\n" +
+	"\x17supports_crc32c_trailer\x18\x10 \x01(\bR\x15supportsCrc32cTrailer\"\xc7\x03\n" +
 	"\x04Type\x12\x18\n" +
 	"\x14COMMAND_TYPE_UNKNOWN\x10\x00\x12\x1e\n" +
 	"\x1aCOMMAND_TYPE_GET_NODE_META\x10\x01\x12\x18\n" +
@@ -1392,7 +1392,7 @@ const file_message_proto_rawDesc = "" +
 	"\x05error\x18\x01 \x01(\tR\x05error\x12\x12\n" +
 	"\x04data\x18\x02 \x01(\fR\x04data\x12)\n" +
 	"\x10close_connection\x18\x03 \x01(\bR\x0fcloseConnection\x12%\n" +
-	"\x0esha256_trailer\x18\x04 \x01(\bR\rsha256Trailer\"V\n" +
+	"\x0ecrc32c_trailer\x18\x04 \x01(\bR\rcrc32cTrailer\"V\n" +
 	"\x13CommandLoadResponse\x12\x14\n" +
 	"\x05error\x18\x01 \x01(\tR\x05error\x12)\n" +
 	"\x10close_connection\x18\x02 \x01(\bR\x0fcloseConnection\"[\n" +
