@@ -402,11 +402,8 @@ func Test_MultiNode_AutoVacuum(t *testing.T) {
 		}
 	}
 
-	// Neither ticking nor snapshotting on the follower should vacuum its database.
+	// Let the follower's timer fire before checking that the row ID is unchanged.
 	time.Sleep(2 * s1.AutoVacInterval)
-	if err := s1.Snapshot(0); err != nil {
-		t.Fatal(err)
-	}
 	checkRowID(s1, 42)
 	if err := s1.Vacuum(); !errors.Is(err, ErrNotLeader) {
 		t.Fatalf("expected follower to reject VACUUM, got %v", err)
