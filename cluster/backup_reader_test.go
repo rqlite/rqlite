@@ -91,7 +91,7 @@ func Test_CRC32BackupReaderErrors(t *testing.T) {
 		payload := mustGZIPCompress([]byte("backup"))
 		for _, compressed := range []bool{false, true} {
 			err := readCRC32Backup(bytes.NewReader(payload), compressed)
-			if !isBackupChecksumMismatch(err) {
+			if isBackupChecksumMatch(err) {
 				t.Fatalf("compressed=%t: got %v, want CRC-32C checksum mismatch", compressed, err)
 			}
 		}
@@ -103,7 +103,7 @@ func Test_CRC32BackupReaderErrors(t *testing.T) {
 		truncatedStream := stream[:len(stream)-1]
 		for _, compressed := range []bool{false, true} {
 			err := readCRC32Backup(bytes.NewReader(truncatedStream), compressed)
-			if !isBackupChecksumMismatch(err) {
+			if isBackupChecksumMatch(err) {
 				t.Fatalf("compressed=%t: got %v, want CRC-32C checksum mismatch", compressed, err)
 			}
 		}
@@ -115,7 +115,7 @@ func Test_CRC32BackupReaderErrors(t *testing.T) {
 		corruptedStream := corruptBackupCRC(stream)
 		for _, compressed := range []bool{false, true} {
 			err := readCRC32Backup(bytes.NewReader(corruptedStream), compressed)
-			if !isBackupChecksumMismatch(err) {
+			if isBackupChecksumMatch(err) {
 				t.Fatalf("compressed=%t: got %v, want CRC-32C checksum mismatch", compressed, err)
 			}
 		}
@@ -133,7 +133,7 @@ func Test_CRC32BackupReaderErrors(t *testing.T) {
 		}
 		// Compressed passthrough detects the altered byte at EOF.
 		err = readCRC32Backup(bytes.NewReader(stream), true)
-		if !isBackupChecksumMismatch(err) {
+		if isBackupChecksumMatch(err) {
 			t.Fatalf("got %v, want CRC-32C checksum mismatch", err)
 		}
 	})
@@ -176,8 +176,10 @@ func readCRC32Backup(src io.Reader, compressed bool) error {
 	return err
 }
 
-func isBackupChecksumMismatch(err error) bool {
-	return err != nil && strings.Contains(err.Error(), "CRC-32C checksum mismatch")
+// Only an explicit CRC-32C mismatch should satisfy a corruption test.
+// An unrelated error must fail the test just as a successful read would.
+func isBackupChecksumMatch(err error) bool {
+	return err == nil || !strings.Contains(err.Error(), "CRC-32C checksum mismatch")
 }
 
 // Test_CRC32BackupReaderFragmented checks that the reader strips the trailer

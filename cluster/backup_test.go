@@ -148,7 +148,7 @@ func Test_ClientBackupBadChecksum(t *testing.T) {
 		br.Compress = compress
 		var buf bytes.Buffer
 		n, err := c.Backup(t.Context(), br, srv.Addr(), nil, longWait, &buf)
-		if !isBackupChecksumMismatch(err) {
+		if isBackupChecksumMatch(err) {
 			t.Fatalf("compressed=%t: expected a checksum error, got %v", compress, err)
 		}
 		want := data
