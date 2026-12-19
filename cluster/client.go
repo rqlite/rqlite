@@ -1,7 +1,6 @@
 package cluster
 
 import (
-	"compress/gzip"
 	"context"
 	"crypto/tls"
 	"encoding/binary"
@@ -271,7 +270,8 @@ func (c *Client) Backup(ctx context.Context, br *command.BackupRequest, nodeAddr
 	defer conn.Close()
 
 	command := &proto.Command{
-		Type: proto.Command_COMMAND_TYPE_BACKUP_STREAM,
+		Type:                  proto.Command_COMMAND_TYPE_BACKUP_STREAM,
+		SupportsCrc32CTrailer: true,
 		Request: &proto.Command_BackupRequest{
 			BackupRequest: br,
 		},
@@ -292,6 +292,7 @@ func (c *Client) Backup(ctx context.Context, br *command.BackupRequest, nodeAddr
 	a := &proto.CommandBackupResponse{}
 	err = pb.Unmarshal(p, a)
 	if err != nil {
+		handleConnError(conn)
 		return 0, err
 	}
 	if a.Error != "" {
@@ -301,24 +302,16 @@ func (c *Client) Backup(ctx context.Context, br *command.BackupRequest, nodeAddr
 		return 0, errors.New(a.Error)
 	}
 
-	// The backup stream is unconditionally compressed, so depending on whether
-	// the user requested compression, we may need to decompress the response.
-	// A stream that ends early leaves the connection mid-message, so it must
-	// not go back to the pool.
-	var rc io.ReadCloser
-	rc = conn
-	if !br.Compress {
-		gzr, err := gzip.NewReader(conn)
-		if err != nil {
-			handleConnError(conn)
-			return 0, err
-		}
-		gzr.Multistream(false)
-		rc = gzr
-		defer rc.Close()
-	}
-	n, err := io.Copy(w, rc)
+	r, err := NewBackupReader(conn, br.Compress, a.Crc32CTrailer)
 	if err != nil {
+		handleConnError(conn)
+		return 0, err
+	}
+	defer r.Close()
+
+	n, err := io.Copy(w, r)
+	// Compressed passthrough and trailer verification both read to connection EOF.
+	if err != nil || a.CloseConnection || a.Crc32CTrailer || br.Compress {
 		handleConnError(conn)
 	}
 	return int(n), err
