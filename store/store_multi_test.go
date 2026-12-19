@@ -352,6 +352,76 @@ func Test_MultiNodeSimple(t *testing.T) {
 	testFn2(t, s1)
 }
 
+// Test_MultiNode_AutoVacuum enables scheduling only on the follower. VACUUM
+// can renumber implicit row IDs, so both nodes must apply it at the same
+// point in the log, even if one node never schedules it.
+func Test_MultiNode_AutoVacuum(t *testing.T) {
+	s0, ln0 := mustNewStore(t)
+	defer ln0.Close()
+	s0.ElectionTimeout = 10 * time.Second // Allow time for leadership transfer.
+	if err := s0.Open(); err != nil {
+		t.Fatal(err)
+	}
+	defer s0.Close(true)
+	if err := s0.Bootstrap(NewServer(s0.ID(), s0.Addr(), true)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s0.WaitForLeader(10 * time.Second); err != nil {
+		t.Fatal(err)
+	}
+
+	s1, ln1 := mustNewStore(t)
+	defer ln1.Close()
+	s1.AutoVacInterval = 50 * time.Millisecond
+	if err := s1.Open(); err != nil {
+		t.Fatal(err)
+	}
+	defer s1.Close(true)
+	if err := s0.Join(joinRequest(s1.ID(), s1.Addr(), true)); err != nil {
+		t.Fatal(err)
+	}
+	er := executeRequestFromStrings([]string{
+		`CREATE TABLE foo(name TEXT)`,
+		`INSERT INTO foo(rowid, name) VALUES (42, 'fiona')`,
+	}, false, true)
+	_, idx, err := s0.Execute(t.Context(), er)
+	if err != nil {
+		t.Fatal(err)
+	}
+	testPoll(t, func() bool { return s1.DBAppliedIndex() == idx }, 10*time.Millisecond, 5*time.Second)
+
+	checkRowID := func(s *Store, id int) {
+		t.Helper()
+		rows, err := s.db.QueryStringStmt(`SELECT rowid, name FROM foo`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := fmt.Sprintf(`[{"columns":["rowid","name"],"types":["integer","text"],"values":[[%d,"fiona"]]}]`, id)
+		if got := asJSON(rows); got != want {
+			t.Fatalf("node %s: expected %s, got %s", s.ID(), want, got)
+		}
+	}
+
+	// Neither ticking nor snapshotting on the follower should vacuum its database.
+	time.Sleep(2 * s1.AutoVacInterval)
+	if err := s1.Snapshot(0); err != nil {
+		t.Fatal(err)
+	}
+	checkRowID(s1, 42)
+	if err := s1.Vacuum(); !errors.Is(err, ErrNotLeader) {
+		t.Fatalf("expected follower to reject VACUUM, got %v", err)
+	}
+
+	if err := s0.Stepdown(true, s1.ID()); err != nil {
+		t.Fatal(err)
+	}
+	testPoll(t, func() bool {
+		return s1.IsLeader() && s1.DBAppliedIndex() > idx && s0.DBAppliedIndex() > idx
+	}, 10*time.Millisecond, 5*time.Second)
+	checkRowID(s0, 1)
+	checkRowID(s1, 1)
+}
+
 // Test_MultiNode_AutoOptimize enables auto-optimization only on the follower.
 // It must leave statistics alone until it becomes leader, then replicate the
 // analysis to the other node even though that node has the feature disabled.

@@ -152,46 +152,6 @@ func Test_OpenStoreSingleNode_VacuumFullNeeded(t *testing.T) {
 	}
 }
 
-func Test_OpenStoreSingleNode_VacuumTimes(t *testing.T) {
-	s0, ln0 := mustNewStore(t)
-	defer s0.Close(true)
-	defer ln0.Close()
-	if err := s0.Open(); err != nil {
-		t.Fatalf("failed to open single-node store: %s", err.Error())
-	}
-	_, err := s0.LastVacuumTime()
-	if err == nil {
-		t.Fatal("expected error getting last vacuum time")
-	}
-	_, err = s0.getKeyTime(baseVacuumTimeKey)
-	if err == nil {
-		t.Fatal("expected error getting base time")
-	}
-
-	s1, ln1 := mustNewStore(t)
-	s1.AutoVacInterval = time.Hour
-	defer s1.Close(true)
-	defer ln1.Close()
-	if err := s1.Open(); err != nil {
-		t.Fatalf("failed to open single-node store: %s", err.Error())
-	}
-
-	time.Sleep(100 * time.Millisecond)
-	now := time.Now()
-	_, err = s1.LastVacuumTime()
-	if err == nil {
-		t.Fatal("expected error getting last vacuum time")
-	}
-	bt, err := s1.getKeyTime(baseVacuumTimeKey)
-	if err != nil {
-		t.Fatalf("error getting base time: %s", err.Error())
-	}
-
-	if !bt.Before(now) {
-		t.Fatal("expected last base time to be before now")
-	}
-}
-
 func Test_SingleNodeExplicitVacuumOK(t *testing.T) {
 	s, ln := mustNewStore(t)
 	defer ln.Close()
@@ -458,121 +418,88 @@ func Test_SingleNodeExplicitVacuumOK_Stress(t *testing.T) {
 	testPoll(t, doQuery, 100*time.Millisecond, 5*time.Second)
 }
 
-// Test_SingleNode_SnapshotWithAutoVac tests that a Store correctly operates
-// when performing both Snapshots and Auto-Vacuums.
-func Test_SingleNode_SnapshotWithAutoVac(t *testing.T) {
+// Test_SingleNode_AutoVacuum checks that auto-vacuum waits for readiness,
+// runs without a snapshot, and survives a snapshot and restart.
+func Test_SingleNode_AutoVacuum(t *testing.T) {
 	s, ln := mustNewStore(t)
 	defer ln.Close()
-	s.SnapshotThreshold = 8192 // Ensures Snapshot not triggered during testing.
+	s.AutoVacInterval = 50 * time.Millisecond
+	ready := make(chan struct{})
+	s.RegisterReadyChannel(ready)
 	if err := s.Open(); err != nil {
-		t.Fatalf("failed to open single-node store: %s", err.Error())
+		t.Fatal(err)
 	}
 	defer s.Close(true)
 	if err := s.Bootstrap(NewServer(s.ID(), s.Addr(), true)); err != nil {
-		t.Fatalf("failed to bootstrap single-node store: %s", err.Error())
+		t.Fatal(err)
 	}
 	if _, err := s.WaitForLeader(10 * time.Second); err != nil {
-		t.Fatalf("Error waiting for leader: %s", err)
+		t.Fatal(err)
+	}
+	failed := stats.Get(numAutoVacuumsFailed).String()
+	time.Sleep(2 * s.AutoVacInterval)
+	if s.DBAppliedIndex() != 0 || stats.Get(numAutoVacuumsFailed).String() != failed {
+		t.Fatal("unexpected auto-vacuum before the leader was ready")
 	}
 
-	// Create a table, and insert some data.
-	er := executeRequestFromString(`CREATE TABLE foo (id INTEGER NOT NULL PRIMARY KEY, name TEXT)`,
-		false, false)
-	_, _, err := s.Execute(context.Background(), er)
-	if err != nil {
-		t.Fatalf("failed to execute on single node: %s", err.Error())
-	}
-	for range 100 {
-		_, _, err := s.Execute(context.Background(), executeRequestFromString(`INSERT INTO foo(name) VALUES("fiona")`, false, false))
-		if err != nil {
-			t.Fatalf("failed to execute INSERT on single node: %s", err.Error())
-		}
-	}
-
-	// Force an initial snapshot, shouldn't need a full snapshot afterwards
+	close(ready)
+	testPoll(t, func() bool { return s.DBAppliedIndex() > 0 }, 10*time.Millisecond, 5*time.Second)
 	if err := s.Snapshot(0); err != nil {
-		t.Fatalf("failed to snapshot single-node store: %s", err.Error())
-	}
-	if dn, err := s.snapshotStore.DueNext(); err != nil {
-		t.Fatalf("failed to check snapshot due next: %s", err.Error())
-	} else if dn != snapshot.Incremental {
-		t.Fatalf("expected incremental snapshot due next, got %s", dn)
+		t.Fatal(err)
 	}
 
-	// Enable auto-vacuuming. Need to go under the covers to init the vacuum times.
-	s.AutoVacInterval = 1 * time.Nanosecond
-	if err := s.initVacuumTime(); err != nil {
-		t.Fatalf("failed to initialize vacuum time: %s", err.Error())
+	// Wait for another automatic VACUUM to advance the log, then check
+	// that the next snapshot can still be incremental.
+	idx := s.DBAppliedIndex()
+	testPoll(t, func() bool { return s.DBAppliedIndex() > idx }, 10*time.Millisecond, 5*time.Second)
+	if dn, err := s.snapshotStore.DueNext(); err != nil || dn != snapshot.Incremental {
+		t.Fatalf("expected incremental snapshot after VACUUM, got %s, err %v", dn, err)
 	}
-	time.Sleep(1 * time.Second)
-	if n, err := s.autoVacNeeded(time.Now()); err != nil {
-		t.Fatalf("failed to check if auto-vacuum is needed: %s", err.Error())
-	} else if !n {
-		t.Fatalf("expected auto-vacuum to be needed")
-	}
-
-	// Force another snapshot, this time a VACUUM should be triggered.
-	if err := s.Snapshot(0); err != nil {
-		t.Fatalf("failed to snapshot single-node store: %s", err.Error())
-	}
-	if exp, got := 1, s.numAutoVacuums; exp != got {
-		t.Fatalf("expected %d auto-vacuums, got %d", exp, got)
-	}
-
-	s.AutoVacInterval = 1 * time.Hour
-	if n, err := s.autoVacNeeded(time.Now()); err != nil {
-		t.Fatalf("failed to check if auto-vacuum is needed: %s", err.Error())
-	} else if n {
-		t.Fatalf("auto-vacuum should not be needed")
-	}
-
-	// Query the data, make sure it looks good after all this.
-	qr := queryRequestFromString("SELECT COUNT(*) FROM foo", false, true, false)
-	r, _, _, err := s.Query(context.Background(), qr)
-	if err != nil {
-		t.Fatalf("failed to query single node: %s", err.Error())
-	}
-	if exp, got := `[{"columns":["COUNT(*)"],"types":["integer"],"values":[[100]]}]`, asJSON(r); exp != got {
-		t.Fatalf("unexpected results for query\nexp: %s\ngot: %s", exp, got)
-	}
-
-	// Make sure the node works across a restart
-	preAVT, err := s.LastVacuumTime()
-	if err != nil {
-		t.Fatalf("failed to get last vacuum time: %s", err.Error())
-	}
-
 	if err := s.Close(true); err != nil {
-		t.Fatalf("failed to close store: %s", err.Error())
+		t.Fatal(err)
 	}
+
+	// Reopening the same Store starts a new worker.
 	if err := s.Open(); err != nil {
-		t.Fatalf("failed to open store: %s", err.Error())
+		t.Fatal(err)
+	}
+	if _, err := s.WaitForLeader(10 * time.Second); err != nil {
+		t.Fatal(err)
+	}
+	idx = s.DBAppliedIndex()
+	testPoll(t, func() bool { return s.DBAppliedIndex() > idx }, 10*time.Millisecond, 5*time.Second)
+}
+
+// A committed VACUUM can still fail in SQLite if the writer is in a transaction.
+func Test_SingleNode_AutoVacuum_SQLFailure(t *testing.T) {
+	s, ln := mustNewStore(t)
+	defer ln.Close()
+	s.AutoVacInterval = time.Hour
+	if err := s.Open(); err != nil {
+		t.Fatal(err)
 	}
 	defer s.Close(true)
+	if err := s.Bootstrap(NewServer(s.ID(), s.Addr(), true)); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := s.WaitForLeader(10 * time.Second); err != nil {
-		t.Fatalf("Error waiting for leader: %s", err)
+		t.Fatal(err)
 	}
 
-	postAVT, err := s.LastVacuumTime()
-	if err != nil {
-		t.Fatalf("failed to get last vacuum time: %s", err.Error())
+	mustExecute(t, s, []string{"BEGIN"})
+	succeeded := stats.Get(numAutoVacuums).String()
+	failed := stats.Get(numAutoVacuumsFailed).String()
+	s.doAutoVacuum()
+	if stats.Get(numAutoVacuumsFailed).String() == failed {
+		t.Fatal("expected VACUUM in a transaction to count as a failure")
 	}
-	if preAVT != postAVT {
-		t.Fatalf("expected last vacuum time to be the same across restarts")
+	if stats.Get(numAutoVacuums).String() != succeeded {
+		t.Fatal("failed VACUUM recorded as successful")
 	}
-	if n, err := s.autoVacNeeded(time.Now()); err != nil {
-		t.Fatalf("failed to check if auto-vacuum is needed: %s", err.Error())
-	} else if n {
-		t.Fatalf("auto-vacuum should not be needed")
-	}
-
-	// Query the data again, make sure it still looks good after all this.
-	r, _, _, err = s.Query(context.Background(), qr)
-	if err != nil {
-		t.Fatalf("failed to query single node: %s", err.Error())
-	}
-	if exp, got := `[{"columns":["COUNT(*)"],"types":["integer"],"values":[[100]]}]`, asJSON(r); exp != got {
-		t.Fatalf("unexpected results for query\nexp: %s\ngot: %s", exp, got)
+	mustExecute(t, s, []string{"ROLLBACK"})
+	s.doAutoVacuum()
+	if stats.Get(numAutoVacuums).String() == succeeded {
+		t.Fatal("expected VACUUM to succeed after rollback")
 	}
 }
 
