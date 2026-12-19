@@ -8,7 +8,6 @@ import (
 	"io"
 	"net"
 	"os"
-	"strings"
 	"testing"
 
 	"github.com/rqlite/rqlite/v10/cluster/proto"
@@ -149,7 +148,7 @@ func Test_ClientBackupBadChecksum(t *testing.T) {
 		br.Compress = compress
 		var buf bytes.Buffer
 		n, err := c.Backup(t.Context(), br, srv.Addr(), nil, longWait, &buf)
-		if err == nil || !strings.Contains(err.Error(), "CRC-32C checksum mismatch") {
+		if !isBackupChecksumMismatch(err) {
 			t.Fatalf("compressed=%t: expected a checksum error, got %v", compress, err)
 		}
 		want := data
