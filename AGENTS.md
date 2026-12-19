@@ -125,5 +125,6 @@ Writes are stored in the Raft log exactly as received. Each statement carries th
 ## Code Style Guidelines
 
 - Always run `go fmt` on modified Go source files
+- Always place unexported helpers at the end of each Go file, including test files, after all exported declarations
 - Prefer standard library packages over third-party dependencies
 - If using a third-party package, explain why it's necessary

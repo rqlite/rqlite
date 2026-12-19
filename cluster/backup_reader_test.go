@@ -160,28 +160,6 @@ func Test_CRC32BackupReaderErrors(t *testing.T) {
 	})
 }
 
-func corruptBackupCRC(stream []byte) []byte {
-	corruptedStream := bytes.Clone(stream)
-	corruptedStream[len(corruptedStream)-1] ^= 1 // Flip one bit in the final checksum byte.
-	return corruptedStream
-}
-
-func readCRC32Backup(src io.Reader, compressed bool) error {
-	r, err := NewCRC32BackupReader(src, compressed)
-	if err != nil {
-		return err
-	}
-	defer r.Close()
-	_, err = io.Copy(io.Discard, r)
-	return err
-}
-
-// Only an explicit CRC-32C mismatch should satisfy a corruption test.
-// An unrelated error must fail the test just as a successful read would.
-func isBackupChecksumMatch(err error) bool {
-	return err == nil || !strings.Contains(err.Error(), "CRC-32C checksum mismatch")
-}
-
 // Test_CRC32BackupReaderFragmented checks that the reader strips the trailer
 // even when its bytes arrive separately or the last read also returns EOF.
 func Test_CRC32BackupReaderFragmented(t *testing.T) {
@@ -206,11 +184,6 @@ func Test_CRC32BackupReaderFragmented(t *testing.T) {
 			}
 		})
 	}
-}
-
-func withBackupCRC(data []byte) []byte {
-	sum := crc32.Checksum(data, crc32.MakeTable(crc32.Castagnoli))
-	return binary.LittleEndian.AppendUint32(bytes.Clone(data), sum)
 }
 
 // Test_LegacyBackupReader checks both output formats against a complete
@@ -261,4 +234,31 @@ func Test_LegacyBackupReaderErrors(t *testing.T) {
 			}
 		})
 	}
+}
+
+func corruptBackupCRC(stream []byte) []byte {
+	corruptedStream := bytes.Clone(stream)
+	corruptedStream[len(corruptedStream)-1] ^= 1 // Flip one bit in the final checksum byte.
+	return corruptedStream
+}
+
+func readCRC32Backup(src io.Reader, compressed bool) error {
+	r, err := NewCRC32BackupReader(src, compressed)
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+	_, err = io.Copy(io.Discard, r)
+	return err
+}
+
+// Only an explicit CRC-32C mismatch should satisfy a corruption test.
+// An unrelated error must fail the test just as a successful read would.
+func isBackupChecksumMatch(err error) bool {
+	return err == nil || !strings.Contains(err.Error(), "CRC-32C checksum mismatch")
+}
+
+func withBackupCRC(data []byte) []byte {
+	sum := crc32.Checksum(data, crc32.MakeTable(crc32.Castagnoli))
+	return binary.LittleEndian.AppendUint32(bytes.Clone(data), sum)
 }
