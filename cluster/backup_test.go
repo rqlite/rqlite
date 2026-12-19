@@ -124,8 +124,8 @@ func Test_ClientBackupLegacyServer(t *testing.T) {
 func Test_ClientBackupBadChecksum(t *testing.T) {
 	data := []byte("backup")
 	compressed := mustGZIPCompress(data)
-	payload := withBackupCRC(compressed)
-	payload[len(payload)-1] ^= 1
+	stream := withBackupCRC(compressed)
+	corruptedStream := corruptBackupCRC(stream)
 	srv := servicetest.NewService()
 	srv.Handler = func(conn net.Conn) {
 		defer conn.Close()
@@ -136,7 +136,7 @@ func Test_ClientBackupBadChecksum(t *testing.T) {
 			t.Error(err)
 			return
 		}
-		if _, err := conn.Write(payload); err != nil {
+		if _, err := conn.Write(corruptedStream); err != nil {
 			t.Error(err)
 		}
 	}
