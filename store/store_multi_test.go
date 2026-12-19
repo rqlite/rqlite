@@ -422,6 +422,72 @@ func Test_MultiNode_AutoVacuum(t *testing.T) {
 	checkRowID(s1, 1)
 }
 
+// Test_MultiNode_AutoVacuum_NoDivergence checks that VACUUM assigns the
+// same implicit row IDs on replicas with different SQLite page layouts.
+// A later write by rowid must affect the same logical row on both nodes.
+func Test_MultiNode_AutoVacuum_NoDivergence(t *testing.T) {
+	leader, follower := newMaintenanceTestStores(t)
+
+	// Reserve extra pages on the follower only, so SQLite allocates the
+	// records table at a different root page there. This local write is
+	// strictly for test setup. Drop the padding table on both nodes before
+	// comparing them so their schemas and logical contents match.
+	executeAndWait(t, leader, follower, `CREATE TABLE padding(data BLOB)`)
+	pad := executeRequestFromString(`INSERT INTO padding VALUES (zeroblob(131072))`, false, false)
+	if results, err := follower.db.Execute(pad.Request, false); err != nil {
+		t.Fatal(err)
+	} else if len(results) != 1 || results[0].GetE().GetError() != "" {
+		t.Fatalf("failed to allocate padding on follower: %s", asJSON(results))
+	}
+
+	// An INTEGER PRIMARY KEY or even a secondary index can cause SQLite
+	// to preserve row IDs. Leave records unindexed and insert sparse IDs
+	// out of order, with enough data to span multiple pages.
+	executeAndWait(t, leader, follower,
+		`CREATE TABLE records(name TEXT, data BLOB)`,
+		`DROP TABLE padding`,
+		`INSERT INTO records(rowid, name, data) VALUES
+		 (100, 'carol', zeroblob(8192)),
+		 (-7, 'alice', zeroblob(8192)),
+		 (42, 'bob', zeroblob(8192))`,
+	)
+	const rootPage = `SELECT rootpage FROM sqlite_schema WHERE name='records'`
+	if localRows(t, leader, rootPage, 1) == localRows(t, follower, rootPage, 1) {
+		t.Fatal("expected records to have different root pages before VACUUM")
+	}
+
+	// Read both databases directly. Comparing the full mapping against
+	// expected values also catches a VACUUM that silently did nothing.
+	checkRows := func(count int, want string) {
+		t.Helper()
+		const query = `SELECT rowid, name FROM records ORDER BY rowid`
+		for _, s := range []*Store{leader, follower} {
+			if got := localRows(t, s, query, count); got != want {
+				t.Fatalf("node %s: expected %s, got %s", s.ID(), want, got)
+			}
+		}
+	}
+	checkRows(3, `[[-7,"alice"],[42,"bob"],[100,"carol"]]`)
+
+	// Run the same Raft write as the automatic worker, exactly once.
+	// Wait for that specific entry before reading the follower's database.
+	before := leader.DBAppliedIndex()
+	if err := leader.Vacuum(); err != nil {
+		t.Fatal(err)
+	}
+	idx := leader.DBAppliedIndex()
+	if idx <= before {
+		t.Fatal("VACUUM did not advance the applied database index")
+	}
+	testPoll(t, func() bool { return follower.DBAppliedIndex() == idx }, 10*time.Millisecond, 5*time.Second)
+	checkRows(3, `[[1,"alice"],[2,"bob"],[3,"carol"]]`)
+
+	// If the replicas assigned row ID 2 differently, this single replicated
+	// DELETE would leave different names on the two nodes.
+	executeAndWait(t, leader, follower, `DELETE FROM records WHERE rowid = 2`)
+	checkRows(2, `[[1,"alice"],[3,"carol"]]`)
+}
+
 // Test_MultiNode_AutoOptimize enables auto-optimization only on the follower.
 // It must leave statistics alone until it becomes leader, then replicate the
 // analysis to the other node even though that node has the feature disabled.
@@ -508,18 +574,15 @@ func Test_MultiNode_AutoOptimize(t *testing.T) {
 	}
 }
 
-// Test_MultiNode_AutoOptimize_NoDivergence checks that auto-optimization leaves
-// both nodes with identical data after INSERT ... SELECT without ORDER BY.
-// The index visits matching rows in descending ID order, while a table scan
-// visits them in ascending order. Analyzing only the leader can therefore
-// change both the row chosen by LIMIT 1 and the IDs assigned to a full copy.
-func Test_MultiNode_AutoOptimize_NoDivergence(t *testing.T) {
-	// Disable both timers so the test controls exactly when analysis runs.
+func newMaintenanceTestStores(t *testing.T) (*Store, *Store) {
+	t.Helper()
+	// Disable both timers so each test controls exactly when maintenance runs.
 	openStore := func() *Store {
 		t.Helper()
 		s, ln := mustNewStore(t)
 		t.Cleanup(func() { ln.Close() })
 		s.AutoOptimizeInterval = 0
+		s.AutoVacInterval = 0
 		if err := s.Open(); err != nil {
 			t.Fatal(err)
 		}
@@ -541,39 +604,49 @@ func Test_MultiNode_AutoOptimize_NoDivergence(t *testing.T) {
 	if err := leader.Join(joinRequest(follower.ID(), follower.Addr(), true)); err != nil {
 		t.Fatal(err)
 	}
+	return leader, follower
+}
 
-	// Send each batch through Raft and wait for the follower to apply it.
-	execute := func(stmts ...string) {
-		t.Helper()
-		results, idx, err := leader.Execute(t.Context(), executeRequestFromStrings(stmts, false, true))
-		if err != nil {
-			t.Fatal(err)
-		}
-		for i, r := range results {
-			if r.GetE() == nil || r.GetE().GetError() != "" {
-				t.Fatalf("statement %d failed: %s", i, asJSON(r))
-			}
-		}
-		testPoll(t, func() bool { return follower.DBAppliedIndex() == idx }, 10*time.Millisecond, 5*time.Second)
+// executeAndWait sends a transaction through Raft and waits for both nodes to apply it.
+func executeAndWait(t *testing.T, leader, follower *Store, stmts ...string) {
+	t.Helper()
+	results, idx, err := leader.Execute(t.Context(), executeRequestFromStrings(stmts, false, true))
+	if err != nil {
+		t.Fatal(err)
 	}
+	for i, r := range results {
+		if r.GetE() == nil || r.GetE().GetError() != "" {
+			t.Fatalf("statement %d failed: %s", i, asJSON(r))
+		}
+	}
+	testPoll(t, func() bool { return follower.DBAppliedIndex() == idx }, 10*time.Millisecond, 5*time.Second)
+}
 
-	// Calling s.db.QueryStringStmt directly bypasses Store.Query and reads each node's own SQLite database.
-	localRows := func(s *Store, query string, want int) string {
-		t.Helper()
-		rows, err := s.db.QueryStringStmt(query)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(rows) != 1 || rows[0].Error != "" || len(rows[0].Values) != want {
-			t.Fatalf("%s on node %s: expected %d rows, got %s", query, s.ID(), want, asJSON(rows))
-		}
-		return asJSON(rows[0].Values)
+// localRows reads the node's own SQLite database, bypassing Store.Query.
+func localRows(t *testing.T, s *Store, query string, want int) string {
+	t.Helper()
+	rows, err := s.db.QueryStringStmt(query)
+	if err != nil {
+		t.Fatal(err)
 	}
+	if len(rows) != 1 || rows[0].Error != "" || len(rows[0].Values) != want {
+		t.Fatalf("%s on node %s: expected %d rows, got %s", query, s.ID(), want, asJSON(rows))
+	}
+	return asJSON(rows[0].Values)
+}
+
+// Test_MultiNode_AutoOptimize_NoDivergence checks that auto-optimization leaves
+// both nodes with identical data after INSERT ... SELECT without ORDER BY.
+// The index visits matching rows in descending ID order, while a table scan
+// visits them in ascending order. Analyzing only the leader can therefore
+// change both the row chosen by LIMIT 1 and the IDs assigned to a full copy.
+func Test_MultiNode_AutoOptimize_NoDivergence(t *testing.T) {
+	leader, follower := newMaintenanceTestStores(t)
 
 	// Keep all rows in one bucket. Sample more than half the index so SQLite
 	// switches from the descending index to a table scan after ANALYZE.
 	const numRows = DefaultAnalyzeLimit + DefaultAnalyzeLimit/2
-	execute(
+	executeAndWait(t, leader, follower,
 		`CREATE TABLE src(id INTEGER PRIMARY KEY, bucket INTEGER, payload TEXT)`,
 		`CREATE INDEX by_bucket ON src(bucket, id DESC)`,
 		fmt.Sprintf(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<%d)
@@ -587,18 +660,18 @@ func Test_MultiNode_AutoOptimize_NoDivergence(t *testing.T) {
 	}
 
 	// Confirm SQLite analyzed the index so skipping analysis can't make the test pass.
-	localRows(leader, `SELECT stat FROM sqlite_stat1 WHERE idx='by_bucket'`, 1)
+	localRows(t, leader, `SELECT stat FROM sqlite_stat1 WHERE idx='by_bucket'`, 1)
 
 	// Compare the stored rows without assuming which scan order SQLite chose.
 	checkCopy := func(stmt string, want int) {
 		t.Helper()
 
 		// Clear dst so each copy starts with an empty table and IDs start at 1.
-		execute(`DELETE FROM dst`, stmt)
+		executeAndWait(t, leader, follower, `DELETE FROM dst`, stmt)
 
 		// Read back in ID order to compare the payload assigned to each generated ID.
 		const query = `SELECT id, payload FROM dst ORDER BY id`
-		if l, f := localRows(leader, query, want), localRows(follower, query, want); l != f {
+		if l, f := localRows(t, leader, query, want), localRows(t, follower, query, want); l != f {
 			t.Errorf("%s: rows differ: leader has %s, follower has %s", stmt, l, f)
 		}
 	}
