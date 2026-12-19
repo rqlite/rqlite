@@ -8,6 +8,7 @@ import (
 	"hash/crc32"
 	"io"
 	"math/rand/v2"
+	"strings"
 	"testing"
 	"testing/iotest"
 )
@@ -64,48 +65,109 @@ func Test_CRC32BackupReader(t *testing.T) {
 	}
 }
 
-// Test_CRC32BackupReaderErrors checks that both output modes detect a
-// corrupt or missing checksum and require a clean EOF after the trailer.
+// Test_CRC32BackupReaderErrors checks how each output mode reports
+// incomplete streams, corrupt data and errors from the underlying reader.
 func Test_CRC32BackupReaderErrors(t *testing.T) {
-	payload := mustGZIPCompress([]byte("backup"))
-	stream := withBackupCRC(payload)
-	badCRC := bytes.Clone(stream)
-	badCRC[len(badCRC)-1] ^= 1
-	badPayload := bytes.Clone(stream)
-	badPayload[0] ^= 1
-	for _, tc := range []struct {
-		name         string
-		data         []byte
-		transportErr error
-	}{
-		{"empty", nil, nil},
-		{"too short", stream[:crc32.Size-1], nil},
-		{"missing trailer", payload, nil},
-		{"short trailer", stream[:len(stream)-1], nil},
-		{"invalid trailer", badCRC, nil},
-		{"corrupt payload", badPayload, nil},
-		{"read error", payload, io.ErrClosedPipe},
-		{"error after valid checksum", stream, io.ErrClosedPipe},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			for _, compressed := range []bool{false, true} {
-				var src io.Reader = bytes.NewReader(tc.data)
-				if tc.transportErr != nil {
-					src = io.MultiReader(src, iotest.ErrReader(tc.transportErr))
-				}
-				r, err := NewCRC32BackupReader(src, compressed)
-				if err == nil {
-					_, err = io.Copy(io.Discard, r)
-					r.Close()
-				}
-				if err == nil || err == io.EOF {
-					t.Fatalf("compressed=%t: accepted invalid backup", compressed)
-				}
-				if tc.transportErr != nil && !errors.Is(err, tc.transportErr) {
-					t.Fatalf("compressed=%t: got %v, want %v", compressed, err, tc.transportErr)
-				}
+	t.Run("empty stream", func(t *testing.T) {
+		for _, compressed := range []bool{false, true} {
+			err := readCRC32Backup(bytes.NewReader(nil), compressed)
+			if !errors.Is(err, io.ErrUnexpectedEOF) {
+				t.Fatalf("compressed=%t: got %v, want unexpected EOF", compressed, err)
 			}
-		})
+		}
+	})
+
+	t.Run("stream shorter than checksum", func(t *testing.T) {
+		stream := []byte{1, 2, 3}
+		for _, compressed := range []bool{false, true} {
+			err := readCRC32Backup(bytes.NewReader(stream), compressed)
+			if !errors.Is(err, io.ErrUnexpectedEOF) {
+				t.Fatalf("compressed=%t: got %v, want unexpected EOF", compressed, err)
+			}
+		}
+	})
+
+	t.Run("missing checksum", func(t *testing.T) {
+		payload := mustGZIPCompress([]byte("backup"))
+		requireBackupChecksumMismatch(t, payload)
+	})
+
+	t.Run("truncated checksum", func(t *testing.T) {
+		payload := mustGZIPCompress([]byte("backup"))
+		stream := withBackupCRC(payload)
+		truncatedStream := stream[:len(stream)-1]
+		requireBackupChecksumMismatch(t, truncatedStream)
+	})
+
+	t.Run("corrupt checksum", func(t *testing.T) {
+		payload := mustGZIPCompress([]byte("backup"))
+		stream := withBackupCRC(payload)
+		corruptedStream := corruptBackupCRC(stream)
+		requireBackupChecksumMismatch(t, corruptedStream)
+	})
+
+	t.Run("corrupt gzip header", func(t *testing.T) {
+		payload := mustGZIPCompress([]byte("backup"))
+		stream := withBackupCRC(payload)
+		stream[0] = 0 // Break the gzip signature without changing the stored CRC.
+
+		// The decoder rejects the header before it reaches the checksum.
+		err := readCRC32Backup(bytes.NewReader(stream), false)
+		if !errors.Is(err, gzip.ErrHeader) {
+			t.Fatalf("got %v, want invalid gzip header", err)
+		}
+		// Compressed passthrough detects the altered byte at EOF.
+		err = readCRC32Backup(bytes.NewReader(stream), true)
+		if err == nil || !strings.Contains(err.Error(), "CRC-32C checksum mismatch") {
+			t.Fatalf("got %v, want CRC-32C checksum mismatch", err)
+		}
+	})
+
+	t.Run("read error before checksum", func(t *testing.T) {
+		payload := mustGZIPCompress([]byte("backup"))
+		for _, compressed := range []bool{false, true} {
+			src := io.MultiReader(bytes.NewReader(payload), iotest.ErrReader(io.ErrClosedPipe))
+			if err := readCRC32Backup(src, compressed); !errors.Is(err, io.ErrClosedPipe) {
+				t.Fatalf("compressed=%t: got %v, want closed pipe", compressed, err)
+			}
+		}
+	})
+
+	t.Run("read error after valid checksum", func(t *testing.T) {
+		payload := mustGZIPCompress([]byte("backup"))
+		stream := withBackupCRC(payload)
+		for _, compressed := range []bool{false, true} {
+			src := io.MultiReader(bytes.NewReader(stream), iotest.ErrReader(io.ErrClosedPipe))
+			if err := readCRC32Backup(src, compressed); !errors.Is(err, io.ErrClosedPipe) {
+				t.Fatalf("compressed=%t: got %v, want closed pipe", compressed, err)
+			}
+		}
+	})
+}
+
+func corruptBackupCRC(stream []byte) []byte {
+	corruptedStream := bytes.Clone(stream)
+	corruptedStream[len(corruptedStream)-1] ^= 1 // Flip one bit in the final checksum byte.
+	return corruptedStream
+}
+
+func readCRC32Backup(src io.Reader, compressed bool) error {
+	r, err := NewCRC32BackupReader(src, compressed)
+	if err != nil {
+		return err
+	}
+	defer r.Close()
+	_, err = io.Copy(io.Discard, r)
+	return err
+}
+
+func requireBackupChecksumMismatch(t *testing.T, stream []byte) {
+	t.Helper()
+	for _, compressed := range []bool{false, true} {
+		err := readCRC32Backup(bytes.NewReader(stream), compressed)
+		if err == nil || !strings.Contains(err.Error(), "CRC-32C checksum mismatch") {
+			t.Fatalf("compressed=%t: got %v, want CRC-32C checksum mismatch", compressed, err)
+		}
 	}
 }
 
