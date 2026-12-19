@@ -89,21 +89,36 @@ func Test_CRC32BackupReaderErrors(t *testing.T) {
 
 	t.Run("missing checksum", func(t *testing.T) {
 		payload := mustGZIPCompress([]byte("backup"))
-		requireBackupChecksumMismatch(t, payload)
+		for _, compressed := range []bool{false, true} {
+			err := readCRC32Backup(bytes.NewReader(payload), compressed)
+			if !isBackupChecksumMismatch(err) {
+				t.Fatalf("compressed=%t: got %v, want CRC-32C checksum mismatch", compressed, err)
+			}
+		}
 	})
 
 	t.Run("truncated checksum", func(t *testing.T) {
 		payload := mustGZIPCompress([]byte("backup"))
 		stream := withBackupCRC(payload)
 		truncatedStream := stream[:len(stream)-1]
-		requireBackupChecksumMismatch(t, truncatedStream)
+		for _, compressed := range []bool{false, true} {
+			err := readCRC32Backup(bytes.NewReader(truncatedStream), compressed)
+			if !isBackupChecksumMismatch(err) {
+				t.Fatalf("compressed=%t: got %v, want CRC-32C checksum mismatch", compressed, err)
+			}
+		}
 	})
 
 	t.Run("corrupt checksum", func(t *testing.T) {
 		payload := mustGZIPCompress([]byte("backup"))
 		stream := withBackupCRC(payload)
 		corruptedStream := corruptBackupCRC(stream)
-		requireBackupChecksumMismatch(t, corruptedStream)
+		for _, compressed := range []bool{false, true} {
+			err := readCRC32Backup(bytes.NewReader(corruptedStream), compressed)
+			if !isBackupChecksumMismatch(err) {
+				t.Fatalf("compressed=%t: got %v, want CRC-32C checksum mismatch", compressed, err)
+			}
+		}
 	})
 
 	t.Run("corrupt gzip header", func(t *testing.T) {
@@ -118,7 +133,7 @@ func Test_CRC32BackupReaderErrors(t *testing.T) {
 		}
 		// Compressed passthrough detects the altered byte at EOF.
 		err = readCRC32Backup(bytes.NewReader(stream), true)
-		if err == nil || !strings.Contains(err.Error(), "CRC-32C checksum mismatch") {
+		if !isBackupChecksumMismatch(err) {
 			t.Fatalf("got %v, want CRC-32C checksum mismatch", err)
 		}
 	})
@@ -161,14 +176,8 @@ func readCRC32Backup(src io.Reader, compressed bool) error {
 	return err
 }
 
-func requireBackupChecksumMismatch(t *testing.T, stream []byte) {
-	t.Helper()
-	for _, compressed := range []bool{false, true} {
-		err := readCRC32Backup(bytes.NewReader(stream), compressed)
-		if err == nil || !strings.Contains(err.Error(), "CRC-32C checksum mismatch") {
-			t.Fatalf("compressed=%t: got %v, want CRC-32C checksum mismatch", compressed, err)
-		}
-	}
+func isBackupChecksumMismatch(err error) bool {
+	return err != nil && strings.Contains(err.Error(), "CRC-32C checksum mismatch")
 }
 
 // Test_CRC32BackupReaderFragmented checks that the reader strips the trailer
