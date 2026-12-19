@@ -25,7 +25,7 @@ func Test_ServiceBackupTrailer(t *testing.T) {
 	for _, tc := range []struct {
 		name     string
 		compress bool
-		fail     bool
+		failExp  bool
 	}{
 		{"compressed", true, false},
 		{"decompressed", false, false},
@@ -39,7 +39,7 @@ func Test_ServiceBackupTrailer(t *testing.T) {
 					t.Error("expected compressed backup on the wire")
 				}
 				n, err := dst.Write(compressed)
-				if err == nil && tc.fail {
+				if err == nil && tc.failExp {
 					err = errors.New("backup failed after writing gzip")
 				}
 				return n, err
@@ -61,8 +61,8 @@ func Test_ServiceBackupTrailer(t *testing.T) {
 			if errors.Is(err, os.ErrDeadlineExceeded) {
 				t.Fatalf("client timed out waiting for the end of the backup: %v", err)
 			}
-			if (err != nil) != tc.fail || n != buf.Len() {
-				t.Fatalf("Backup returned (%d, %v), wrote %d bytes, want failure %t", n, err, buf.Len(), tc.fail)
+			if (err != nil) != tc.failExp || n != buf.Len() {
+				t.Fatalf("Backup returned (%d, %v), wrote %d bytes, want failure %t", n, err, buf.Len(), tc.failExp)
 			}
 			if got := c.pools[s.Addr()].Len(); got != 0 {
 				t.Fatalf("expected no idle connections, got %d", got)
@@ -71,7 +71,7 @@ func Test_ServiceBackupTrailer(t *testing.T) {
 			if tc.compress {
 				want = compressed
 			}
-			if !tc.fail && !bytes.Equal(buf.Bytes(), want) {
+			if !tc.failExp && !bytes.Equal(buf.Bytes(), want) {
 				t.Fatalf("got %x, want %x", buf.Bytes(), want)
 			}
 		})

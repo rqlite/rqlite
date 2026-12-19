@@ -214,9 +214,9 @@ func Test_LegacyBackupReaderErrors(t *testing.T) {
 	badGzip := bytes.Clone(payload)
 	badGzip[len(badGzip)-1] ^= 1
 	for _, tc := range []struct {
-		name string
-		src  io.Reader
-		want error
+		name   string
+		src    io.Reader
+		errExp error
 	}{
 		{"empty", bytes.NewReader(nil), io.ErrUnexpectedEOF},
 		{"short gzip", bytes.NewReader(payload[:len(payload)-1]), io.ErrUnexpectedEOF},
@@ -229,8 +229,8 @@ func Test_LegacyBackupReaderErrors(t *testing.T) {
 				_, err = io.Copy(io.Discard, r)
 				r.Close()
 			}
-			if !errors.Is(err, tc.want) {
-				t.Fatalf("got %v, want %v", err, tc.want)
+			if !errors.Is(err, tc.errExp) {
+				t.Fatalf("got %v, want %v", err, tc.errExp)
 			}
 		})
 	}
