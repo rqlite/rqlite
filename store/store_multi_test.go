@@ -564,76 +564,6 @@ func Test_MultiNode_AutoOptimize(t *testing.T) {
 	}
 }
 
-// Disable the timers so each test controls when maintenance runs.
-func openMaintenanceTestStore(t *testing.T) *Store {
-	t.Helper()
-	s, ln := mustNewStore(t)
-	t.Cleanup(func() { ln.Close() })
-	s.AutoOptimizeInterval = 0
-	s.AutoVacInterval = 0
-	if err := s.Open(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { s.Close(true) })
-	return s
-}
-
-func newMaintenanceTestLeader(t *testing.T) *Store {
-	t.Helper()
-	leader := openMaintenanceTestStore(t)
-	if err := leader.Bootstrap(NewServer(leader.ID(), leader.Addr(), true)); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := leader.WaitForLeader(10 * time.Second); err != nil {
-		t.Fatal(err)
-	}
-	return leader
-}
-
-func joinMaintenanceTestFollower(t *testing.T, leader *Store) *Store {
-	t.Helper()
-	follower := openMaintenanceTestStore(t)
-	if err := leader.Join(joinRequest(follower.ID(), follower.Addr(), true)); err != nil {
-		t.Fatal(err)
-	}
-	return follower
-}
-
-// executeTransaction returns the Raft index of the transaction applied on the leader.
-func executeTransaction(t *testing.T, leader *Store, stmts ...string) uint64 {
-	t.Helper()
-	results, idx, err := leader.Execute(t.Context(), executeRequestFromStrings(stmts, false, true))
-	if err != nil {
-		t.Fatal(err)
-	}
-	for i, r := range results {
-		if r.GetE() == nil || r.GetE().GetError() != "" {
-			t.Fatalf("statement %d failed: %s", i, asJSON(r))
-		}
-	}
-	return idx
-}
-
-// executeAndWait sends a transaction through Raft and waits for both nodes to apply it.
-func executeAndWait(t *testing.T, leader, follower *Store, stmts ...string) {
-	t.Helper()
-	idx := executeTransaction(t, leader, stmts...)
-	testPoll(t, func() bool { return follower.DBAppliedIndex() == idx }, 10*time.Millisecond, 5*time.Second)
-}
-
-// localRows reads the node's own SQLite database, bypassing Store.Query.
-func localRows(t *testing.T, s *Store, query string, want int) string {
-	t.Helper()
-	rows, err := s.db.QueryStringStmt(query)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(rows) != 1 || rows[0].Error != "" || len(rows[0].Values) != want {
-		t.Fatalf("%s on node %s: expected %d rows, got %s", query, s.ID(), want, asJSON(rows))
-	}
-	return asJSON(rows[0].Values)
-}
-
 // Test_MultiNode_AutoOptimize_NoDivergence checks that auto-optimization leaves
 // both nodes with identical data after INSERT ... SELECT without ORDER BY.
 // The index visits matching rows in descending ID order, while a table scan
@@ -3164,4 +3094,74 @@ func Test_MultiNodeRequest_AutoLevel(t *testing.T) {
 	if _, _, _, err := s1.Request(context.Background(), eqr); !errors.Is(err, ErrNotLeader) {
 		t.Fatalf("expected ErrNotLeader for AUTO request on follower, got: %v", err)
 	}
+}
+
+// Disable the timers so each test controls when maintenance runs.
+func openMaintenanceTestStore(t *testing.T) *Store {
+	t.Helper()
+	s, ln := mustNewStore(t)
+	t.Cleanup(func() { ln.Close() })
+	s.AutoOptimizeInterval = 0
+	s.AutoVacInterval = 0
+	if err := s.Open(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close(true) })
+	return s
+}
+
+func newMaintenanceTestLeader(t *testing.T) *Store {
+	t.Helper()
+	leader := openMaintenanceTestStore(t)
+	if err := leader.Bootstrap(NewServer(leader.ID(), leader.Addr(), true)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := leader.WaitForLeader(10 * time.Second); err != nil {
+		t.Fatal(err)
+	}
+	return leader
+}
+
+func joinMaintenanceTestFollower(t *testing.T, leader *Store) *Store {
+	t.Helper()
+	follower := openMaintenanceTestStore(t)
+	if err := leader.Join(joinRequest(follower.ID(), follower.Addr(), true)); err != nil {
+		t.Fatal(err)
+	}
+	return follower
+}
+
+// executeTransaction returns the Raft index of the transaction applied on the leader.
+func executeTransaction(t *testing.T, leader *Store, stmts ...string) uint64 {
+	t.Helper()
+	results, idx, err := leader.Execute(t.Context(), executeRequestFromStrings(stmts, false, true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, r := range results {
+		if r.GetE() == nil || r.GetE().GetError() != "" {
+			t.Fatalf("statement %d failed: %s", i, asJSON(r))
+		}
+	}
+	return idx
+}
+
+// executeAndWait sends a transaction through Raft and waits for both nodes to apply it.
+func executeAndWait(t *testing.T, leader, follower *Store, stmts ...string) {
+	t.Helper()
+	idx := executeTransaction(t, leader, stmts...)
+	testPoll(t, func() bool { return follower.DBAppliedIndex() == idx }, 10*time.Millisecond, 5*time.Second)
+}
+
+// localRows reads the node's own SQLite database, bypassing Store.Query.
+func localRows(t *testing.T, s *Store, query string, want int) string {
+	t.Helper()
+	rows, err := s.db.QueryStringStmt(query)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].Error != "" || len(rows[0].Values) != want {
+		t.Fatalf("%s on node %s: expected %d rows, got %s", query, s.ID(), want, asJSON(rows))
+	}
+	return asJSON(rows[0].Values)
 }
