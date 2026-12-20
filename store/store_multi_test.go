@@ -352,9 +352,10 @@ func Test_MultiNodeSimple(t *testing.T) {
 	testFn2(t, s1)
 }
 
-// Test_MultiNode_AutoVacuum enables scheduling only on the follower. VACUUM
-// can renumber implicit row IDs, so both nodes must apply it at the same
-// point in the log, even if one node never schedules it.
+// Test_MultiNode_AutoVacuum checks that only the leader schedules automatic
+// VACUUMs. The node with scheduling enabled must wait until it becomes leader
+// to propose a VACUUM. The row IDs show when the VACUUM ran. A separate test,
+// Test_MultiNode_AutoVacuum_NoDivergence, checks data consistency across nodes.
 func Test_MultiNode_AutoVacuum(t *testing.T) {
 	s0, ln0 := mustNewStore(t)
 	defer ln0.Close()
