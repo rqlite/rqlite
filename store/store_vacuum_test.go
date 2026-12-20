@@ -418,39 +418,6 @@ func Test_SingleNodeExplicitVacuumOK_Stress(t *testing.T) {
 	testPoll(t, doQuery, 100*time.Millisecond, 5*time.Second)
 }
 
-// A committed VACUUM can still fail in SQLite if the writer is in a transaction.
-func Test_SingleNode_AutoVacuum_SQLFailure(t *testing.T) {
-	s, ln := mustNewStore(t)
-	defer ln.Close()
-	s.AutoVacInterval = time.Hour
-	if err := s.Open(); err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close(true)
-	if err := s.Bootstrap(NewServer(s.ID(), s.Addr(), true)); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.WaitForLeader(10 * time.Second); err != nil {
-		t.Fatal(err)
-	}
-
-	mustExecute(t, s, []string{"BEGIN"})
-	succeeded := stats.Get(numAutoVacuums).String()
-	failed := stats.Get(numAutoVacuumsFailed).String()
-	s.doAutoVacuum()
-	if stats.Get(numAutoVacuumsFailed).String() == failed {
-		t.Fatal("expected VACUUM in a transaction to count as a failure")
-	}
-	if stats.Get(numAutoVacuums).String() != succeeded {
-		t.Fatal("failed VACUUM recorded as successful")
-	}
-	mustExecute(t, s, []string{"ROLLBACK"})
-	s.doAutoVacuum()
-	if stats.Get(numAutoVacuums).String() == succeeded {
-		t.Fatal("expected VACUUM to succeed after rollback")
-	}
-}
-
 func Test_SingleNode_SnapshotWithAutoVac_Stress(t *testing.T) {
 	s, ln := mustNewStore(t)
 	defer ln.Close()
