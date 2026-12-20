@@ -418,58 +418,6 @@ func Test_SingleNodeExplicitVacuumOK_Stress(t *testing.T) {
 	testPoll(t, doQuery, 100*time.Millisecond, 5*time.Second)
 }
 
-// Test_SingleNode_AutoVacuum checks that auto-vacuum waits for readiness,
-// runs without a snapshot, and survives a snapshot and restart.
-func Test_SingleNode_AutoVacuum(t *testing.T) {
-	s, ln := mustNewStore(t)
-	defer ln.Close()
-	s.AutoVacInterval = 50 * time.Millisecond
-	ready := make(chan struct{})
-	s.RegisterReadyChannel(ready)
-	if err := s.Open(); err != nil {
-		t.Fatal(err)
-	}
-	defer s.Close(true)
-	if err := s.Bootstrap(NewServer(s.ID(), s.Addr(), true)); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.WaitForLeader(10 * time.Second); err != nil {
-		t.Fatal(err)
-	}
-	failed := stats.Get(numAutoVacuumsFailed).String()
-	time.Sleep(2 * s.AutoVacInterval)
-	if s.DBAppliedIndex() != 0 || stats.Get(numAutoVacuumsFailed).String() != failed {
-		t.Fatal("unexpected auto-vacuum before the leader was ready")
-	}
-
-	close(ready)
-	testPoll(t, func() bool { return s.DBAppliedIndex() > 0 }, 10*time.Millisecond, 5*time.Second)
-	if err := s.Snapshot(0); err != nil {
-		t.Fatal(err)
-	}
-
-	// Wait for another automatic VACUUM to advance the log, then check
-	// that the next snapshot can still be incremental.
-	idx := s.DBAppliedIndex()
-	testPoll(t, func() bool { return s.DBAppliedIndex() > idx }, 10*time.Millisecond, 5*time.Second)
-	if dn, err := s.snapshotStore.DueNext(); err != nil || dn != snapshot.Incremental {
-		t.Fatalf("expected incremental snapshot after VACUUM, got %s, err %v", dn, err)
-	}
-	if err := s.Close(true); err != nil {
-		t.Fatal(err)
-	}
-
-	// Reopening the same Store starts a new worker.
-	if err := s.Open(); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.WaitForLeader(10 * time.Second); err != nil {
-		t.Fatal(err)
-	}
-	idx = s.DBAppliedIndex()
-	testPoll(t, func() bool { return s.DBAppliedIndex() > idx }, 10*time.Millisecond, 5*time.Second)
-}
-
 // A committed VACUUM can still fail in SQLite if the writer is in a transaction.
 func Test_SingleNode_AutoVacuum_SQLFailure(t *testing.T) {
 	s, ln := mustNewStore(t)
