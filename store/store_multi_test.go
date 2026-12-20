@@ -409,6 +409,8 @@ func Test_MultiNode_AutoVacuum(t *testing.T) {
 		t.Fatalf("expected follower to reject VACUUM, got %v", err)
 	}
 
+	// Only s1 has auto-vacuum enabled. Transfer leadership to s1 so its
+	// timer can trigger a VACUUM that s0 must also apply through Raft.
 	if err := s0.Stepdown(true, s1.ID()); err != nil {
 		t.Fatal(err)
 	}

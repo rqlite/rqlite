@@ -366,7 +366,7 @@ type Store struct {
 	snapshotWClose chan struct{}
 	snapshotWDone  chan struct{}
 
-	// Periodic maintenance runs only on the ready leader.
+	// Periodic maintenance runs only on the leader.
 	autoVacuumClose chan struct{}
 	autoVacuumDone  chan struct{}
 
@@ -2071,8 +2071,7 @@ func (s *Store) ReadFrom(r io.Reader) (int64, error) {
 	return n, nil
 }
 
-// Vacuum replicates a VACUUM through Raft. SQLite requires VACUUM to run
-// outside a transaction.
+// Vacuum replicates a VACUUM through Raft.
 func (s *Store) Vacuum() error {
 	results, _, err := s.Execute(context.Background(), &proto.ExecuteRequest{
 		Request: &proto.Request{Statements: []*proto.Statement{{Sql: "VACUUM"}}},
@@ -3136,14 +3135,10 @@ func (s *Store) runWALSnapshotting() (closeCh, doneCh chan struct{}) {
 	return closeCh, doneCh
 }
 
-// runAutoVacuum proposes a VACUUM only on a ready leader. Wait a full
-// interval after each attempt so a slow VACUUM cannot trigger another
-// immediately.
 func (s *Store) runAutoVacuum() (closeCh, doneCh chan struct{}) {
 	closeCh = make(chan struct{})
 	doneCh = make(chan struct{})
-	interval := s.AutoVacInterval
-	timer := time.NewTimer(interval)
+	timer := time.NewTimer(s.AutoVacInterval)
 	go func() {
 		defer close(doneCh)
 		defer timer.Stop()
@@ -3153,7 +3148,9 @@ func (s *Store) runAutoVacuum() (closeCh, doneCh chan struct{}) {
 				if s.IsLeader() && s.Ready() {
 					s.doAutoVacuum()
 				}
-				timer.Reset(interval)
+				// Reset after VACUUM finishes so even a slow run leaves
+				// a full interval before the next attempt.
+				timer.Reset(s.AutoVacInterval)
 			case <-closeCh:
 				return
 			}
