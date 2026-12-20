@@ -559,9 +559,9 @@ name = "AutoVacInterval"
 cli = "auto-vacuum-int"
 section = "SQLite database"
 type = "time.Duration"
-short_help = "Period between automatic VACUUMs. If not set, not enabled"
+short_help = "Interval between automatic VACUUMs scheduled by the leader. Set to 0s to disable"
 long_help = """
-If set to a non-zero interval rqlite will execute VACUUM on the specified interval. This can help reduce SQLite disk usage, but writes are blocked while a VACUUM takes place. See the SQLite documentation for more information.
+At each interval the leader submits VACUUM through Raft. This can reduce SQLite disk usage, but it blocks writes while it runs. Setting the interval to zero disables scheduling on this node. It still applies VACUUM commands from the leader.
 """
 default = "0s"
 

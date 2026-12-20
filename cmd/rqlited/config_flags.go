@@ -114,7 +114,7 @@ type Config struct {
 	FKConstraints bool
 	// Maximum number of read-only connections to database
 	DBMaxReadOnlyConns int
-	// Period between automatic VACUUMs. If not set, not enabled
+	// Interval between automatic VACUUMs scheduled by the leader. Set to 0s to disable
 	AutoVacInterval time.Duration
 	// Interval between leader checks for tables to ANALYZE. Set to 0h to disable
 	AutoOptimizeInterval time.Duration
@@ -216,7 +216,7 @@ func Forge(arguments []string) (*flag.FlagSet, *Config, error) {
 	fs.DurationVar(&config.RaftReapReadOnlyNodeTimeout, "raft-reap-read-only-node-timeout", mustParseDuration("0h"), "Time after which a non-reachable read replica (non-voting) node will be reaped. If not set, no reaping takes place")
 	fs.BoolVar(&config.FKConstraints, "fk", false, "Enable SQLite foreign key constraints")
 	fs.IntVar(&config.DBMaxReadOnlyConns, "db-max-ro-conns", 256, "Maximum number of read-only connections to database")
-	fs.DurationVar(&config.AutoVacInterval, "auto-vacuum-int", mustParseDuration("0s"), "Period between automatic VACUUMs. If not set, not enabled")
+	fs.DurationVar(&config.AutoVacInterval, "auto-vacuum-int", mustParseDuration("0s"), "Interval between automatic VACUUMs scheduled by the leader. Set to 0s to disable")
 	fs.DurationVar(&config.AutoOptimizeInterval, "auto-optimize-int", mustParseDuration("24h"), "Interval between leader checks for tables to ANALYZE. Set to 0h to disable")
 	var tmpExtensionPaths string
 	fs.StringVar(&tmpExtensionPaths, "extensions-path", "", "Comma-delimited list of paths to directories, zipfiles, or tar.gz files containing SQLite extensions")

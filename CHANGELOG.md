@@ -6,6 +6,7 @@
 - [PR #3162](https://github.com/rqlite/rqlite/pull/3162): Various web console fixes.
 - [PR #3163](https://github.com/rqlite/rqlite/pull/3163): Set ANALYZE limit to 1000.
 - [PR #3164](https://github.com/rqlite/rqlite/pull/3164): Disallow `PRAGMA OPTIMIZE`.
+- [PR #3177](https://github.com/rqlite/rqlite/pull/3177): Send automatic `VACUUM` through Raft.
 
 ## v10.10.2 (December 15th 2026)
 This release removes another potential source of non-determinism across a cluster, due to the previously asynchronous nature of automatic `ANALYZE`. The `ANALYZE` operation is now sent through the Raft log, with a specific set of tables analyzed each time. Previously certain, very specific, SQL statements (`INSERT` with a sub-`SELECT` and no `ORDER BY`) **could** have resulted in different rows on each node.
