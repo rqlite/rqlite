@@ -118,6 +118,7 @@ func Test_Command(t *testing.T) {
 			name:     "BROWSER with a blank first entry",
 			goos:     "linux",
 			env:      map[string]string{"BROWSER": " :firefox", "DISPLAY": ":0"},
+<<<<<<< HEAD
 			wantName: "firefox",
 			wantArgs: []string{testURL},
 		},
@@ -125,6 +126,8 @@ func Test_Command(t *testing.T) {
 			name:     "BROWSER with only blank entries",
 			goos:     "linux",
 			env:      map[string]string{"BROWSER": " : :", "DISPLAY": ":0"},
+=======
+>>>>>>> b5f24de9 (Add a package which opens a URL in the default browser)
 			wantName: "xdg-open",
 			wantArgs: []string{testURL},
 		},
@@ -157,6 +160,21 @@ func Test_Command_NoDisplay(t *testing.T) {
 	}
 }
 
+<<<<<<< HEAD
+=======
+// startRecorder is a stand-in for the function which starts a program. It
+// records what it was asked to start, and returns err.
+type startRecorder struct {
+	err   error
+	calls [][]string
+}
+
+func (s *startRecorder) start(name string, args ...string) error {
+	s.calls = append(s.calls, append([]string{name}, args...))
+	return s.err
+}
+
+>>>>>>> b5f24de9 (Add a package which opens a URL in the default browser)
 func Test_BrowserOpen(t *testing.T) {
 	rec := &startRecorder{}
 	b := &Browser{
@@ -173,6 +191,7 @@ func Test_BrowserOpen(t *testing.T) {
 	}
 }
 
+<<<<<<< HEAD
 func Test_BrowserOpen_Fallback(t *testing.T) {
 	rec := &startRecorder{errs: map[string]error{"firefox": os.ErrNotExist}}
 	env := map[string]string{"BROWSER": "firefox --new-tab: :chromium --app=%s:w3m"}
@@ -207,6 +226,11 @@ func Test_BrowserOpen_AllFail(t *testing.T) {
 func Test_BrowserOpen_StartFails(t *testing.T) {
 	errStart := errors.New("permission denied")
 	rec := &startRecorder{errs: map[string]error{"open": errStart}}
+=======
+func Test_BrowserOpen_StartFails(t *testing.T) {
+	errStart := errors.New("permission denied")
+	rec := &startRecorder{err: errStart}
+>>>>>>> b5f24de9 (Add a package which opens a URL in the default browser)
 	b := &Browser{
 		GOOS:   "darwin",
 		Getenv: func(string) string { return "" },
@@ -265,6 +289,7 @@ func Test_start_NoSuchProgram(t *testing.T) {
 		t.Fatal("expected an error starting a program which does not exist")
 	}
 }
+<<<<<<< HEAD
 
 // startRecorder records each start attempt and returns the error for that program.
 type startRecorder struct {
@@ -276,3 +301,5 @@ func (s *startRecorder) start(name string, args ...string) error {
 	s.calls = append(s.calls, append([]string{name}, args...))
 	return s.errs[name]
 }
+=======
+>>>>>>> b5f24de9 (Add a package which opens a URL in the default browser)

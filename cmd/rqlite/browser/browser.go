@@ -15,6 +15,7 @@ import (
 // logged in over SSH.
 var ErrNoDisplay = errors.New("xdg-open needs a display, and none of BROWSER, DISPLAY or WAYLAND_DISPLAY is set")
 
+<<<<<<< HEAD
 // Command returns the name and arguments of the first program Open would
 // try for url on the operating system goos with the environment variables
 // returned by getenv. It runs nothing.
@@ -55,6 +56,31 @@ func commands(goos string, getenv func(string) string, url string) ([]command, e
 		if len(fields) == 0 {
 			continue
 		}
+=======
+// Command returns the name and arguments of the program which opens url in
+// the default browser, on the operating system goos and with the environment
+// variables returned by getenv. It runs nothing.
+//
+// On darwin the program is open, and on windows it is rundll32. On any other
+// system it comes from the BROWSER environment variable, which holds one or
+// more commands separated by colons. The first command is used. It is split
+// on whitespace, and each %s in its arguments is replaced by url. If there is
+// no %s, url is added as the last argument.
+//
+// If BROWSER is not set the program is xdg-open. It needs a graphical
+// session, so ErrNoDisplay is returned if neither DISPLAY nor WAYLAND_DISPLAY
+// is set.
+func Command(goos string, getenv func(string) string, url string) (string, []string, error) {
+	switch goos {
+	case "darwin":
+		return "open", []string{url}, nil
+	case "windows":
+		return "rundll32", []string{"url.dll,FileProtocolHandler", url}, nil
+	}
+
+	first, _, _ := strings.Cut(getenv("BROWSER"), ":")
+	if fields := strings.Fields(first); len(fields) > 0 {
+>>>>>>> b5f24de9 (Add a package which opens a URL in the default browser)
 		name, args := fields[0], fields[1:]
 		hasURL := false
 		for i, arg := range args {
@@ -66,6 +92,7 @@ func commands(goos string, getenv func(string) string, url string) ([]command, e
 		if !hasURL {
 			args = append(args, url)
 		}
+<<<<<<< HEAD
 		cmds = append(cmds, command{name, args})
 	}
 	if len(cmds) > 0 {
@@ -76,6 +103,15 @@ func commands(goos string, getenv func(string) string, url string) ([]command, e
 		return nil, ErrNoDisplay
 	}
 	return []command{{"xdg-open", []string{url}}}, nil
+=======
+		return name, args, nil
+	}
+
+	if getenv("DISPLAY") == "" && getenv("WAYLAND_DISPLAY") == "" {
+		return "", nil, ErrNoDisplay
+	}
+	return "xdg-open", []string{url}, nil
+>>>>>>> b5f24de9 (Add a package which opens a URL in the default browser)
 }
 
 // Browser opens URLs in the user's default web browser.
@@ -102,6 +138,7 @@ func New() *Browser {
 	}
 }
 
+<<<<<<< HEAD
 // Open opens url in the default browser. When BROWSER supplies multiple
 // commands, Open tries them in order until one starts. If none start, it
 // returns the errors for all attempts. A nil error does not mean a browser
@@ -120,6 +157,20 @@ func (b *Browser) Open(url string) error {
 		return nil
 	}
 	return errors.Join(errs...)
+=======
+// Open opens url in the default browser. It returns as soon as the program
+// which opens the browser has started, so a nil error does not mean a browser
+// window appeared. Any error returned names that program.
+func (b *Browser) Open(url string) error {
+	name, args, err := Command(b.GOOS, b.Getenv, url)
+	if err != nil {
+		return err
+	}
+	if err := b.Start(name, args...); err != nil {
+		return fmt.Errorf("failed to start %s: %w", name, err)
+	}
+	return nil
+>>>>>>> b5f24de9 (Add a package which opens a URL in the default browser)
 }
 
 // start runs the program with the given name and arguments, and returns
