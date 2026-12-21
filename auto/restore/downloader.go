@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
-	"expvar"
 	"fmt"
 	"io"
 	"log"
@@ -12,32 +11,24 @@ import (
 	"time"
 
 	"github.com/rqlite/rqlite/v10/internal/fsutil"
+	"github.com/rqlite/rqlite/v10/internal/metrics"
 )
-
-// stats captures stats for the Downloader service.
-var stats *expvar.Map
 
 var (
 	gzipMagic = []byte{0x1f, 0x8b, 0x08}
 )
 
-const (
-	numDownloadsOK   = "num_downloads_ok"
-	numDownloadsFail = "num_downloads_fail"
-	numDownloadBytes = "download_bytes"
-)
+var (
+	stats = metrics.NewMap("downloader")
 
-func init() {
-	stats = expvar.NewMap("downloader")
-	ResetStats()
-}
+	numDownloadsOK   = stats.Counter("num_downloads_ok", metrics.Count, "Successful backup downloads.")
+	numDownloadsFail = stats.Counter("num_downloads_fail", metrics.Count, "Failed backup downloads.")
+	numDownloadBytes = stats.Counter("download_bytes", metrics.Bytes, "Bytes received in successful downloads before decompression.")
+)
 
 // ResetStats resets the expvar stats for this module. Mostly for test purposes.
 func ResetStats() {
-	stats.Init()
-	stats.Add(numDownloadsOK, 0)
-	stats.Add(numDownloadsFail, 0)
-	stats.Add(numDownloadBytes, 0)
+	stats.Reset()
 }
 
 // DownloadFile downloads the auto-restore file from the given URL, and returns the path to
@@ -106,12 +97,12 @@ func (d *Downloader) Do(ctx context.Context, w io.Writer, timeout time.Duration)
 	var cw *countingWriterAt
 	defer func() {
 		if err == nil {
-			stats.Add(numDownloadsOK, 1)
+			numDownloadsOK.Add(1)
 			if cw != nil {
-				stats.Add(numDownloadBytes, cw.count)
+				numDownloadBytes.Add(cw.count)
 			}
 		} else {
-			stats.Add(numDownloadsFail, 1)
+			numDownloadsFail.Add(1)
 		}
 	}()
 

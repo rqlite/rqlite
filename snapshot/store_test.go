@@ -5,7 +5,6 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
-	"expvar"
 	"fmt"
 	"io"
 	"os"
@@ -2125,7 +2124,7 @@ func Test_Store_ReadTimeout_FiresWhenIdle(t *testing.T) {
 	store.SetReadTimeout(500 * time.Millisecond)
 	createSnapshotInStore(t, store, "2-1017-1704807719996", 1017, 2, 1, "testdata/db-and-wals/backup.db")
 
-	before := readStat(t, readTimeoutTotal)
+	before := readTimeoutTotal.Value()
 
 	_, rc, err := store.Open("2-1017-1704807719996")
 	if err != nil {
@@ -2163,7 +2162,7 @@ func Test_Store_ReadTimeout_FiresWhenIdle(t *testing.T) {
 		t.Fatalf("Close after timeout returned error: %v", err)
 	}
 
-	if got := readStat(t, readTimeoutTotal); got != before+1 {
+	if got := readTimeoutTotal.Value(); got != before+1 {
 		t.Fatalf("expected read_timeout_total to increment by 1, got before=%d after=%d", before, got)
 	}
 }
@@ -2232,13 +2231,4 @@ func Test_Store_OpenReadTimeout_Disabled(t *testing.T) {
 	if _, err := rc.Read(buf); err != nil && err != io.EOF {
 		t.Fatalf("Read with timeout disabled should succeed, got: %v", err)
 	}
-}
-
-func readStat(t *testing.T, name string) int64 {
-	t.Helper()
-	v := stats.Get(name)
-	if v == nil {
-		t.Fatalf("stat %q not registered", name)
-	}
-	return v.(*expvar.Int).Value()
 }

@@ -7,7 +7,6 @@ import (
 	"compress/gzip"
 	"context"
 	"errors"
-	"expvar"
 	"fmt"
 	"io"
 	"log"
@@ -30,6 +29,7 @@ import (
 	sql "github.com/rqlite/rqlite/v10/db"
 	"github.com/rqlite/rqlite/v10/db/humanize"
 	"github.com/rqlite/rqlite/v10/internal/fsutil"
+	"github.com/rqlite/rqlite/v10/internal/metrics"
 	"github.com/rqlite/rqlite/v10/internal/progress"
 	"github.com/rqlite/rqlite/v10/internal/random"
 	"github.com/rqlite/rqlite/v10/internal/rsum"
@@ -157,132 +157,68 @@ const (
 	observerChanLen        = 50
 )
 
-const (
-	numSnapshots                = "num_snapshots"
-	numSnapshotsFailed          = "num_snapshots_failed"
-	numUserSnapshots            = "num_user_snapshots"
-	numUserSnapshotsFailed      = "num_user_snapshots_failed"
-	numWALSnapshots             = "num_wal_snapshots"
-	numWALSnapshotsFailed       = "num_wal_snapshots_failed"
-	numSnapshotsFull            = "num_snapshots_full"
-	numSnapshotsIncremental     = "num_snapshots_incremental"
-	numAutoVacuums              = "num_auto_vacuums"
-	numAutoVacuumsFailed        = "num_auto_vacuums_failed"
-	autoVacuumDuration          = "auto_vacuum_duration"
-	numAutoOptimizes            = "num_auto_optimizes"
-	numAutoOptimizesFailed      = "num_auto_optimizes_failed"
-	autoOptimizeDuration        = "auto_optimize_duration"
-	numBoots                    = "num_boots"
-	numBackups                  = "num_backups"
-	numLoads                    = "num_loads"
-	numRestores                 = "num_restores"
-	numRestoresFailed           = "num_restores_failed"
-	numRestoresStart            = "num_restores_start"
-	numRestoresStartSkipped     = "num_restores_start_skipped"
-	numAutoRestores             = "num_auto_restores"
-	numAutoRestoresSkipped      = "num_auto_restores_skipped"
-	numAutoRestoresFailed       = "num_auto_restores_failed"
-	numRecoveries               = "num_recoveries"
-	numProviderChecks           = "num_provider_checks"
-	numProviderProvides         = "num_provider_provides"
-	numProviderProvidesFail     = "num_provider_provides_fail"
-	numUncompressedCommands     = "num_uncompressed_commands"
-	numCompressedCommands       = "num_compressed_commands"
-	numJoins                    = "num_joins"
-	numIgnoredJoins             = "num_ignored_joins"
-	numRemovedBeforeJoins       = "num_removed_before_joins"
-	numRejectedJoins            = "num_rejected_joins"
-	numDemotes                  = "num_demotes"
-	numIgnoredDemotes           = "num_ignored_demotes"
-	numPromotes                 = "num_promotes"
-	numIgnoredPromotes          = "num_ignored_promotes"
-	numDBStatsErrors            = "num_db_stats_errors"
-	numVerifyLeader             = "num_verify_leader"
-	numVerifyLeaderFailed       = "num_verify_leader_failed"
-	verifyLeaderDuration        = "verify_leader_duration"
-	fsmApplyDuration            = "fsm_apply_duration_us"
-	snapshotCreateDuration      = "snapshot_create_duration"
-	snapshotSyncDuration        = "snapshot_sync_duration"
-	numSnapshotPersists         = "num_snapshot_persists"
-	numSnapshotPersistsFailed   = "num_snapshot_persists_failed"
-	snapshotPersistDuration     = "snapshot_persist_duration"
-	snapshotCRC32CreateDuration = "snapshot_crc32_create_duration"
-	leaderChangesObserved       = "leader_changes_observed"
-	leaderChangesDropped        = "leader_changes_dropped"
-	failedHeartbeatObserved     = "failed_heartbeat_observed"
-	nodesReapedOK               = "nodes_reaped_ok"
-	nodesReapedFailed           = "nodes_reaped_failed"
+var (
+	stats = metrics.NewMap("store")
+
+	numSnapshots                = stats.Counter("num_snapshots", metrics.Count, "FSM snapshots successfully created.")
+	numSnapshotsFailed          = stats.Counter("num_snapshots_failed", metrics.Count, "FSM snapshot creation attempts recorded as failures.")
+	numUserSnapshots            = stats.Counter("num_user_snapshots", metrics.Count, "Successful application-requested snapshots.")
+	numUserSnapshotsFailed      = stats.Counter("num_user_snapshots_failed", metrics.Count, "Application-requested snapshot operations recorded as failures.")
+	numWALSnapshots             = stats.Counter("num_wal_snapshots", metrics.Count, "Successful snapshots triggered by the WAL size threshold.")
+	numWALSnapshotsFailed       = stats.Counter("num_wal_snapshots_failed", metrics.Count, "Snapshot attempts triggered by the WAL size threshold that failed.")
+	numSnapshotsFull            = stats.Counter("num_snapshots_full", metrics.Count, "Full FSM snapshots created.")
+	numSnapshotsIncremental     = stats.Counter("num_snapshots_incremental", metrics.Count, "Incremental FSM snapshots created.")
+	numAutoVacuums              = stats.Counter("num_auto_vacuums", metrics.Count, "Successful automatic database vacuums.")
+	numAutoVacuumsFailed        = stats.Counter("num_auto_vacuums_failed", metrics.Count, "Automatic database vacuums that failed.")
+	autoVacuumDuration          = stats.Duration("auto_vacuum_duration", time.Millisecond, "Duration of the most recently timed automatic SQLite vacuum.")
+	numAutoOptimizes            = stats.Counter("num_auto_optimizes", metrics.Count, "Successful automatic database optimizations.")
+	numAutoOptimizesFailed      = stats.Counter("num_auto_optimizes_failed", metrics.Count, "Automatic database optimizations that failed.")
+	autoOptimizeDuration        = stats.Duration("auto_optimize_duration", time.Millisecond, "Duration of the most recently timed automatic SQLite optimization.")
+	numBoots                    = stats.Counter("num_boots", metrics.Count, "Successful loads of a database through the store boot operation.")
+	numBackups                  = stats.Counter("num_backups", metrics.Count, "Successful store backup operations.")
+	numLoads                    = stats.Counter("num_loads", metrics.Count, "Successful store load operations.")
+	numRestores                 = stats.Counter("num_restores", metrics.Count, "Successful FSM restores from a Raft snapshot.")
+	numRestoresFailed           = stats.Counter("num_restores_failed", metrics.Count, "Failed FSM restores from a Raft snapshot.")
+	numRestoresStart            = stats.Counter("num_restores_start", metrics.Count, "Startups with snapshots where the local database required a restore.")
+	numRestoresStartSkipped     = stats.Counter("num_restores_start_skipped", metrics.Count, "Snapshot restores skipped at startup after verifying the local database.")
+	numAutoRestores             = stats.Counter("num_auto_restores", metrics.Count, "Successful automatic database restores.")
+	numAutoRestoresSkipped      = stats.Counter("num_auto_restores_skipped", metrics.Count, "Automatic database restores skipped by this node.")
+	numAutoRestoresFailed       = stats.Counter("num_auto_restores_failed", metrics.Count, "Automatic database restores that failed.")
+	numRecoveries               = stats.Counter("num_recoveries", metrics.Count, "Store recoveries using a supplied Raft peers configuration.")
+	numProviderChecks           = stats.Counter("num_provider_checks", metrics.Count, "Backup provider checks of the database's last applied index.")
+	numProviderProvides         = stats.Counter("num_provider_provides", metrics.Count, "Attempts to supply a database through the backup provider.")
+	numProviderProvidesFail     = stats.Counter("num_provider_provides_fail", metrics.Count, "Backup provider attempts that returned an error.")
+	numUncompressedCommands     = stats.Counter("num_uncompressed_commands", metrics.Count, "Raft commands marshaled without compression.")
+	numCompressedCommands       = stats.Counter("num_compressed_commands", metrics.Count, "Raft commands marshaled with compression.")
+	numJoins                    = stats.Counter("num_joins", metrics.Count, "Successful cluster joins.")
+	numIgnoredJoins             = stats.Counter("num_ignored_joins", metrics.Count, "Join requests ignored because the requested membership already existed.")
+	numRemovedBeforeJoins       = stats.Counter("num_removed_before_joins", metrics.Count, "Existing cluster members removed before admitting a join.")
+	numRejectedJoins            = stats.Counter("num_rejected_joins", metrics.Count, "Join requests rejected due to conflicting cluster membership.")
+	numDemotes                  = stats.Counter("num_demotes", metrics.Count, "Successful cluster membership demotions.")
+	numIgnoredDemotes           = stats.Counter("num_ignored_demotes", metrics.Count, "Demotion requests ignored because the node was already a nonvoter.")
+	numPromotes                 = stats.Counter("num_promotes", metrics.Count, "Successful cluster membership promotions.")
+	numIgnoredPromotes          = stats.Counter("num_ignored_promotes", metrics.Count, "Promotion requests ignored because the node was already a voter.")
+	numDBStatsErrors            = stats.Counter("num_db_stats_errors", metrics.Count, "Errors retrieving SQLite diagnostic statistics for the store.")
+	numVerifyLeader             = stats.Counter("num_verify_leader", metrics.Count, "Successful Raft leadership verifications.")
+	numVerifyLeaderFailed       = stats.Counter("num_verify_leader_failed", metrics.Count, "Raft leadership verification attempts that failed.")
+	verifyLeaderDuration        = stats.Duration("verify_leader_duration", time.Millisecond, "Duration of the most recent successful Raft leadership verification.")
+	fsmApplyDuration            = stats.Duration("fsm_apply_duration_us", time.Microsecond, "Time spent applying the most recent log entry in the rqlite FSM.")
+	snapshotCreateDuration      = stats.Duration("snapshot_create_duration", time.Millisecond, "Duration of the most recent successful FSM snapshot creation.")
+	snapshotSyncDuration        = stats.Duration("snapshot_sync_duration", time.Millisecond, "Time spent synchronizing before the most recently timed FSM snapshot.")
+	numSnapshotPersists         = stats.Counter("num_snapshot_persists", metrics.Count, "FSM snapshots successfully persisted to their sink.")
+	numSnapshotPersistsFailed   = stats.Counter("num_snapshot_persists_failed", metrics.Count, "FSM snapshot persistence attempts that failed.")
+	snapshotPersistDuration     = stats.Duration("snapshot_persist_duration", time.Millisecond, "Duration of the most recent successful FSM snapshot persistence.")
+	snapshotCRC32CreateDuration = stats.Duration("snapshot_crc32_create_duration", time.Millisecond, "Time spent computing the most recently recorded database fingerprint checksum.")
+	leaderChangesObserved       = stats.Counter("leader_changes_observed", metrics.Count, "Leadership notifications delivered to registered local observers.")
+	leaderChangesDropped        = stats.Counter("leader_changes_dropped", metrics.Count, "Leadership notifications dropped during delivery to registered local observers.")
+	failedHeartbeatObserved     = stats.Counter("failed_heartbeat_observed", metrics.Count, "Failed peer heartbeat notifications received by this node's Raft observer.")
+	nodesReapedOK               = stats.Counter("nodes_reaped_ok", metrics.Count, "Unreachable nodes successfully removed from the cluster.")
+	nodesReapedFailed           = stats.Counter("nodes_reaped_failed", metrics.Count, "Failed attempts to remove an unreachable node from the cluster.")
 )
-
-// stats captures stats for the Store.
-var stats *expvar.Map
-
-func init() {
-	stats = expvar.NewMap("store")
-	ResetStats()
-}
-
-func recordDuration(stat string, startT time.Time) {
-	stats.Get(stat).(*expvar.Int).Set(time.Since(startT).Milliseconds())
-}
 
 // ResetStats resets the expvar stats for this module. Mostly for test purposes.
 func ResetStats() {
-	stats.Init()
-	stats.Add(numSnapshots, 0)
-	stats.Add(numSnapshotsFailed, 0)
-	stats.Add(numUserSnapshots, 0)
-	stats.Add(numUserSnapshotsFailed, 0)
-	stats.Add(numWALSnapshots, 0)
-	stats.Add(numWALSnapshotsFailed, 0)
-	stats.Add(numSnapshotsFull, 0)
-	stats.Add(numSnapshotsIncremental, 0)
-	stats.Add(numAutoVacuums, 0)
-	stats.Add(numAutoVacuumsFailed, 0)
-	stats.Add(autoVacuumDuration, 0)
-	stats.Add(numAutoOptimizes, 0)
-	stats.Add(numAutoOptimizesFailed, 0)
-	stats.Add(autoOptimizeDuration, 0)
-	stats.Add(numBoots, 0)
-	stats.Add(numBackups, 0)
-	stats.Add(numLoads, 0)
-	stats.Add(numRestores, 0)
-	stats.Add(numRestoresFailed, 0)
-	stats.Add(numRestoresStart, 0)
-	stats.Add(numRestoresStartSkipped, 0)
-	stats.Add(numRecoveries, 0)
-	stats.Add(numProviderChecks, 0)
-	stats.Add(numProviderProvides, 0)
-	stats.Add(numProviderProvidesFail, 0)
-	stats.Add(numAutoRestores, 0)
-	stats.Add(numAutoRestoresSkipped, 0)
-	stats.Add(numAutoRestoresFailed, 0)
-	stats.Add(numUncompressedCommands, 0)
-	stats.Add(numCompressedCommands, 0)
-	stats.Add(numJoins, 0)
-	stats.Add(numIgnoredJoins, 0)
-	stats.Add(numRemovedBeforeJoins, 0)
-	stats.Add(numRejectedJoins, 0)
-	stats.Add(numDemotes, 0)
-	stats.Add(numIgnoredDemotes, 0)
-	stats.Add(numPromotes, 0)
-	stats.Add(numIgnoredPromotes, 0)
-	stats.Add(numDBStatsErrors, 0)
-	stats.Add(numVerifyLeader, 0)
-	stats.Add(numVerifyLeaderFailed, 0)
-	stats.Add(verifyLeaderDuration, 0)
-	stats.Add(fsmApplyDuration, 0)
-	stats.Add(snapshotCreateDuration, 0)
-	stats.Add(snapshotSyncDuration, 0)
-	stats.Add(numSnapshotPersists, 0)
-	stats.Add(numSnapshotPersistsFailed, 0)
-	stats.Add(snapshotPersistDuration, 0)
-	stats.Add(snapshotCRC32CreateDuration, 0)
-	stats.Add(leaderChangesObserved, 0)
-	stats.Add(leaderChangesDropped, 0)
-	stats.Add(failedHeartbeatObserved, 0)
-	stats.Add(nodesReapedOK, 0)
-	stats.Add(nodesReapedFailed, 0)
+	stats.Reset()
 }
 
 // SnapshotStore is the interface Snapshot stores must implement.
@@ -651,7 +587,7 @@ func (s *Store) Open() (retErr error) {
 
 		defer func() {
 			if removeDBFiles {
-				stats.Add(numRestoresStart, 1)
+				numRestoresStart.Add(1)
 				s.numSnapshotsStart.Add(1)
 				if err := s.discardSnapshotBaseline(); err != nil {
 					s.logger.Printf("warning: %s", err)
@@ -751,7 +687,7 @@ func (s *Store) Open() (retErr error) {
 		s.fsmIdx.Store(li)
 		s.fsmTerm.Store(tm)
 		s.dbAppliedIdx.Store(li)
-		stats.Add(numRestoresStartSkipped, 1)
+		numRestoresStartSkipped.Add(1)
 		s.numSnapshotsSkipped.Add(1)
 		return nil
 	}(); err != nil {
@@ -808,7 +744,7 @@ func (s *Store) Open() (retErr error) {
 			return fmt.Errorf("failed to move %s after recovery: %s", s.peersPath, err.Error())
 		}
 		s.logger.Printf("node recovered successfully using %s", s.peersPath)
-		stats.Add(numRecoveries, 1)
+		numRecoveries.Add(1)
 	}
 
 	// Extensions, foreign keys and query logging apply to every connection.
@@ -1391,7 +1327,7 @@ func (s *Store) Stats() (map[string]any, error) {
 
 	dbStatus, err := s.db.Stats()
 	if err != nil {
-		stats.Add(numDBStatsErrors, 1)
+		numDBStatsErrors.Add(1)
 		s.logger.Printf("failed to get database stats: %s", err.Error())
 	}
 
@@ -1632,10 +1568,10 @@ func (s *Store) VerifyLeader() (retErr error) {
 	startT := time.Now()
 	defer func() {
 		if retErr == nil {
-			stats.Add(numVerifyLeader, 1)
-			recordDuration(verifyLeaderDuration, startT)
+			numVerifyLeader.Add(1)
+			verifyLeaderDuration.Since(startT)
 		} else {
-			stats.Add(numVerifyLeaderFailed, 1)
+			numVerifyLeaderFailed.Add(1)
 		}
 	}()
 	future := s.raft.VerifyLeader()
@@ -1793,7 +1729,7 @@ func (s *Store) Backup(ctx context.Context, br *proto.BackupRequest, dst io.Writ
 	startT := time.Now()
 	defer func() {
 		if retErr == nil {
-			stats.Add(numBackups, 1)
+			numBackups.Add(1)
 			if s.logBackup() {
 				dbFileSz, _ := s.db.FileSize()
 				s.logger.Printf("%s database file backed up in %s",
@@ -1963,7 +1899,7 @@ func (s *Store) Load(ctx context.Context, lr *proto.LoadRequest) error {
 	if err := s.load(lr); err != nil {
 		return err
 	}
-	stats.Add(numLoads, 1)
+	numLoads.Add(1)
 	return nil
 }
 
@@ -2067,7 +2003,7 @@ func (s *Store) ReadFrom(r io.Reader) (int64, error) {
 	if err := s.Snapshot(1); err != nil {
 		return n, err
 	}
-	stats.Add(numBoots, 1)
+	numBoots.Add(1)
 	return n, nil
 }
 
@@ -2230,14 +2166,14 @@ func (s *Store) Join(jr *proto.JoinRequest) error {
 		// If both the ID and the address are the same, then no join is
 		// actually needed.
 		if sameID && sameAddr {
-			stats.Add(numIgnoredJoins, 1)
+			numIgnoredJoins.Add(1)
 			s.numIgnoredJoins++
 			s.logger.Printf("node %s at %s already member of cluster, ignoring join request", id, addr)
 			return nil
 		}
 
 		if srvVoter := srv.Suffrage != raft.Nonvoter; srvVoter != voter {
-			stats.Add(numRejectedJoins, 1)
+			numRejectedJoins.Add(1)
 			s.logger.Printf("rejecting join request from node %s at %s as %s, it would replace %s %s at %s",
 				id, addr, prettyVoter(voter), prettyVoter(srvVoter), srv.ID, srv.Address)
 			return ErrJoinSuffrageMismatch
@@ -2245,7 +2181,7 @@ func (s *Store) Join(jr *proto.JoinRequest) error {
 		displaced = append(displaced, srv.ID)
 	}
 	if len(displaced) > 1 {
-		stats.Add(numRejectedJoins, 1)
+		numRejectedJoins.Add(1)
 		s.logger.Printf("rejecting join request from node %s at %s, it would replace nodes %v",
 			id, addr, displaced)
 		return ErrJoinReplacesMultiple
@@ -2257,7 +2193,7 @@ func (s *Store) Join(jr *proto.JoinRequest) error {
 			s.logger.Printf("failed to remove node %s: %v", srvID, err)
 			return err
 		}
-		stats.Add(numRemovedBeforeJoins, 1)
+		numRemovedBeforeJoins.Add(1)
 		s.logger.Printf("removed node %s prior to rejoin with changed ID or address", srvID)
 	}
 
@@ -2274,7 +2210,7 @@ func (s *Store) Join(jr *proto.JoinRequest) error {
 		return e.Error()
 	}
 
-	stats.Add(numJoins, 1)
+	numJoins.Add(1)
 	s.logger.Printf("node with ID %s, at %s, joined successfully as %s", id, addr, prettyVoter(voter))
 	return nil
 }
@@ -2329,7 +2265,7 @@ func (s *Store) Demote(ctx context.Context, dn *proto.DemoteNodeRequest) error {
 		return err
 	}
 	if server.Suffrage != raft.Voter {
-		stats.Add(numIgnoredDemotes, 1)
+		numIgnoredDemotes.Add(1)
 		s.logger.Printf("node %s is already a non-voter, ignoring demote request", id)
 		return nil
 	}
@@ -2342,7 +2278,7 @@ func (s *Store) Demote(ctx context.Context, dn *proto.DemoteNodeRequest) error {
 		return f.Error()
 	}
 
-	stats.Add(numDemotes, 1)
+	numDemotes.Add(1)
 	s.logger.Printf("node %s demoted successfully", id)
 	return nil
 }
@@ -2374,7 +2310,7 @@ func (s *Store) Promote(ctx context.Context, pn *proto.PromoteNodeRequest) error
 		return err
 	}
 	if server.Suffrage == raft.Voter {
-		stats.Add(numIgnoredPromotes, 1)
+		numIgnoredPromotes.Add(1)
 		s.logger.Printf("node %s is already a voter, ignoring promote request", id)
 		return nil
 	}
@@ -2387,7 +2323,7 @@ func (s *Store) Promote(ctx context.Context, pn *proto.PromoteNodeRequest) error
 		return f.Error()
 	}
 
-	stats.Add(numPromotes, 1)
+	numPromotes.Add(1)
 	s.logger.Printf("node %s promoted successfully", id)
 	return nil
 }
@@ -2571,7 +2507,7 @@ func (s *Store) fsmApply(l *raft.Log) (e any) {
 		s.fsmTerm.Store(l.Term)
 		s.fsmUpdateTime.Store(time.Now())
 		s.appendedAtTime.Store(l.AppendedAt)
-		stats.Get(fsmApplyDuration).(*expvar.Int).Set(time.Since(startT).Microseconds())
+		fsmApplyDuration.Since(startT)
 	}()
 
 	if s.firstLogAppliedT.IsZero() {
@@ -2629,7 +2565,7 @@ func (s *Store) fsmSnapshot() (fSnap raft.FSMSnapshot, retErr error) {
 	if _, _, _, err := s.snapshotSync.Sync(time.Second); err != nil {
 		return nil, err
 	}
-	recordDuration(snapshotSyncDuration, syncStartTime)
+	snapshotSyncDuration.Since(syncStartTime)
 
 	if err := s.snapshotCAS.Begin("snapshot"); err != nil {
 		return nil, err
@@ -2666,7 +2602,7 @@ func (s *Store) fsmSnapshot() (fSnap raft.FSMSnapshot, retErr error) {
 	startT := time.Now()
 	defer func() {
 		if retErr != nil && retErr != ErrNoWALToSnapshot {
-			stats.Add(numSnapshotsFailed, 1)
+			numSnapshotsFailed.Add(1)
 		}
 		lt, err := s.db.DBLastModified()
 		if err != nil {
@@ -2723,7 +2659,7 @@ func (s *Store) fsmSnapshot() (fSnap raft.FSMSnapshot, retErr error) {
 			return nil, err
 		}
 		fsmSnapshot = snapshot.NewStateReader(streamer)
-		stats.Add(numSnapshotsFull, 1)
+		numSnapshotsFull.Add(1)
 		s.numFullSnapshots++
 	} else {
 		if !fsutil.PathExistsWithData(s.walPath) {
@@ -2790,12 +2726,12 @@ func (s *Store) fsmSnapshot() (fSnap raft.FSMSnapshot, retErr error) {
 			return nil, err
 		}
 		fsmSnapshot = snapshot.NewStateReader(streamer)
-		stats.Add(numSnapshotsIncremental, 1)
+		numSnapshotsIncremental.Add(1)
 	}
 
-	stats.Add(numSnapshots, 1)
+	numSnapshots.Add(1)
 	dur := time.Since(startT)
-	stats.Get(snapshotCreateDuration).(*expvar.Int).Set(dur.Milliseconds())
+	snapshotCreateDuration.Set(dur)
 	fs := FSMSnapshot{
 		Type:        dueNext,
 		FSMSnapshot: fsmSnapshot,
@@ -2837,7 +2773,7 @@ func (s *Store) fsmRestore(rc io.ReadCloser) (retErr error) {
 
 	defer func() {
 		if retErr != nil {
-			stats.Add(numRestoresFailed, 1)
+			numRestoresFailed.Add(1)
 			if hardExitRequired {
 				s.logger.Fatalf("restore failed post database swap, aborting: %s", retErr)
 			}
@@ -2917,7 +2853,7 @@ func (s *Store) fsmRestore(rc io.ReadCloser) (retErr error) {
 	s.appliedTarget.Signal(li)
 	s.dbModifiedTime.Store(time.Now())
 
-	stats.Add(numRestores, 1)
+	numRestores.Add(1)
 	s.logger.Printf("node restored in %s", time.Since(startT))
 	return nil
 }
@@ -2962,7 +2898,7 @@ func (s *Store) observe() (closeCh, doneCh chan struct{}) {
 			case o := <-s.observerChan:
 				switch signal := o.Data.(type) {
 				case raft.FailedHeartbeatObservation:
-					stats.Add(failedHeartbeatObserved, 1)
+					failedHeartbeatObserved.Add(1)
 
 					nodes, err := s.Nodes()
 					if err != nil {
@@ -2986,10 +2922,10 @@ func (s *Store) observe() (closeCh, doneCh chan struct{}) {
 							pn = "non-voting node"
 						}
 						if err := s.remove(id); err != nil {
-							stats.Add(nodesReapedFailed, 1)
+							nodesReapedFailed.Add(1)
 							s.logger.Printf("failed to reap %s %s: %s", pn, id, err.Error())
 						} else {
-							stats.Add(nodesReapedOK, 1)
+							nodesReapedOK.Add(1)
 							s.logger.Printf("successfully reaped %s %s", pn, id)
 						}
 					}
@@ -3000,9 +2936,9 @@ func (s *Store) observe() (closeCh, doneCh chan struct{}) {
 					for i := range s.leaderObservers {
 						select {
 						case s.leaderObservers[i] <- isLeader:
-							stats.Add(leaderChangesObserved, 1)
+							leaderChangesObserved.Add(1)
 						default:
-							stats.Add(leaderChangesDropped, 1)
+							leaderChangesDropped.Add(1)
 						}
 					}
 					s.leaderObserversMu.RUnlock()
@@ -3059,7 +2995,7 @@ func (s *Store) Snapshot(n uint64) (retError error) {
 
 	defer func() {
 		if retError != nil && retError != ErrNothingNewToSnapshot && retError != ErrNoWALToSnapshot {
-			stats.Add(numUserSnapshotsFailed, 1)
+			numUserSnapshotsFailed.Add(1)
 			s.logger.Printf("failed to generate application-level snapshot: %s", retError.Error())
 		}
 	}()
@@ -3087,7 +3023,7 @@ func (s *Store) Snapshot(n uint64) (retError error) {
 		}
 		return err
 	}
-	stats.Add(numUserSnapshots, 1)
+	numUserSnapshots.Add(1)
 	return nil
 }
 
@@ -3121,11 +3057,11 @@ func (s *Store) runWALSnapshotting() (closeCh, doneCh chan struct{}) {
 				}
 				if uint64(sz) >= s.SnapshotThresholdWALSize {
 					if err := s.Snapshot(0); err != nil {
-						stats.Add(numWALSnapshotsFailed, 1)
+						numWALSnapshotsFailed.Add(1)
 						s.logger.Printf("failed to snapshot due to WAL threshold: %s", err.Error())
 						continue
 					}
-					stats.Add(numWALSnapshots, 1)
+					numWALSnapshots.Add(1)
 				}
 			case <-closeCh:
 				return
@@ -3162,13 +3098,13 @@ func (s *Store) runAutoVacuum() (closeCh, doneCh chan struct{}) {
 func (s *Store) doAutoVacuum() {
 	start := time.Now()
 	if err := s.Vacuum(); err != nil {
-		stats.Add(numAutoVacuumsFailed, 1)
+		numAutoVacuumsFailed.Add(1)
 		s.logger.Printf("failed to auto-vacuum database: %s", err)
 		return
 	}
 	s.logger.Printf("database vacuumed in %s", time.Since(start))
-	recordDuration(autoVacuumDuration, start)
-	stats.Add(numAutoVacuums, 1)
+	autoVacuumDuration.Since(start)
+	numAutoVacuums.Add(1)
 }
 
 // runAutoOptimize periodically checks whether SQLite recommends analyzing
@@ -3190,12 +3126,12 @@ func (s *Store) runAutoOptimize() (closeCh, doneCh chan struct{}) {
 				start := time.Now()
 				n, err := s.optimize(DefaultAnalyzeLimit)
 				if err != nil {
-					stats.Add(numAutoOptimizesFailed, 1)
+					numAutoOptimizesFailed.Add(1)
 					s.logger.Printf("failed to auto-optimize database: %s", err)
 				} else if n > 0 {
 					s.logger.Printf("analyzed %d tables in %s", n, time.Since(start))
-					recordDuration(autoOptimizeDuration, start)
-					stats.Add(numAutoOptimizes, 1)
+					autoOptimizeDuration.Since(start)
+					numAutoOptimizes.Add(1)
 				}
 			case <-closeCh:
 				return
@@ -3222,15 +3158,15 @@ func (s *Store) selfLeaderChange(leader bool) {
 
 		if !leader {
 			s.logger.Printf("different node became leader, not performing auto-restore")
-			stats.Add(numAutoRestoresSkipped, 1)
+			numAutoRestoresSkipped.Add(1)
 		} else {
 			s.logger.Printf("this node is now leader, auto-restoring from %s", s.restorePath)
 			if err := s.installRestore(); err != nil {
 				s.logger.Printf("failed to auto-restore from %s: %s", s.restorePath, err.Error())
-				stats.Add(numAutoRestoresFailed, 1)
+				numAutoRestoresFailed.Add(1)
 				return
 			}
-			stats.Add(numAutoRestores, 1)
+			numAutoRestores.Add(1)
 			s.logger.Printf("node auto-restored successfully from %s", s.restorePath)
 		}
 	}
@@ -3270,7 +3206,7 @@ func (s *Store) createSnapshotFingerprint(index, term uint64) error {
 	if err != nil {
 		return fmt.Errorf("failed to compute CRC32 for snapshot finalizer: %s", err)
 	}
-	stats.Get(snapshotCRC32CreateDuration).(*expvar.Int).Set(dur.Milliseconds())
+	snapshotCRC32CreateDuration.Set(dur)
 
 	fp := &FileFingerprint{
 		ModTime: mt,
@@ -3312,9 +3248,9 @@ func (s *Store) tryCompress(rq command.Requester) ([]byte, bool, error) {
 		return nil, false, err
 	}
 	if compressed {
-		stats.Add(numCompressedCommands, 1)
+		numCompressedCommands.Add(1)
 	} else {
-		stats.Add(numUncompressedCommands, 1)
+		numUncompressedCommands.Add(1)
 	}
 	return b, compressed, nil
 }

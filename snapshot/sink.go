@@ -211,14 +211,14 @@ func (s *Sink) Close() (retErr error) {
 
 	defer func() {
 		if retErr != nil {
-			stats.Add(sinkErrors, 1)
+			sinkErrors.Add(1)
 			if s.localWALDir != "" && s.fatalFn != nil {
 				s.fatalFn(retErr)
 			}
 		} else if s.localWALDir != "" {
-			stats.Add(sinkIncrementalTotal, 1)
+			sinkIncrementalTotal.Add(1)
 		} else if s.sinkW != nil {
-			stats.Add(sinkFullTotal, 1)
+			sinkFullTotal.Add(1)
 		}
 	}()
 

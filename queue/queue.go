@@ -2,33 +2,24 @@ package queue
 
 import (
 	"errors"
-	"expvar"
 	"sync"
 	"time"
+
+	"github.com/rqlite/rqlite/v10/internal/metrics"
 )
 
-// stats captures stats for the Queue.
-var stats *expvar.Map
+var (
+	stats = metrics.NewMap("queue")
 
-const (
-	numObjectsRx = "objects_rx"
-	numObjectsTx = "objects_tx"
-	numTimeout   = "num_timeout"
-	numFlush     = "num_flush"
+	numObjectsRx = stats.Counter("objects_rx", metrics.Count, "Objects submitted to queues.")
+	numObjectsTx = stats.Counter("objects_tx", metrics.Count, "Objects delivered in batches.")
+	numTimeout   = stats.Counter("num_timeout", metrics.Count, "Queue batch timers that expired.")
+	numFlush     = stats.Counter("num_flush", metrics.Count, "Explicit flush requests processed by queues.")
 )
-
-func init() {
-	stats = expvar.NewMap("queue")
-	ResetStats()
-}
 
 // ResetStats resets the expvar stats for this module. Mostly for test purposes.
 func ResetStats() {
-	stats.Init()
-	stats.Add(numObjectsRx, 0)
-	stats.Add(numObjectsTx, 0)
-	stats.Add(numTimeout, 0)
-	stats.Add(numFlush, 0)
+	stats.Reset()
 }
 
 // FlushChannel is the type passed to the Queue, if the caller wants
@@ -147,7 +138,7 @@ func (q *Queue[T]) Write(objects []T, c FlushChannel) (int64, error) {
 		Objects:        objects,
 		flushChan:      c,
 	}
-	stats.Add(numObjectsRx, int64(len(objects)))
+	numObjectsRx.Add(int64(len(objects)))
 	return q.seqNum, nil
 }
 
@@ -202,7 +193,7 @@ func (q *Queue[T]) run() {
 		req := mergeQueued(qObjs)
 		if req != nil {
 			q.sendCh <- req
-			stats.Add(numObjectsTx, int64(len(req.Objects)))
+			numObjectsTx.Add(int64(len(req.Objects)))
 			qObjs = qObjs[:0] // Better on the GC than setting to nil.
 		}
 	}
@@ -211,7 +202,7 @@ func (q *Queue[T]) run() {
 		select {
 		case s := <-q.batchCh:
 			if s == nil { // flush marker
-				stats.Add(numFlush, 1)
+				numFlush.Add(1)
 				stopTimer(timer)
 				writeFn()
 				break
@@ -230,7 +221,7 @@ func (q *Queue[T]) run() {
 				writeFn()
 			}
 		case <-timer.C:
-			stats.Add(numTimeout, 1)
+			numTimeout.Add(1)
 			q.numTimeouts++
 			writeFn()
 		case <-q.done:

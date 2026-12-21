@@ -31,6 +31,7 @@ import (
 	"github.com/rqlite/rqlite/v10/db"
 	"github.com/rqlite/rqlite/v10/http/console"
 	"github.com/rqlite/rqlite/v10/http/licenses"
+	"github.com/rqlite/rqlite/v10/internal/metrics"
 	"github.com/rqlite/rqlite/v10/internal/rsync"
 	"github.com/rqlite/rqlite/v10/internal/rtls"
 	"github.com/rqlite/rqlite/v10/proxy"
@@ -164,43 +165,44 @@ func NewResponse() *Response {
 	}
 }
 
-// stats captures stats for the HTTP service.
-var stats *expvar.Map
+var (
+	stats = metrics.NewMap("http")
+
+	numLeaderNotFound                 = stats.Counter("leader_not_found", metrics.Count, "HTTP operations for which the service could not locate a leader.")
+	numUI                             = stats.Counter("ui", metrics.Count, "Requests routed to the web console file handler.")
+	numExecutions                     = stats.Counter("executions", metrics.Count, "Requests routed to /db/execute, including queued writes.")
+	numExecuteStmtsRx                 = stats.Counter("execute_stmts_rx", metrics.Count, "SQL statements received by the synchronous execute handler.")
+	numQueuedExecutions               = stats.Counter("queued_executions", metrics.Count, "Execute requests handled in queued mode.")
+	numQueuedExecutionsOK             = stats.Counter("queued_executions_ok", metrics.Count, "Queued batches released after processing, including empty batches and exhausted retries.")
+	numQueuedExecutionsStmtsRx        = stats.Counter("queued_executions_num_stmts_rx", metrics.Count, "Statements drained from the HTTP write queue.")
+	numQueuedExecutionsStmtsTx        = stats.Counter("queued_executions_num_stmts_tx", metrics.Count, "Statements in queued batches released after processing, including exhausted retries.")
+	numQueuedExecutionsNoLeader       = stats.Counter("queued_executions_no_leader", metrics.Count, "Queued write attempts that could not locate a leader.")
+	numQueuedExecutionsNotLeader      = stats.Counter("queued_executions_not_leader", metrics.Count, "Queued write attempts rejected because the target was not the leader.")
+	numQueuedExecutionsLeadershipLost = stats.Counter("queued_executions_leadership_lost", metrics.Count, "Queued write attempts that lost leadership during commit.")
+	numQueuedExecutionsUnknownError   = stats.Counter("queued_executions_unknown_error", metrics.Count, "Queued write attempts that returned an unclassified error.")
+	numQueuedExecutionsFailed         = stats.Counter("queued_executions_failed", metrics.Count, "Failed attempts to write a queued batch that were followed by a retry.")
+	numQueuedExecutionsRetryLimited   = stats.Counter("queued_executions_retry_limited", metrics.Count, "Queued batches that reached the retry limit.")
+	numQueuedExecutionsWait           = stats.Counter("queued_executions_wait", metrics.Count, "Queued execute requests that waited for their batch.")
+	numQueuedExecutionsWaitTimeout    = stats.Counter("queued_executions_wait_timeout", metrics.Count, "Queued execute requests that timed out waiting for their batch.")
+	numQueries                        = stats.Counter("queries", metrics.Count, "Requests routed to /db/query.")
+	numQueryStmtsRx                   = stats.Counter("query_stmts_rx", metrics.Count, "SQL statements received by the query handler.")
+	numRequests                       = stats.Counter("requests", metrics.Count, "Requests routed to /db/request.")
+	numRequestStmtsRx                 = stats.Counter("request_stmts_rx", metrics.Count, "SQL statements received by the unified request handler.")
+	numReadyz                         = stats.Counter("num_readyz", metrics.Count, "Requests routed to /readyz.")
+	numStatus                         = stats.Counter("num_status", metrics.Count, "Requests routed to /status.")
+	numBackups                        = stats.Counter("backups", metrics.Count, "Requests routed to /db/backup.")
+	numLoad                           = stats.Counter("loads", metrics.Count, "Requests routed to /db/load.")
+	numBoot                           = stats.Counter("boot", metrics.Count, "Requests routed to /boot.")
+	numSnapshots                      = stats.Counter("user_snapshots", metrics.Count, "Requests routed to /snapshot.")
+	numOptimizes                      = stats.Counter("user_optimizes", metrics.Count, "Requests routed to /db/optimize.")
+	numReaps                          = stats.Counter("user_reaps", metrics.Count, "Requests routed to /reap.")
+	numSQLAnalyze                     = stats.Counter("sql_analyze", metrics.Count, "Requests routed to /db/sql.")
+	numAuthOK                         = stats.Counter("auth_ok", metrics.Count, "Permission checks allowed by the HTTP service.")
+	numAuthFail                       = stats.Counter("auth_fail", metrics.Count, "Permission checks denied by the HTTP service.")
+	numTLSCertFetched                 = stats.Counter("tls_cert_fetched", metrics.Count, "Calls to fetch the server certificate during TLS negotiation.")
+)
 
 const (
-	numLeaderNotFound                 = "leader_not_found"
-	numUI                             = "ui"
-	numExecutions                     = "executions"
-	numExecuteStmtsRx                 = "execute_stmts_rx"
-	numQueuedExecutions               = "queued_executions"
-	numQueuedExecutionsOK             = "queued_executions_ok"
-	numQueuedExecutionsStmtsRx        = "queued_executions_num_stmts_rx"
-	numQueuedExecutionsStmtsTx        = "queued_executions_num_stmts_tx"
-	numQueuedExecutionsNoLeader       = "queued_executions_no_leader"
-	numQueuedExecutionsNotLeader      = "queued_executions_not_leader"
-	numQueuedExecutionsLeadershipLost = "queued_executions_leadership_lost"
-	numQueuedExecutionsUnknownError   = "queued_executions_unknown_error"
-	numQueuedExecutionsFailed         = "queued_executions_failed"
-	numQueuedExecutionsRetryLimited   = "queued_executions_retry_limited"
-	numQueuedExecutionsWait           = "queued_executions_wait"
-	numQueuedExecutionsWaitTimeout    = "queued_executions_wait_timeout"
-	numQueries                        = "queries"
-	numQueryStmtsRx                   = "query_stmts_rx"
-	numRequests                       = "requests"
-	numRequestStmtsRx                 = "request_stmts_rx"
-	numReadyz                         = "num_readyz"
-	numStatus                         = "num_status"
-	numBackups                        = "backups"
-	numLoad                           = "loads"
-	numBoot                           = "boot"
-	numSnapshots                      = "user_snapshots"
-	numOptimizes                      = "user_optimizes"
-	numReaps                          = "user_reaps"
-	numSQLAnalyze                     = "sql_analyze"
-	numAuthOK                         = "auth_ok"
-	numAuthFail                       = "auth_fail"
-	numTLSCertFetched                 = "tls_cert_fetched"
-
 	// default queued write retry count.
 	defaultQueueRetry = 1
 
@@ -240,46 +242,9 @@ const (
 	AllowCredentialsHeader = "Access-Control-Allow-Credentials"
 )
 
-func init() {
-	stats = expvar.NewMap("http")
-	ResetStats()
-}
-
 // ResetStats resets the expvar stats for this module. Mostly for test purposes.
 func ResetStats() {
-	stats.Init()
-	stats.Add(numLeaderNotFound, 0)
-	stats.Add(numUI, 0)
-	stats.Add(numExecutions, 0)
-	stats.Add(numExecuteStmtsRx, 0)
-	stats.Add(numQueuedExecutions, 0)
-	stats.Add(numQueuedExecutionsOK, 0)
-	stats.Add(numQueuedExecutionsStmtsRx, 0)
-	stats.Add(numQueuedExecutionsStmtsTx, 0)
-	stats.Add(numQueuedExecutionsNoLeader, 0)
-	stats.Add(numQueuedExecutionsNotLeader, 0)
-	stats.Add(numQueuedExecutionsLeadershipLost, 0)
-	stats.Add(numQueuedExecutionsUnknownError, 0)
-	stats.Add(numQueuedExecutionsFailed, 0)
-	stats.Add(numQueuedExecutionsRetryLimited, 0)
-	stats.Add(numQueuedExecutionsWait, 0)
-	stats.Add(numQueuedExecutionsWaitTimeout, 0)
-	stats.Add(numQueries, 0)
-	stats.Add(numQueryStmtsRx, 0)
-	stats.Add(numRequests, 0)
-	stats.Add(numRequestStmtsRx, 0)
-	stats.Add(numReadyz, 0)
-	stats.Add(numStatus, 0)
-	stats.Add(numBackups, 0)
-	stats.Add(numLoad, 0)
-	stats.Add(numBoot, 0)
-	stats.Add(numSnapshots, 0)
-	stats.Add(numOptimizes, 0)
-	stats.Add(numReaps, 0)
-	stats.Add(numSQLAnalyze, 0)
-	stats.Add(numAuthOK, 0)
-	stats.Add(numAuthFail, 0)
-	stats.Add(numTLSCertFetched, 0)
+	stats.Reset()
 }
 
 // Service provides HTTP service.
@@ -380,7 +345,7 @@ func (s *Service) Start() error {
 
 		// Wrap the GetCertificate function so we update the stats.
 		getCertFunc := func() (*tls.Certificate, error) {
-			stats.Add(numTLSCertFetched, 1)
+			numTLSCertFetched.Add(1)
 			return s.certReloader.GetCertificate()
 		}
 
@@ -495,37 +460,37 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			http.Redirect(w, r, "/console/", http.StatusMovedPermanently)
 			return
 		}
-		stats.Add(numUI, 1)
+		numUI.Add(1)
 		s.handleUI(w, r)
 	case strings.HasPrefix(r.URL.Path, "/db/execute"):
-		stats.Add(numExecutions, 1)
+		numExecutions.Add(1)
 		s.handleExecute(w, r, params)
 	case strings.HasPrefix(r.URL.Path, "/db/query"):
-		stats.Add(numQueries, 1)
+		numQueries.Add(1)
 		s.handleQuery(w, r, params)
 	case strings.HasPrefix(r.URL.Path, "/db/request"):
-		stats.Add(numRequests, 1)
+		numRequests.Add(1)
 		s.handleRequest(w, r, params)
 	case strings.HasPrefix(r.URL.Path, "/db/backup"):
-		stats.Add(numBackups, 1)
+		numBackups.Add(1)
 		s.handleBackup(w, r, params)
 	case strings.HasPrefix(r.URL.Path, "/db/load"):
-		stats.Add(numLoad, 1)
+		numLoad.Add(1)
 		s.handleLoad(w, r, params)
 	case r.URL.Path == "/db/optimize":
-		stats.Add(numOptimizes, 1)
+		numOptimizes.Add(1)
 		s.handleOptimize(w, r, params)
 	case strings.HasPrefix(r.URL.Path, "/db/sql"):
-		stats.Add(numSQLAnalyze, 1)
+		numSQLAnalyze.Add(1)
 		s.handleSQLAnalyze(w, r, params)
 	case r.URL.Path == "/boot":
-		stats.Add(numBoot, 1)
+		numBoot.Add(1)
 		s.handleBoot(w, r)
 	case r.URL.Path == "/snapshot":
-		stats.Add(numSnapshots, 1)
+		numSnapshots.Add(1)
 		s.handleSnapshot(w, r, params)
 	case r.URL.Path == "/reap":
-		stats.Add(numReaps, 1)
+		numReaps.Add(1)
 		s.handleReap(w, r)
 	case strings.HasPrefix(r.URL.Path, "/remove"):
 		s.handleRemove(w, r, params)
@@ -534,14 +499,14 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case strings.HasPrefix(r.URL.Path, "/promote"):
 		s.handlePromote(w, r, params)
 	case strings.HasPrefix(r.URL.Path, "/status"):
-		stats.Add(numStatus, 1)
+		numStatus.Add(1)
 		s.handleStatus(w, r, params)
 	case strings.HasPrefix(r.URL.Path, "/nodes"):
 		s.handleNodes(w, r, params)
 	case r.URL.Path == "/leader":
 		s.handleLeader(w, r, params)
 	case strings.HasPrefix(r.URL.Path, "/readyz"):
-		stats.Add(numReadyz, 1)
+		numReadyz.Add(1)
 		s.handleReadyz(w, r, params)
 	case r.URL.Path == "/licenses":
 		s.handleLicenses(w, r, params)
@@ -600,7 +565,7 @@ func (s *Service) handleRemove(w http.ResponseWriter, r *http.Request, qp QueryP
 			return
 		}
 		if errors.Is(err, proxy.ErrLeaderNotFound) {
-			stats.Add(numLeaderNotFound, 1)
+			numLeaderNotFound.Add(1)
 			w.WriteHeader(http.StatusServiceUnavailable)
 			s.writeResponse(w, qp, &Response{Error: proxy.ErrLeaderNotFound.Error()})
 			return
@@ -646,7 +611,7 @@ func (s *Service) handleDemote(w http.ResponseWriter, r *http.Request, qp QueryP
 			return
 		}
 		if errors.Is(err, proxy.ErrLeaderNotFound) {
-			stats.Add(numLeaderNotFound, 1)
+			numLeaderNotFound.Add(1)
 			w.WriteHeader(http.StatusServiceUnavailable)
 			s.writeResponse(w, qp, &Response{Error: proxy.ErrLeaderNotFound.Error()})
 			return
@@ -696,7 +661,7 @@ func (s *Service) handlePromote(w http.ResponseWriter, r *http.Request, qp Query
 			return
 		}
 		if errors.Is(err, proxy.ErrLeaderNotFound) {
-			stats.Add(numLeaderNotFound, 1)
+			numLeaderNotFound.Add(1)
 			w.WriteHeader(http.StatusServiceUnavailable)
 			s.writeResponse(w, qp, &Response{Error: proxy.ErrLeaderNotFound.Error()})
 			return
@@ -861,7 +826,7 @@ func (s *Service) handleBackup(w http.ResponseWriter, r *http.Request, qp QueryP
 
 		addr, addrErr := s.store.Leader()
 		if addrErr != nil {
-			stats.Add(numLeaderNotFound, 1)
+			numLeaderNotFound.Add(1)
 			http.Error(w, proxy.ErrLeaderNotFound.Error(), http.StatusServiceUnavailable)
 			return
 		}
@@ -904,7 +869,7 @@ func (s *Service) handleLoad(w http.ResponseWriter, r *http.Request, qp QueryPar
 			return true
 		}
 		if errors.Is(err, proxy.ErrLeaderNotFound) {
-			stats.Add(numLeaderNotFound, 1)
+			numLeaderNotFound.Add(1)
 			http.Error(w, proxy.ErrLeaderNotFound.Error(), http.StatusServiceUnavailable)
 			return true
 		}
@@ -1289,7 +1254,7 @@ func (s *Service) handleLeader(w http.ResponseWriter, r *http.Request, qp QueryP
 		ldr, err := s.store.Leader()
 		if err != nil {
 			if err == store.ErrLeaderNotFound || err == store.ErrNotOpen {
-				stats.Add(numLeaderNotFound, 1)
+				numLeaderNotFound.Add(1)
 				w.WriteHeader(http.StatusServiceUnavailable)
 				err = store.ErrLeaderNotFound
 			} else {
@@ -1357,7 +1322,7 @@ func (s *Service) handleLeader(w http.ResponseWriter, r *http.Request, qp QueryP
 				return
 			}
 			if errors.Is(err, proxy.ErrLeaderNotFound) {
-				stats.Add(numLeaderNotFound, 1)
+				numLeaderNotFound.Add(1)
 				w.WriteHeader(http.StatusServiceUnavailable)
 				s.writeResponse(w, qp, &Response{Error: proxy.ErrLeaderNotFound.Error()})
 				return
@@ -1507,7 +1472,7 @@ func (s *Service) handleExecute(w http.ResponseWriter, r *http.Request, qp Query
 	}
 
 	if qp.Queue() {
-		stats.Add(numQueuedExecutions, 1)
+		numQueuedExecutions.Add(1)
 		s.queuedExecute(w, r, qp)
 	} else {
 		s.execute(w, r, qp)
@@ -1524,7 +1489,7 @@ func (s *Service) queuedExecute(w http.ResponseWriter, r *http.Request, qp Query
 		_, err := s.LeaderAddr(r.Context())
 		if err != nil {
 			if errors.Is(err, store.ErrLeaderNotFound) || errors.Is(err, store.ErrNotOpen) {
-				stats.Add(numLeaderNotFound, 1)
+				numLeaderNotFound.Add(1)
 				http.Error(w, store.ErrLeaderNotFound.Error(), http.StatusServiceUnavailable)
 				return
 			}
@@ -1555,7 +1520,7 @@ func (s *Service) queuedExecute(w http.ResponseWriter, r *http.Request, qp Query
 
 	var fc queue.FlushChannel
 	if qp.Wait() {
-		stats.Add(numQueuedExecutionsWait, 1)
+		numQueuedExecutionsWait.Add(1)
 		fc = make(queue.FlushChannel)
 	}
 
@@ -1572,7 +1537,7 @@ func (s *Service) queuedExecute(w http.ResponseWriter, r *http.Request, qp Query
 		case <-fc:
 			break
 		case <-time.NewTimer(qp.Timeout(defaultTimeout)).C:
-			stats.Add(numQueuedExecutionsWaitTimeout, 1)
+			numQueuedExecutionsWaitTimeout.Add(1)
 			http.Error(w, "queue wait timeout", http.StatusRequestTimeout)
 			return
 		}
@@ -1605,7 +1570,7 @@ func (s *Service) execute(w http.ResponseWriter, r *http.Request, qp QueryParams
 			return
 		}
 	}
-	stats.Add(numExecuteStmtsRx, int64(len(stmts)))
+	numExecuteStmtsRx.Add(int64(len(stmts)))
 	if !qp.NoParse() {
 		// Neither time nor random functions are rewritten. The request
 		// instead asks for each statement to be executed with the time it
@@ -1644,7 +1609,7 @@ func (s *Service) execute(w http.ResponseWriter, r *http.Request, qp QueryParams
 			return
 		}
 		if errors.Is(resultsErr, proxy.ErrLeaderNotFound) {
-			stats.Add(numLeaderNotFound, 1)
+			numLeaderNotFound.Add(1)
 			http.Error(w, proxy.ErrLeaderNotFound.Error(), http.StatusServiceUnavailable)
 			return
 		}
@@ -1702,7 +1667,7 @@ func (s *Service) handleQuery(w http.ResponseWriter, r *http.Request, qp QueryPa
 			return
 		}
 	}
-	stats.Add(numQueryStmtsRx, int64(len(queries)))
+	numQueryStmtsRx.Add(int64(len(queries)))
 
 	if !qp.NoParse() {
 		rLvl := qp.Level() == proto.ConsistencyLevel_STRONG
@@ -1739,7 +1704,7 @@ func (s *Service) handleQuery(w http.ResponseWriter, r *http.Request, qp QueryPa
 			return
 		}
 		if errors.Is(resultsErr, proxy.ErrLeaderNotFound) {
-			stats.Add(numLeaderNotFound, 1)
+			numLeaderNotFound.Add(1)
 			http.Error(w, proxy.ErrLeaderNotFound.Error(), http.StatusServiceUnavailable)
 			return
 		}
@@ -1780,7 +1745,7 @@ func (s *Service) handleRequest(w http.ResponseWriter, r *http.Request, qp Query
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	stats.Add(numRequestStmtsRx, int64(len(stmts)))
+	numRequestStmtsRx.Add(int64(len(stmts)))
 
 	if !qp.NoParse() {
 		// Neither time nor random functions are rewritten. The request
@@ -1827,7 +1792,7 @@ func (s *Service) handleRequest(w http.ResponseWriter, r *http.Request, qp Query
 			return
 		}
 		if errors.Is(resultsErr, proxy.ErrLeaderNotFound) {
-			stats.Add(numLeaderNotFound, 1)
+			numLeaderNotFound.Add(1)
 			http.Error(w, proxy.ErrLeaderNotFound.Error(), http.StatusServiceUnavailable)
 			return
 		}
@@ -1930,7 +1895,7 @@ func (s *Service) DoRedirect(w http.ResponseWriter, r *http.Request, qp QueryPar
 func (s *Service) FormRedirect(r *http.Request) (string, error) {
 	leaderAPIAddr := s.LeaderAPIAddr(r.Context())
 	if leaderAPIAddr == "" {
-		stats.Add(numLeaderNotFound, 1)
+		numLeaderNotFound.Add(1)
 		return "", store.ErrLeaderNotFound
 	}
 
@@ -1946,9 +1911,9 @@ func (s *Service) FormRedirect(r *http.Request) (string, error) {
 func (s *Service) CheckRequestPerm(r *http.Request, perm string) (b bool) {
 	defer func() {
 		if b {
-			stats.Add(numAuthOK, 1)
+			numAuthOK.Add(1)
 		} else {
-			stats.Add(numAuthFail, 1)
+			numAuthFail.Add(1)
 		}
 	}()
 
@@ -1970,9 +1935,9 @@ func (s *Service) CheckRequestPerm(r *http.Request, perm string) (b bool) {
 func (s *Service) CheckRequestPermAll(r *http.Request, perms ...string) (b bool) {
 	defer func() {
 		if b {
-			stats.Add(numAuthOK, 1)
+			numAuthOK.Add(1)
 		} else {
-			stats.Add(numAuthFail, 1)
+			numAuthFail.Add(1)
 		}
 	}()
 
@@ -2043,7 +2008,7 @@ func (s *Service) runQueue() {
 					PinRandom:   true,
 				},
 			}
-			stats.Add(numQueuedExecutionsStmtsRx, int64(len(req.Objects)))
+			numQueuedExecutionsStmtsRx.Add(int64(len(req.Objects)))
 
 			// Nil statements are valid, as clients may want to just send
 			// a "checkpoint" through the queue.
@@ -2065,27 +2030,27 @@ func (s *Service) runQueue() {
 					if errors.Is(err, proxy.ErrLeaderNotFound) {
 						s.logger.Printf("execute queue can't find leader for sequence number %d on node %s",
 							req.SequenceNumber, s.Addr().String())
-						stats.Add(numQueuedExecutionsNoLeader, 1)
+						numQueuedExecutionsNoLeader.Add(1)
 					} else {
 						s.logger.Printf("execute queue write failed for sequence number %d on node %s: %s",
 							req.SequenceNumber, s.Addr().String(), err.Error())
 						if err.Error() == "leadership lost while committing log" {
-							stats.Add(numQueuedExecutionsLeadershipLost, 1)
+							numQueuedExecutionsLeadershipLost.Add(1)
 						} else if err.Error() == "not leader" {
-							stats.Add(numQueuedExecutionsNotLeader, 1)
+							numQueuedExecutionsNotLeader.Add(1)
 						} else {
-							stats.Add(numQueuedExecutionsUnknownError, 1)
+							numQueuedExecutionsUnknownError.Add(1)
 						}
 					}
 					nRetries++
 					if nRetries > s.queueRetry.Load() {
 						s.logger.Printf("execute queue write retry limit (%d) limit reached for sequence number %d on node %s",
 							s.queueRetry.Load(), req.SequenceNumber, s.Addr().String())
-						stats.Add(numQueuedExecutionsRetryLimited, 1)
+						numQueuedExecutionsRetryLimited.Add(1)
 						break
 					}
 
-					stats.Add(numQueuedExecutionsFailed, 1)
+					numQueuedExecutionsFailed.Add(1)
 					time.Sleep(retryDelay)
 				}
 			}
@@ -2093,8 +2058,8 @@ func (s *Service) runQueue() {
 			// Perform post-write processing.
 			atomic.StoreInt64(&s.seqNum, req.SequenceNumber)
 			req.Close()
-			stats.Add(numQueuedExecutionsStmtsTx, int64(len(req.Objects)))
-			stats.Add(numQueuedExecutionsOK, 1)
+			numQueuedExecutionsStmtsTx.Add(int64(len(req.Objects)))
+			numQueuedExecutionsOK.Add(1)
 		}
 	}
 }

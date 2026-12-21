@@ -3,7 +3,6 @@ package snapshot
 import (
 	"encoding/json"
 	"errors"
-	"expvar"
 	"fmt"
 	"io"
 	"log"
@@ -15,6 +14,7 @@ import (
 
 	"github.com/hashicorp/raft"
 	"github.com/rqlite/rqlite/v10/internal/fsutil"
+	"github.com/rqlite/rqlite/v10/internal/metrics"
 	"github.com/rqlite/rqlite/v10/internal/rsync"
 	"github.com/rqlite/rqlite/v10/snapshot/plan"
 )
@@ -31,26 +31,28 @@ const (
 	defaultReadTimeout   = 30 * time.Second
 )
 
-const (
-	persistSize     = "persist_size"
-	persistDuration = "persist_duration_ms"
+var (
+	stats = metrics.NewMap("snapshot")
 
-	sinkFullTotal        = "sink_full_total"
-	sinkIncrementalTotal = "sink_incremental_total"
-	sinkErrors           = "sink_errors"
-	sinkFullCRC32Dur     = "sink_full_crc32_duration_ms"
+	persistSize     = stats.Gauge("persist_size", metrics.Bytes, "Bytes written by the last successful snapshot persistence operation.")
+	persistDuration = stats.Duration("persist_duration_ms", time.Millisecond, "Duration of the last successful snapshot persistence operation.")
 
-	autoReapDuration    = "auto_reap_duration_ms"
-	reapExecuteDuration = "reap_execute_duration_ms"
-	reapTotal           = "reap_total"
-	reapErrors          = "reap_errors"
-	reapSnapshots       = "reap_snapshots"
-	reapWALs            = "reap_wals"
-	reapPlanRecovered   = "reap_plan_recovered"
-	readTimeoutTotal    = "read_timeout_total"
+	sinkFullTotal        = stats.Counter("sink_full_total", metrics.Count, "Full snapshots successfully processed by the sink.")
+	sinkIncrementalTotal = stats.Counter("sink_incremental_total", metrics.Count, "Incremental snapshots successfully processed by the sink.")
+	sinkErrors           = stats.Counter("sink_errors", metrics.Count, "Failed snapshot sink operations.")
+	sinkFullCRC32Dur     = stats.Duration("sink_full_crc32_duration_ms", time.Millisecond, "Time spent computing the last full snapshot checksum.")
 
-	upgradeOk   = "upgrade_ok"
-	upgradeFail = "upgrade_fail"
+	autoReapDuration    = stats.Duration("auto_reap_duration_ms", time.Millisecond, "Duration of the last automatic snapshot reap.")
+	reapExecuteDuration = stats.Duration("reap_execute_duration_ms", time.Millisecond, "Time spent executing the last snapshot reap plan.")
+	reapTotal           = stats.Counter("reap_total", metrics.Count, "Successful snapshot reap operations.")
+	reapErrors          = stats.Counter("reap_errors", metrics.Count, "Failed automatic snapshot reaps.")
+	reapSnapshots       = stats.Gauge("reap_snapshots", metrics.Count, "Snapshots reaped in the last successful reap.")
+	reapWALs            = stats.Gauge("reap_wals", metrics.Count, "WAL files checkpointed in the last successful reap.")
+	reapPlanRecovered   = stats.Counter("reap_plan_recovered", metrics.Count, "Interrupted snapshot reap plans recovered.")
+	readTimeoutTotal    = stats.Counter("read_timeout_total", metrics.Count, "Snapshot readers closed after an idle timeout.")
+
+	upgradeOk   = stats.Counter("upgrade_ok", metrics.Count, "Successful snapshot upgrades.")
+	upgradeFail = stats.Counter("upgrade_fail", metrics.Count, "Failed snapshot upgrades.")
 )
 
 var (
@@ -62,37 +64,9 @@ var (
 	ErrReapPending = errors.New("snapshot store has an unfinished reap")
 )
 
-// stats captures stats for the Store.
-var stats *expvar.Map
-
-func init() {
-	stats = expvar.NewMap("snapshot")
-	ResetStats()
-}
-
-func recordDuration(stat string, startT time.Time) {
-	stats.Get(stat).(*expvar.Int).Set(time.Since(startT).Milliseconds())
-}
-
 // ResetStats resets the expvar stats for this module. Mostly for test purposes.
 func ResetStats() {
-	stats.Init()
-	stats.Add(persistSize, 0)
-	stats.Add(persistDuration, 0)
-	stats.Add(sinkFullTotal, 0)
-	stats.Add(sinkIncrementalTotal, 0)
-	stats.Add(sinkErrors, 0)
-	stats.Add(sinkFullCRC32Dur, 0)
-	stats.Add(autoReapDuration, 0)
-	stats.Add(reapExecuteDuration, 0)
-	stats.Add(reapTotal, 0)
-	stats.Add(reapErrors, 0)
-	stats.Add(reapSnapshots, 0)
-	stats.Add(reapWALs, 0)
-	stats.Add(reapPlanRecovered, 0)
-	stats.Add(readTimeoutTotal, 0)
-	stats.Add(upgradeOk, 0)
-	stats.Add(upgradeFail, 0)
+	stats.Reset()
 }
 
 // ErrSnapshotReaderTimeout is returned by Read after the LockingStreamer has
@@ -196,7 +170,7 @@ func (l *LockingStreamer) checkIdle() {
 	}
 	l.timedOut.Set()
 	l.closed.Set()
-	stats.Add(readTimeoutTotal, 1)
+	readTimeoutTotal.Add(1)
 	l.str.logger.Printf("snapshot reader idle for %s, forcing close", idle)
 	if closeErr := l.ReadCloser.Close(); closeErr != nil {
 		l.str.logger.Printf("error closing idle snapshot reader: %s", closeErr)
@@ -548,9 +522,9 @@ func (s *Store) reap() (int, int, error) {
 	if err != nil {
 		return n, c, err
 	}
-	stats.Add(reapTotal, 1)
-	stats.Get(reapSnapshots).(*expvar.Int).Set(int64(n))
-	stats.Get(reapWALs).(*expvar.Int).Set(int64(c))
+	reapTotal.Add(1)
+	reapSnapshots.Set(int64(n))
+	reapWALs.Set(int64(c))
 	s.observers.notify(ReapObservation{
 		SnapshotsReaped: n,
 		WALsReaped:      c,
@@ -565,7 +539,7 @@ func (s *Store) reapInternal() (int, int, error) {
 	// Let's make sure it is completed before we start a new reap.
 	if fsutil.FileExists(s.reapPlanPath) {
 		s.logger.Printf("found interrupted reap plan at %s, resuming", s.reapPlanPath)
-		stats.Add(reapPlanRecovered, 1)
+		reapPlanRecovered.Add(1)
 		p, err := plan.ReadFromFile(s.reapPlanPath)
 		if err != nil {
 			return 0, 0, fmt.Errorf("reading reap plan: %w", err)
@@ -695,7 +669,7 @@ func (s *Store) reapInternal() (int, int, error) {
 // executeReapPlan executes a reap plan and cleans up.
 func (s *Store) executeReapPlan(p *plan.Plan, planPath string) (int, int, error) {
 	startT := time.Now()
-	defer recordDuration(reapExecuteDuration, startT)
+	defer reapExecuteDuration.Since(startT)
 
 	executor := plan.NewExecutor()
 	if err := p.Execute(executor); err != nil {
@@ -835,14 +809,14 @@ func (s *Store) reapLoop() {
 
 		startT := time.Now()
 		n, c, err := func() (int, int, error) {
-			defer recordDuration(autoReapDuration, startT)
+			defer autoReapDuration.Since(startT)
 			s.mrsw.BeginWriteBlocking("reap")
 			defer s.mrsw.EndWrite()
 			return s.reap()
 		}()
 		if err != nil {
 			s.logger.Printf("reap failed: %s", err)
-			stats.Add(reapErrors, 1)
+			reapErrors.Add(1)
 			continue
 		}
 		if s.LogReaping {

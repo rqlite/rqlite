@@ -3,12 +3,12 @@ package command
 import (
 	"bytes"
 	"compress/gzip"
-	"expvar"
 	"fmt"
 	"io"
 	"sync"
 
 	"github.com/rqlite/rqlite/v10/command/proto"
+	"github.com/rqlite/rqlite/v10/internal/metrics"
 	pb "google.golang.org/protobuf/proto"
 )
 
@@ -32,18 +32,17 @@ type RequestMarshaler struct {
 	ForceCompression bool
 }
 
-const (
-	numRequests             = "num_requests"
-	numCompressedRequests   = "num_compressed_requests"
-	numUncompressedRequests = "num_uncompressed_requests"
-	numCompressedBytes      = "num_compressed_bytes"
-	numPrecompressedBytes   = "num_precompressed_bytes"
-	numUncompressedBytes    = "num_uncompressed_bytes"
-	numCompressionMisses    = "num_compression_misses"
-)
+var (
+	stats = metrics.NewMap("proto")
 
-// stats captures stats for the Proto marshaler.
-var stats *expvar.Map
+	numRequests             = stats.Counter("num_requests", metrics.Count, "Requests submitted for protobuf marshaling.")
+	numCompressedRequests   = stats.Counter("num_compressed_requests", metrics.Count, "Requests returned in compressed form.")
+	numUncompressedRequests = stats.Counter("num_uncompressed_requests", metrics.Count, "Requests marshaled without attempting compression.")
+	numCompressedBytes      = stats.Counter("num_compressed_bytes", metrics.Bytes, "Bytes in requests returned in compressed form.")
+	numPrecompressedBytes   = stats.Counter("num_precompressed_bytes", metrics.Bytes, "Bytes in marshaled requests before compression.")
+	numUncompressedBytes    = stats.Counter("num_uncompressed_bytes", metrics.Bytes, "Bytes in requests marshaled without attempting compression.")
+	numCompressionMisses    = stats.Counter("num_compression_misses", metrics.Count, "Compression attempts discarded because they did not reduce the request size.")
+)
 
 // gzipWriterPool pools gzip writers. A gzip writer carries hundreds of
 // kilobytes of compressor state, so allocating one per compressed request
@@ -73,17 +72,6 @@ var bufferPool = sync.Pool{
 	},
 }
 
-func init() {
-	stats = expvar.NewMap("proto")
-	stats.Add(numRequests, 0)
-	stats.Add(numCompressedRequests, 0)
-	stats.Add(numUncompressedRequests, 0)
-	stats.Add(numCompressedBytes, 0)
-	stats.Add(numUncompressedBytes, 0)
-	stats.Add(numCompressionMisses, 0)
-	stats.Add(numPrecompressedBytes, 0)
-}
-
 // NewRequestMarshaler returns an initialized RequestMarshaler.
 func NewRequestMarshaler() *RequestMarshaler {
 	return &RequestMarshaler{
@@ -95,7 +83,7 @@ func NewRequestMarshaler() *RequestMarshaler {
 // Marshal marshals a Requester object, returning a byte slice, a bool
 // indicating whether the contents are compressed, or an error.
 func (m *RequestMarshaler) Marshal(r Requester) ([]byte, bool, error) {
-	stats.Add(numRequests, 1)
+	numRequests.Add(1)
 	compress := false
 
 	stmts := r.GetRequest().GetStatements()
@@ -124,7 +112,7 @@ func (m *RequestMarshaler) Marshal(r Requester) ([]byte, bool, error) {
 		return nil, false, err
 	}
 	ubz := len(b)
-	stats.Add(numPrecompressedBytes, int64(ubz))
+	numPrecompressedBytes.Add(int64(ubz))
 
 	if compress {
 		// Let's try compression.
@@ -137,16 +125,16 @@ func (m *RequestMarshaler) Marshal(r Requester) ([]byte, bool, error) {
 		if ubz > len(gzData) || m.ForceCompression {
 			// Yes! Let's keep it.
 			b = gzData
-			stats.Add(numCompressedRequests, 1)
-			stats.Add(numCompressedBytes, int64(len(b)))
+			numCompressedRequests.Add(1)
+			numCompressedBytes.Add(int64(len(b)))
 		} else {
 			// No. :-( Dump it.
 			compress = false
-			stats.Add(numCompressionMisses, 1)
+			numCompressionMisses.Add(1)
 		}
 	} else {
-		stats.Add(numUncompressedRequests, 1)
-		stats.Add(numUncompressedBytes, int64(len(b)))
+		numUncompressedRequests.Add(1)
+		numUncompressedBytes.Add(int64(len(b)))
 	}
 
 	return b, compress, nil

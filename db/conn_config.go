@@ -288,17 +288,17 @@ func (hook *PreUpdateHookCallback) SQLite(tblRe *regexp.Regexp, rowIDsOnly bool)
 	}
 
 	return func(d sqlite3.SQLitePreUpdateData) {
-		stats.Add(numPreupdates, 1)
+		numPreupdates.Add(1)
 		ev, err := convertFn(d)
 		if err != nil {
-			stats.Add(numPreupdatesErrors, 1)
+			numPreupdatesErrors.Add(1)
 			ev.Error = err.Error()
 		}
 		if ev == nil {
 			return
 		}
 		if err := (*hook)(ev); err != nil {
-			stats.Add(numPreupdatesCBErrors, 1)
+			numPreupdatesCBErrors.Add(1)
 		}
 	}
 }
@@ -331,14 +331,14 @@ func (hook *UpdateHookCallback) SQLite() func(int, string, string, int64) {
 	}
 
 	return func(op int, dbName, tblName string, rowID int64) {
-		stats.Add(numUpdateHooks, 1)
+		numUpdateHooks.Add(1)
 		ev, err := convertFn(op, dbName, tblName, rowID)
 		if err != nil {
-			stats.Add(numUpdateHooksErrors, 1)
+			numUpdateHooksErrors.Add(1)
 			ev.Error = err.Error()
 		}
 		if err := (*hook)(ev); err != nil {
-			stats.Add(numUpdateHooksCBErrors, 1)
+			numUpdateHooksCBErrors.Add(1)
 		}
 	}
 }
@@ -356,7 +356,7 @@ type CommitHookCallback func(conn *sqlite3.SQLiteConn) bool
 // with conn, the connection the hook is registered on.
 func (hook *CommitHookCallback) SQLite(conn *sqlite3.SQLiteConn) func() int {
 	return func() int {
-		stats.Add(numCommitHooks, 1)
+		numCommitHooks.Add(1)
 		if (*hook)(conn) {
 			return 0
 		}

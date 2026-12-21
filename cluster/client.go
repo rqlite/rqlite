@@ -134,7 +134,7 @@ func (c *Client) GetNodeMeta(ctx context.Context, nodeAddr string, retries int, 
 	defer c.localMu.RUnlock()
 	if c.localNodeAddr == nodeAddr && c.localServ != nil {
 		// Serve it locally!
-		stats.Add(numGetNodeAPIRequestLocal, 1)
+		numGetNodeAPIRequestLocal.Add(1)
 		return &proto.NodeMeta{
 			Url:     c.localServ.GetNodeAPIURL(),
 			Version: c.localVersion, // localMu is already held, don't re-lock via GetLocalVersion.
@@ -146,7 +146,7 @@ func (c *Client) GetNodeMeta(ctx context.Context, nodeAddr string, retries int, 
 	}
 	a := &proto.NodeMeta{}
 	nr, err := c.retry(ctx, command, nodeAddr, timeout, retries, a)
-	stats.Add(numGetNodeAPIRequestRetries, int64(nr))
+	numGetNodeAPIRequestRetries.Add(int64(nr))
 	if err != nil {
 		return nil, err
 	}
@@ -167,7 +167,7 @@ func (c *Client) GetCommitIndex(ctx context.Context, nodeAddr string, retries in
 	}
 	a := &proto.NodeMeta{}
 	nr, err := c.retry(ctx, command, nodeAddr, timeout, retries, a)
-	stats.Add(numGetNodeAPIRequestRetries, int64(nr))
+	numGetNodeAPIRequestRetries.Add(int64(nr))
 	if err != nil {
 		return 0, err
 	}
@@ -190,7 +190,7 @@ func (c *Client) Execute(ctx context.Context, er *command.ExecuteRequest, nodeAd
 	}
 	a := &proto.CommandExecuteResponse{}
 	nr, err := c.retry(ctx, command, nodeAddr, timeout, retries, a)
-	stats.Add(numClientExecuteRetries, int64(nr))
+	numClientExecuteRetries.Add(int64(nr))
 	if err != nil {
 		return nil, 0, err
 	}
@@ -217,7 +217,7 @@ func (c *Client) Query(ctx context.Context, qr *command.QueryRequest, nodeAddr s
 	}
 	a := &proto.CommandQueryResponse{}
 	nr, err := c.retry(ctx, command, nodeAddr, timeout, retries, a)
-	stats.Add(numClientQueryRetries, int64(nr))
+	numClientQueryRetries.Add(int64(nr))
 	if err != nil {
 		return nil, 0, err
 	}
@@ -244,7 +244,7 @@ func (c *Client) Request(ctx context.Context, r *command.ExecuteQueryRequest, no
 	}
 	a := &proto.CommandRequestResponse{}
 	nr, err := c.retry(ctx, command, nodeAddr, timeout, retries, a)
-	stats.Add(numClientRequestRetries, int64(nr))
+	numClientRequestRetries.Add(int64(nr))
 	if err != nil {
 		return nil, 0, 0, err
 	}
@@ -332,7 +332,7 @@ func (c *Client) Load(ctx context.Context, lr *command.LoadRequest, nodeAddr str
 	}
 	a := &proto.CommandLoadResponse{}
 	nr, err := c.retry(ctx, command, nodeAddr, timeout, retries, a)
-	stats.Add(numClientLoadRetries, int64(nr))
+	numClientLoadRetries.Add(int64(nr))
 	if err != nil {
 		return err
 	}
@@ -725,7 +725,7 @@ func (c *Client) retry(ctx context.Context, command *proto.Command, nodeAddr str
 			return nRetries, err
 		}
 		nRetries++
-		stats.Add(numClientRetries, 1)
+		numClientRetries.Add(1)
 	}
 }
 
@@ -752,7 +752,7 @@ func writeCommand(conn net.Conn, c *proto.Command, timeout time.Duration) error 
 	_, err = conn.Write(b)
 	if err != nil {
 		if errors.Is(err, os.ErrDeadlineExceeded) {
-			stats.Add(numClientWriteTimeouts, 1)
+			numClientWriteTimeouts.Add(1)
 		}
 		return fmt.Errorf("write length: %w", err)
 	}
@@ -760,7 +760,7 @@ func writeCommand(conn net.Conn, c *proto.Command, timeout time.Duration) error 
 	_, err = conn.Write(p)
 	if err != nil {
 		if errors.Is(err, os.ErrDeadlineExceeded) {
-			stats.Add(numClientWriteTimeouts, 1)
+			numClientWriteTimeouts.Add(1)
 		}
 		return fmt.Errorf("write protobuf bytes: %w", err)
 	}
@@ -784,7 +784,7 @@ func readResponse(conn net.Conn, timeout time.Duration) (buf []byte, retErr erro
 	_, err := io.ReadFull(conn, b)
 	if err != nil {
 		if errors.Is(err, os.ErrDeadlineExceeded) {
-			stats.Add(numClientReadTimeouts, 1)
+			numClientReadTimeouts.Add(1)
 		}
 		return nil, fmt.Errorf("read protobuf length: %w", err)
 	}
@@ -798,7 +798,7 @@ func readResponse(conn net.Conn, timeout time.Duration) (buf []byte, retErr erro
 	_, err = io.ReadFull(conn, p)
 	if err != nil {
 		if errors.Is(err, os.ErrDeadlineExceeded) {
-			stats.Add(numClientReadTimeouts, 1)
+			numClientReadTimeouts.Add(1)
 		}
 		return nil, fmt.Errorf("read protobuf bytes: %w", err)
 	}

@@ -2,7 +2,6 @@ package backup
 
 import (
 	"context"
-	"expvar"
 	"fmt"
 	"io"
 	"sync"
@@ -54,13 +53,13 @@ func Test_UploaderSingleUpload(t *testing.T) {
 
 	// Should now go into skipping-uploads mode.
 	testPoll(t, func() bool {
-		numSkipped := stats.Get(numUploadsSkipped).(*expvar.Int).Value()
+		numSkipped := numUploadsSkipped.Value()
 		return numSkipped > 0
 	}, 50*time.Millisecond, 1*time.Second)
 	cancel()
 	<-done
 
-	if got, exp := stats.Get(numUploadsOK).(*expvar.Int).Value(), int64(1); got != exp {
+	if got, exp := numUploadsOK.Value(), int64(1); got != exp {
 		t.Fatalf("expected numUploadsOK to be %d, got %d", exp, got)
 	}
 }
@@ -91,7 +90,7 @@ func Test_UploaderSingleUpload_ID(t *testing.T) {
 	wg.Wait()
 	cancel()
 	<-done
-	if stats.Get(numUploadsSkippedID).(*expvar.Int).Value() == 0 {
+	if numUploadsSkippedID.Value() == 0 {
 		t.Errorf("expected numUploadsSkippedID to be > 0")
 	}
 }
@@ -327,7 +326,7 @@ func Test_UploaderEnabledFalse(t *testing.T) {
 	done := uploader.Start(ctx, func() bool { return false })
 	time.Sleep(time.Second)
 
-	if exp, got := int64(0), stats.Get(numUploadsOK).(*expvar.Int); exp != got.Value() {
+	if exp, got := int64(0), numUploadsOK.Value(); exp != got {
 		t.Errorf("expected numUploadsOK to be %d, got %d", exp, got)
 	}
 	cancel()

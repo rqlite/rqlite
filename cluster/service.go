@@ -6,7 +6,6 @@ import (
 	"context"
 	"encoding/binary"
 	"errors"
-	"expvar"
 	"fmt"
 	"io"
 	"log"
@@ -20,51 +19,49 @@ import (
 	"github.com/rqlite/rqlite/v10/auth"
 	"github.com/rqlite/rqlite/v10/cluster/proto"
 	command "github.com/rqlite/rqlite/v10/command/proto"
+	"github.com/rqlite/rqlite/v10/internal/metrics"
 	"github.com/rqlite/rqlite/v10/internal/rsum"
 	"github.com/rqlite/rqlite/v10/internal/rsync"
 	pb "google.golang.org/protobuf/proto"
 )
 
+// ErrServiceOpen is returned when the service is already open.
+var ErrServiceOpen = errors.New("service already open")
+
 var (
-	// stats captures stats for the Cluster service.
-	stats *expvar.Map
+	stats = metrics.NewMap("cluster")
 
-	// ErrServiceOpen is returned when the service is already open.
-	ErrServiceOpen = errors.New("service already open")
-)
+	numGetNodeAPIRequest   = stats.Counter("num_get_node_api_req", metrics.Count, "Node metadata requests received.")
+	numGetNodeAPIResponse  = stats.Counter("num_get_node_api_resp", metrics.Count, "Node metadata responses sent.")
+	numExecuteRequest      = stats.Counter("num_execute_req", metrics.Count, "Execute requests received.")
+	numQueryRequest        = stats.Counter("num_query_req", metrics.Count, "Query requests received.")
+	numRequestRequest      = stats.Counter("num_request_req", metrics.Count, "Unified execute-query requests received.")
+	numBackupRequest       = stats.Counter("num_backup_req", metrics.Count, "Backup requests received, including streaming backups.")
+	numLoadRequest         = stats.Counter("num_load_req", metrics.Count, "Database load requests received.")
+	numRemoveNodeRequest   = stats.Counter("num_remove_node_req", metrics.Count, "Node removal requests received.")
+	numDemoteNodeRequest   = stats.Counter("num_demote_node_req", metrics.Count, "Node demotion requests received.")
+	numPromoteNodeRequest  = stats.Counter("num_promote_node_req", metrics.Count, "Node promotion requests received.")
+	numNotifyRequest       = stats.Counter("num_notify_req", metrics.Count, "Cluster formation notifications received.")
+	numJoinRequest         = stats.Counter("num_join_req", metrics.Count, "Cluster join requests received.")
+	numStepdownRequest     = stats.Counter("num_stepdown_req", metrics.Count, "Leader stepdown requests received.")
+	numBroadcastHWMRequest = stats.Counter("num_broadcast_hwm_req", metrics.Count, "High watermark updates received.")
+	numHWMUpdateDropped    = stats.Counter("num_hwm_update_dropped", metrics.Count, "High watermark updates dropped because the receiver channel was full.")
+	numConnRejected        = stats.Counter("num_conn_rejected", metrics.Count, "Connections rejected at the concurrent connection limit.")
+	numRequestTooLarge     = stats.Counter("num_request_too_large", metrics.Count, "Requests exceeding the maximum request size.")
+	numConnShortRead       = stats.Counter("num_conn_short_read", metrics.Count, "Incomplete reads of cluster request data.")
+	numUnauthorizedRequest = stats.Counter("num_unauthorized_req", metrics.Count, "Cluster requests rejected by authorization checks.")
 
-const (
-	numGetNodeAPIRequest   = "num_get_node_api_req"
-	numGetNodeAPIResponse  = "num_get_node_api_resp"
-	numExecuteRequest      = "num_execute_req"
-	numQueryRequest        = "num_query_req"
-	numRequestRequest      = "num_request_req"
-	numBackupRequest       = "num_backup_req"
-	numLoadRequest         = "num_load_req"
-	numRemoveNodeRequest   = "num_remove_node_req"
-	numDemoteNodeRequest   = "num_demote_node_req"
-	numPromoteNodeRequest  = "num_promote_node_req"
-	numNotifyRequest       = "num_notify_req"
-	numJoinRequest         = "num_join_req"
-	numStepdownRequest     = "num_stepdown_req"
-	numBroadcastHWMRequest = "num_broadcast_hwm_req"
-	numHWMUpdateDropped    = "num_hwm_update_dropped"
-	numConnRejected        = "num_conn_rejected"
-	numRequestTooLarge     = "num_request_too_large"
-	numConnShortRead       = "num_conn_short_read"
-	numUnauthorizedRequest = "num_unauthorized_req"
-
-	numClientRetries            = "num_client_retries"
-	numGetNodeAPIRequestRetries = "num_get_node_api_req_retries"
-	numClientLoadRetries        = "num_client_load_retries"
-	numClientExecuteRetries     = "num_client_execute_retries"
-	numClientQueryRetries       = "num_client_query_retries"
-	numClientRequestRetries     = "num_client_request_retries"
-	numClientReadTimeouts       = "num_client_read_timeouts"
-	numClientWriteTimeouts      = "num_client_write_timeouts"
+	numClientRetries            = stats.Counter("num_client_retries", metrics.Count, "Cluster commands resent by the client.")
+	numGetNodeAPIRequestRetries = stats.Counter("num_get_node_api_req_retries", metrics.Count, "Retries of node metadata requests.")
+	numClientLoadRetries        = stats.Counter("num_client_load_retries", metrics.Count, "Retries of database load requests.")
+	numClientExecuteRetries     = stats.Counter("num_client_execute_retries", metrics.Count, "Retries of execute requests.")
+	numClientQueryRetries       = stats.Counter("num_client_query_retries", metrics.Count, "Retries of query requests.")
+	numClientRequestRetries     = stats.Counter("num_client_request_retries", metrics.Count, "Retries of unified execute-query requests.")
+	numClientReadTimeouts       = stats.Counter("num_client_read_timeouts", metrics.Count, "Cluster client reads that timed out.")
+	numClientWriteTimeouts      = stats.Counter("num_client_write_timeouts", metrics.Count, "Cluster client writes that timed out.")
 
 	// Client stats for this package.
-	numGetNodeAPIRequestLocal = "num_get_node_api_req_local"
+	numGetNodeAPIRequestLocal = stats.Counter("num_get_node_api_req_local", metrics.Count, "Node metadata lookups served locally.")
 )
 
 const (
@@ -88,41 +85,9 @@ const (
 	DefaultMaxRequestSize = 1024 * 1024 * 1024
 )
 
-func init() {
-	stats = expvar.NewMap("cluster")
-	ResetStats()
-}
-
 // ResetStats resets the expvar stats for this module. Mostly for test purposes.
 func ResetStats() {
-	stats.Add(numGetNodeAPIRequest, 0)
-	stats.Add(numGetNodeAPIResponse, 0)
-	stats.Add(numExecuteRequest, 0)
-	stats.Add(numQueryRequest, 0)
-	stats.Add(numRequestRequest, 0)
-	stats.Add(numBackupRequest, 0)
-	stats.Add(numLoadRequest, 0)
-	stats.Add(numRemoveNodeRequest, 0)
-	stats.Add(numDemoteNodeRequest, 0)
-	stats.Add(numPromoteNodeRequest, 0)
-	stats.Add(numGetNodeAPIRequestLocal, 0)
-	stats.Add(numNotifyRequest, 0)
-	stats.Add(numJoinRequest, 0)
-	stats.Add(numStepdownRequest, 0)
-	stats.Add(numBroadcastHWMRequest, 0)
-	stats.Add(numHWMUpdateDropped, 0)
-	stats.Add(numClientRetries, 0)
-	stats.Add(numGetNodeAPIRequestRetries, 0)
-	stats.Add(numClientLoadRetries, 0)
-	stats.Add(numClientExecuteRetries, 0)
-	stats.Add(numClientQueryRetries, 0)
-	stats.Add(numClientRequestRetries, 0)
-	stats.Add(numClientReadTimeouts, 0)
-	stats.Add(numClientWriteTimeouts, 0)
-	stats.Add(numConnRejected, 0)
-	stats.Add(numRequestTooLarge, 0)
-	stats.Add(numConnShortRead, 0)
-	stats.Add(numUnauthorizedRequest, 0)
+	stats.Reset()
 }
 
 // Dialer is the interface dialers must implement.
@@ -377,7 +342,7 @@ func (s *Service) serve() error {
 			}()
 		default:
 			_ = conn.Close()
-			stats.Add(numConnRejected, 1)
+			numConnRejected.Add(1)
 		}
 	}
 }
@@ -524,7 +489,7 @@ func (s *Service) handleConn(conn net.Conn) {
 		}
 		sz := binary.LittleEndian.Uint64(b[0:])
 		if s.maxRequestSize > 0 && sz > uint64(s.maxRequestSize) {
-			stats.Add(numRequestTooLarge, 1)
+			numRequestTooLarge.Add(1)
 			conn.Close()
 			return
 		}
@@ -538,7 +503,7 @@ func (s *Service) handleConn(conn net.Conn) {
 		p, err := io.ReadAll(io.LimitReader(conn, int64(sz)))
 		if err != nil {
 			conn.Close()
-			stats.Add(numConnShortRead, 1)
+			numConnShortRead.Add(1)
 			return
 		}
 
@@ -563,7 +528,7 @@ func (s *Service) handleConn(conn net.Conn) {
 		// its connection: returning closes the connection, so no handler
 		// below can act on the command by mistake.
 		if !s.authorized(c) {
-			stats.Add(numUnauthorizedRequest, 1)
+			numUnauthorizedRequest.Add(1)
 			if p, err := errorResponse(c.Type, unauthorizedError, true); err == nil {
 				_ = writeBytesWithLength(conn, p)
 			}
@@ -572,7 +537,7 @@ func (s *Service) handleConn(conn net.Conn) {
 
 		switch c.Type {
 		case proto.Command_COMMAND_TYPE_GET_NODE_META:
-			stats.Add(numGetNodeAPIRequest, 1)
+			numGetNodeAPIRequest.Add(1)
 			ci, err := s.mgr.CommitIndex()
 			if err != nil {
 				conn.Close()
@@ -590,10 +555,10 @@ func (s *Service) handleConn(conn net.Conn) {
 			if err := writeBytesWithLength(conn, p); err != nil {
 				return
 			}
-			stats.Add(numGetNodeAPIResponse, 1)
+			numGetNodeAPIResponse.Add(1)
 
 		case proto.Command_COMMAND_TYPE_EXECUTE:
-			stats.Add(numExecuteRequest, 1)
+			numExecuteRequest.Add(1)
 			resp := &proto.CommandExecuteResponse{}
 
 			er := c.GetExecuteRequest()
@@ -613,7 +578,7 @@ func (s *Service) handleConn(conn net.Conn) {
 			}
 
 		case proto.Command_COMMAND_TYPE_QUERY:
-			stats.Add(numQueryRequest, 1)
+			numQueryRequest.Add(1)
 			resp := &proto.CommandQueryResponse{}
 
 			qr := c.GetQueryRequest()
@@ -633,7 +598,7 @@ func (s *Service) handleConn(conn net.Conn) {
 			}
 
 		case proto.Command_COMMAND_TYPE_REQUEST:
-			stats.Add(numRequestRequest, 1)
+			numRequestRequest.Add(1)
 			resp := &proto.CommandRequestResponse{}
 
 			rr := c.GetExecuteQueryRequest()
@@ -654,7 +619,7 @@ func (s *Service) handleConn(conn net.Conn) {
 			}
 
 		case proto.Command_COMMAND_TYPE_BACKUP:
-			stats.Add(numBackupRequest, 1)
+			numBackupRequest.Add(1)
 			resp := &proto.CommandBackupResponse{}
 
 			br := c.GetBackupRequest()
@@ -685,7 +650,7 @@ func (s *Service) handleConn(conn net.Conn) {
 			}
 
 		case proto.Command_COMMAND_TYPE_BACKUP_STREAM:
-			stats.Add(numBackupRequest, 1)
+			numBackupRequest.Add(1)
 
 			br := c.GetBackupRequest()
 			if br == nil {
@@ -724,7 +689,7 @@ func (s *Service) handleConn(conn net.Conn) {
 			}
 
 		case proto.Command_COMMAND_TYPE_LOAD:
-			stats.Add(numLoadRequest, 1)
+			numLoadRequest.Add(1)
 			resp := &proto.CommandLoadResponse{}
 
 			lr := c.GetLoadRequest()
@@ -741,7 +706,7 @@ func (s *Service) handleConn(conn net.Conn) {
 			}
 
 		case proto.Command_COMMAND_TYPE_REMOVE_NODE:
-			stats.Add(numRemoveNodeRequest, 1)
+			numRemoveNodeRequest.Add(1)
 			resp := &proto.CommandRemoveNodeResponse{}
 
 			rn := c.GetRemoveNodeRequest()
@@ -757,7 +722,7 @@ func (s *Service) handleConn(conn net.Conn) {
 			}
 
 		case proto.Command_COMMAND_TYPE_DEMOTE_NODE:
-			stats.Add(numDemoteNodeRequest, 1)
+			numDemoteNodeRequest.Add(1)
 			resp := &proto.CommandDemoteNodeResponse{}
 
 			dn := c.GetDemoteNodeRequest()
@@ -773,7 +738,7 @@ func (s *Service) handleConn(conn net.Conn) {
 			}
 
 		case proto.Command_COMMAND_TYPE_PROMOTE_NODE:
-			stats.Add(numPromoteNodeRequest, 1)
+			numPromoteNodeRequest.Add(1)
 			resp := &proto.CommandPromoteNodeResponse{}
 
 			pn := c.GetPromoteNodeRequest()
@@ -789,7 +754,7 @@ func (s *Service) handleConn(conn net.Conn) {
 			}
 
 		case proto.Command_COMMAND_TYPE_NOTIFY:
-			stats.Add(numNotifyRequest, 1)
+			numNotifyRequest.Add(1)
 			resp := &proto.CommandNotifyResponse{}
 
 			nr := c.GetNotifyRequest()
@@ -805,7 +770,7 @@ func (s *Service) handleConn(conn net.Conn) {
 			}
 
 		case proto.Command_COMMAND_TYPE_JOIN:
-			stats.Add(numJoinRequest, 1)
+			numJoinRequest.Add(1)
 			resp := &proto.CommandJoinResponse{}
 
 			jr := c.GetJoinRequest()
@@ -827,7 +792,7 @@ func (s *Service) handleConn(conn net.Conn) {
 			}
 
 		case proto.Command_COMMAND_TYPE_STEPDOWN:
-			stats.Add(numStepdownRequest, 1)
+			numStepdownRequest.Add(1)
 			resp := &proto.CommandStepdownResponse{}
 
 			sr := c.GetStepdownRequest()
@@ -843,7 +808,7 @@ func (s *Service) handleConn(conn net.Conn) {
 			}
 
 		case proto.Command_COMMAND_TYPE_HIGHWATER_MARK_UPDATE:
-			stats.Add(numBroadcastHWMRequest, 1)
+			numBroadcastHWMRequest.Add(1)
 			resp := &proto.HighwaterMarkUpdateResponse{}
 
 			br := c.GetHighwaterMarkUpdateRequest()
@@ -857,7 +822,7 @@ func (s *Service) handleConn(conn net.Conn) {
 					case s.hwmUpdateC <- br.HighwaterMark:
 					default:
 						// Channel is full, don't block
-						stats.Add(numHWMUpdateDropped, 1)
+						numHWMUpdateDropped.Add(1)
 					}
 				}
 				s.hwmMu.RUnlock()

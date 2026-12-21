@@ -224,7 +224,7 @@ func (s *FullSink) Close() error {
 	if err := sidecar.WriteFile(s.dbFile+crcSuffix, s.dbCRC); err != nil {
 		return fmt.Errorf("writing CRC32 sidecar for DB file: %w", err)
 	}
-	recordDuration(sinkFullCRC32Dur, start)
+	sinkFullCRC32Dur.Since(start)
 	return nil
 }
 

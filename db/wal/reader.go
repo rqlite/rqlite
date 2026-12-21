@@ -3,10 +3,11 @@ package wal
 import (
 	"encoding/binary"
 	"errors"
-	"expvar"
 	"fmt"
 	"io"
 	"time"
+
+	"github.com/rqlite/rqlite/v10/internal/metrics"
 )
 
 var (
@@ -23,36 +24,20 @@ const (
 	WALSupportedVersion = 3007000
 )
 
-const (
-	compactScanDuration  = "compact_scan_duration_ms"
-	compactWriteDuration = "compact_write_duration_ms"
-	compactFramesInput   = "compact_frames_input"
-	compactFramesOutput  = "compact_frames_output"
-	compactScanErrors    = "compact_scan_errors"
-	compactFramesRatio   = "compact_frames_ratio"
+var (
+	stats = metrics.NewMap("db.wal")
+
+	compactScanDuration  = stats.Duration("compact_scan_duration_ms", time.Millisecond, "Duration of the last successful WAL compaction scan.")
+	compactWriteDuration = stats.Duration("compact_write_duration_ms", time.Millisecond, "Duration of the last WAL writer operation.")
+	compactFramesInput   = stats.Gauge("compact_frames_input", metrics.Count, "Frames read during the last successful WAL compaction scan.")
+	compactFramesOutput  = stats.Gauge("compact_frames_output", metrics.Count, "Frames retained by the last successful WAL compaction scan.")
+	compactScanErrors    = stats.Counter("compact_scan_errors", metrics.Count, "Failed WAL compaction scans.")
+	compactFramesRatio   = stats.FloatGauge("compact_frames_ratio", metrics.Ratio, "Ratio of input to retained frames in the last scan that retained frames.")
 )
-
-// stats captures stats for the WAL layer.
-var stats *expvar.Map
-
-func init() {
-	stats = expvar.NewMap("db.wal")
-	ResetStats()
-}
-
-func recordDuration(stat string, startT time.Time) {
-	stats.Get(stat).(*expvar.Int).Set(time.Since(startT).Milliseconds())
-}
 
 // ResetStats resets the expvar stats for this module. Mostly for test purposes.
 func ResetStats() {
-	stats.Init()
-	stats.Add(compactScanDuration, 0)
-	stats.Add(compactWriteDuration, 0)
-	stats.Add(compactFramesInput, 0)
-	stats.Add(compactFramesOutput, 0)
-	stats.Add(compactScanErrors, 0)
-	stats.Set(compactFramesRatio, new(expvar.Float))
+	stats.Reset()
 }
 
 // Reader wraps an io.Reader and parses SQLite WAL frames.

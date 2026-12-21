@@ -1,7 +1,6 @@
 package store
 
 import (
-	"expvar"
 	"io"
 	"log"
 	"os"
@@ -60,13 +59,13 @@ func (f *FSMSnapshot) Persist(sink raft.SnapshotSink) (retError error) {
 		if retError == nil {
 			f.persistSucceeded = true
 			dur := time.Since(startT)
-			stats.Add(numSnapshotPersists, 1)
-			stats.Get(snapshotPersistDuration).(*expvar.Int).Set(dur.Milliseconds())
+			numSnapshotPersists.Add(1)
+			snapshotPersistDuration.Set(dur)
 			if f.logger != nil {
 				f.logger.Printf("persisted %s snapshot %s in %s", f.Type, sink.ID(), dur)
 			}
 		} else {
-			stats.Add(numSnapshotPersistsFailed, 1)
+			numSnapshotPersistsFailed.Add(1)
 		}
 	}()
 	if err := f.FSMSnapshot.Persist(sink); err != nil {

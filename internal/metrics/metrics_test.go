@@ -1,0 +1,97 @@
+package metrics
+
+import (
+	"expvar"
+	"fmt"
+	"maps"
+	"sync/atomic"
+	"testing"
+	"testing/synctest"
+	"time"
+)
+
+func TestDeclarations(t *testing.T) {
+	m := newTestMap()
+	counter := m.Counter("received", Bytes, "Bytes received.")
+	gauge := m.Gauge("pending", Count, "Pending requests.")
+	ratio := m.FloatGauge("compression", Ratio, "Compression ratio.")
+	counter.Add(1<<53 + 1)
+	gauge.Set(5)
+	gauge.Add(-1)
+	ratio.Set(0.75)
+
+	want := map[Definition]expvar.Var{
+		{m.namespace, "received", Counter, "By", "Bytes received."}:    counter,
+		{m.namespace, "pending", Gauge, "", "Pending requests."}:       gauge,
+		{m.namespace, "compression", Gauge, "1", "Compression ratio."}: ratio,
+	}
+	got := make(map[Definition]expvar.Var)
+	Do(func(d Definition, v expvar.Var) {
+		if d.Namespace == m.namespace {
+			got[d] = v
+		}
+	})
+	if !maps.Equal(got, want) {
+		t.Fatalf("registered metrics = %v, want %v", got, want)
+	}
+	published := expvar.Get(m.namespace).(*expvar.Map)
+	for def, handle := range want {
+		if published.Get(def.Name) != handle {
+			t.Errorf("expvar and registry have different values for %s", def.Name)
+		}
+	}
+	if counter.Value() != 1<<53+1 || gauge.Value() != 4 || ratio.Value() != 0.75 {
+		t.Fatalf("unexpected values: %s", published)
+	}
+	m.Reset()
+	if counter.Value() != 0 || gauge.Value() != 0 || ratio.Value() != 0 {
+		t.Fatalf("values after reset: %s", published)
+	}
+	counter.Add(1)
+	if published.Get("received").(*expvar.Int).Value() != 1 {
+		t.Fatal("reset detached the counter from expvar")
+	}
+}
+
+func TestDuration(t *testing.T) {
+	m := newTestMap()
+	ms := m.Duration("coarse", time.Millisecond, "Coarse duration.")
+	us := m.Duration("fine", time.Microsecond, "Fine duration.")
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		const elapsed = 1234567 * time.Nanosecond
+		time.Sleep(elapsed)
+		ms.Since(start)
+		us.Set(elapsed)
+	})
+	got := make(map[string]int64)
+	Do(func(d Definition, v expvar.Var) {
+		if d.Namespace == m.namespace {
+			if d.Type != Gauge {
+				t.Errorf("duration %s has type %s", d.Name, d.Type)
+			}
+			got[d.Unit] = v.(*expvar.Int).Value()
+		}
+	})
+	if !maps.Equal(got, map[string]int64{"ms": 1, "us": 1234}) {
+		t.Fatalf("duration values by unit: %v", got)
+	}
+}
+
+func TestDuplicateMetric(t *testing.T) {
+	m := newTestMap()
+	m.Counter("requests", Count, "Requests.")
+	defer func() {
+		if recover() == nil {
+			t.Fatal("duplicate metric accepted")
+		}
+	}()
+	m.Gauge("requests", Count, "Requests.")
+}
+
+// Expvar names persist between repeated runs of a test in the same process.
+var testMapID atomic.Uint64
+
+func newTestMap() *Map {
+	return NewMap(fmt.Sprintf("test.metrics.%d", testMapID.Add(1)))
+}
