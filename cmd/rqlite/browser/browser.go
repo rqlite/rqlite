@@ -15,29 +15,46 @@ import (
 // logged in over SSH.
 var ErrNoDisplay = errors.New("xdg-open needs a display, and none of BROWSER, DISPLAY or WAYLAND_DISPLAY is set")
 
-// Command returns the name and arguments of the program which opens url in
-// the default browser, on the operating system goos and with the environment
-// variables returned by getenv. It runs nothing.
+// Command returns the name and arguments of the first program Open would
+// try for url on the operating system goos with the environment variables
+// returned by getenv. It runs nothing.
 //
 // On darwin the program is open, and on windows it is rundll32. On any other
 // system it comes from the BROWSER environment variable, which holds one or
-// more commands separated by colons. The first command is used. It is split
-// on whitespace, and each %s in its arguments is replaced by url. If there is
-// no %s, url is added as the last argument.
+// more commands separated by colons. Blank entries are skipped. Each command
+// is split on whitespace, and each %s in its arguments is replaced by url.
+// If there is no %s, url is added as the last argument.
 //
-// If BROWSER is not set the program is xdg-open. It needs a graphical
+// If BROWSER has no commands the program is xdg-open. It needs a graphical
 // session, so ErrNoDisplay is returned if neither DISPLAY nor WAYLAND_DISPLAY
 // is set.
 func Command(goos string, getenv func(string) string, url string) (string, []string, error) {
+	cmds, err := commands(goos, getenv, url)
+	if err != nil {
+		return "", nil, err
+	}
+	return cmds[0].name, cmds[0].args, nil
+}
+
+type command struct {
+	name string
+	args []string
+}
+
+func commands(goos string, getenv func(string) string, url string) ([]command, error) {
 	switch goos {
 	case "darwin":
-		return "open", []string{url}, nil
+		return []command{{"open", []string{url}}}, nil
 	case "windows":
-		return "rundll32", []string{"url.dll,FileProtocolHandler", url}, nil
+		return []command{{"rundll32", []string{"url.dll,FileProtocolHandler", url}}}, nil
 	}
 
-	first, _, _ := strings.Cut(getenv("BROWSER"), ":")
-	if fields := strings.Fields(first); len(fields) > 0 {
+	var cmds []command
+	for entry := range strings.SplitSeq(getenv("BROWSER"), ":") {
+		fields := strings.Fields(entry)
+		if len(fields) == 0 {
+			continue
+		}
 		name, args := fields[0], fields[1:]
 		hasURL := false
 		for i, arg := range args {
@@ -49,13 +66,16 @@ func Command(goos string, getenv func(string) string, url string) (string, []str
 		if !hasURL {
 			args = append(args, url)
 		}
-		return name, args, nil
+		cmds = append(cmds, command{name, args})
+	}
+	if len(cmds) > 0 {
+		return cmds, nil
 	}
 
 	if getenv("DISPLAY") == "" && getenv("WAYLAND_DISPLAY") == "" {
-		return "", nil, ErrNoDisplay
+		return nil, ErrNoDisplay
 	}
-	return "xdg-open", []string{url}, nil
+	return []command{{"xdg-open", []string{url}}}, nil
 }
 
 // Browser opens URLs in the user's default web browser.
@@ -82,18 +102,24 @@ func New() *Browser {
 	}
 }
 
-// Open opens url in the default browser. It returns as soon as the program
-// which opens the browser has started, so a nil error does not mean a browser
-// window appeared. Any error returned names that program.
+// Open opens url in the default browser. When BROWSER supplies multiple
+// commands, Open tries them in order until one starts. If none start, it
+// returns the errors for all attempts. A nil error does not mean a browser
+// window appeared.
 func (b *Browser) Open(url string) error {
-	name, args, err := Command(b.GOOS, b.Getenv, url)
+	cmds, err := commands(b.GOOS, b.Getenv, url)
 	if err != nil {
 		return err
 	}
-	if err := b.Start(name, args...); err != nil {
-		return fmt.Errorf("failed to start %s: %w", name, err)
+	var errs []error
+	for _, cmd := range cmds {
+		if err := b.Start(cmd.name, cmd.args...); err != nil {
+			errs = append(errs, fmt.Errorf("failed to start %s: %w", cmd.name, err))
+			continue
+		}
+		return nil
 	}
-	return nil
+	return errors.Join(errs...)
 }
 
 // start runs the program with the given name and arguments, and returns

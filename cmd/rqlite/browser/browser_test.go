@@ -118,6 +118,13 @@ func Test_Command(t *testing.T) {
 			name:     "BROWSER with a blank first entry",
 			goos:     "linux",
 			env:      map[string]string{"BROWSER": " :firefox", "DISPLAY": ":0"},
+			wantName: "firefox",
+			wantArgs: []string{testURL},
+		},
+		{
+			name:     "BROWSER with only blank entries",
+			goos:     "linux",
+			env:      map[string]string{"BROWSER": " : :", "DISPLAY": ":0"},
 			wantName: "xdg-open",
 			wantArgs: []string{testURL},
 		},
@@ -150,18 +157,6 @@ func Test_Command_NoDisplay(t *testing.T) {
 	}
 }
 
-// startRecorder is a stand-in for the function which starts a program. It
-// records what it was asked to start, and returns err.
-type startRecorder struct {
-	err   error
-	calls [][]string
-}
-
-func (s *startRecorder) start(name string, args ...string) error {
-	s.calls = append(s.calls, append([]string{name}, args...))
-	return s.err
-}
-
 func Test_BrowserOpen(t *testing.T) {
 	rec := &startRecorder{}
 	b := &Browser{
@@ -178,9 +173,40 @@ func Test_BrowserOpen(t *testing.T) {
 	}
 }
 
+func Test_BrowserOpen_Fallback(t *testing.T) {
+	rec := &startRecorder{errs: map[string]error{"firefox": os.ErrNotExist}}
+	env := map[string]string{"BROWSER": "firefox --new-tab: :chromium --app=%s:w3m"}
+	b := &Browser{
+		GOOS:   "linux",
+		Getenv: func(key string) string { return env[key] },
+		Start:  rec.start,
+	}
+	if err := b.Open(testURL); err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	want := [][]string{{"firefox", "--new-tab", testURL}, {"chromium", "--app=" + testURL}}
+	if !reflect.DeepEqual(rec.calls, want) {
+		t.Fatalf("unexpected programs started, got %q, want %q", rec.calls, want)
+	}
+}
+
+func Test_BrowserOpen_AllFail(t *testing.T) {
+	rec := &startRecorder{errs: map[string]error{"firefox": os.ErrNotExist, "chromium": os.ErrPermission}}
+	env := map[string]string{"BROWSER": "firefox:chromium", "DISPLAY": ":0"}
+	b := &Browser{
+		GOOS:   "linux",
+		Getenv: func(key string) string { return env[key] },
+		Start:  rec.start,
+	}
+	err := b.Open(testURL)
+	if !errors.Is(err, os.ErrNotExist) || !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("expected both start errors, got %v", err)
+	}
+}
+
 func Test_BrowserOpen_StartFails(t *testing.T) {
 	errStart := errors.New("permission denied")
-	rec := &startRecorder{err: errStart}
+	rec := &startRecorder{errs: map[string]error{"open": errStart}}
 	b := &Browser{
 		GOOS:   "darwin",
 		Getenv: func(string) string { return "" },
@@ -238,4 +264,15 @@ func Test_start_NoSuchProgram(t *testing.T) {
 	if err := start(filepath.Join(t.TempDir(), "no-such-program")); err == nil {
 		t.Fatal("expected an error starting a program which does not exist")
 	}
+}
+
+// startRecorder records each start attempt and returns the error for that program.
+type startRecorder struct {
+	errs  map[string]error
+	calls [][]string
+}
+
+func (s *startRecorder) start(name string, args ...string) error {
+	s.calls = append(s.calls, append([]string{name}, args...))
+	return s.errs[name]
 }
