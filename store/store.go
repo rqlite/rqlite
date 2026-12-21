@@ -4,10 +4,8 @@
 package store
 
 import (
-	"bytes"
 	"compress/gzip"
 	"context"
-	"encoding/binary"
 	"errors"
 	"expvar"
 	"fmt"
@@ -157,9 +155,6 @@ const (
 	raftLogCacheSize       = 512
 	trailingScale          = 1.25
 	observerChanLen        = 50
-
-	baseVacuumTimeKey = "rqlite_base_vacuum"
-	lastVacuumTimeKey = "rqlite_last_vacuum"
 )
 
 const (
@@ -371,7 +366,10 @@ type Store struct {
 	snapshotWClose chan struct{}
 	snapshotWDone  chan struct{}
 
-	// Channels for periodic auto-optimization.
+	// Periodic maintenance runs only on the leader.
+	autoVacuumClose chan struct{}
+	autoVacuumDone  chan struct{}
+
 	autoOptimizeClose chan struct{}
 	autoOptimizeDone  chan struct{}
 
@@ -461,7 +459,6 @@ type Store struct {
 	numFullSnapshotsMetaFail atomic.Uint64
 	numIncSnapshots          atomic.Uint64
 	numIncSnapshotsRetryable atomic.Uint64
-	numAutoVacuums           int
 	numIgnoredJoins          int
 	numNoops                 atomic.Uint64
 	numSnapshots             atomic.Uint64
@@ -897,8 +894,8 @@ func (s *Store) Open() (retErr error) {
 	// WAL-size triggered snapshotting.
 	s.snapshotWClose, s.snapshotWDone = s.runWALSnapshotting()
 
-	if err := s.initVacuumTime(); err != nil {
-		return fmt.Errorf("failed to initialize auto-vacuum times: %s", err.Error())
+	if s.AutoVacInterval > 0 {
+		s.autoVacuumClose, s.autoVacuumDone = s.runAutoVacuum()
 	}
 	if s.AutoOptimizeInterval > 0 {
 		s.autoOptimizeClose, s.autoOptimizeDone = s.runAutoOptimize()
@@ -1030,6 +1027,11 @@ func (s *Store) Close(wait bool) (retErr error) {
 	}
 
 	// Stop proposing maintenance writes before taking the final snapshot.
+	if s.autoVacuumClose != nil {
+		close(s.autoVacuumClose)
+		<-s.autoVacuumDone
+		s.autoVacuumClose = nil
+	}
 	if s.autoOptimizeClose != nil {
 		close(s.autoOptimizeClose)
 		<-s.autoOptimizeDone
@@ -1172,11 +1174,6 @@ func (s *Store) State() ClusterState {
 	default:
 		return Unknown
 	}
-}
-
-// LastVacuumTime returns the time of the last automatic VACUUM.
-func (s *Store) LastVacuumTime() (time.Time, error) {
-	return s.getKeyTime(lastVacuumTimeKey)
 }
 
 // Path returns the path to the store's storage directory.
@@ -1473,21 +1470,6 @@ func (s *Store) Stats() (map[string]any, error) {
 		"dir_size_friendly":      friendlyBytes(uint64(dirSz)),
 		"sqlite3":                dbStatus,
 		"db_conf":                s.dbConf,
-	}
-
-	if s.AutoVacInterval > 0 {
-		bt, err := s.getKeyTime(baseVacuumTimeKey)
-		if err != nil {
-			return nil, err
-		}
-
-		avm := map[string]any{}
-		if lvt, err := s.LastVacuumTime(); err == nil {
-			avm["last_vacuum"] = lvt
-			bt = lvt
-		}
-		avm["next_vacuum_after"] = bt.Add(s.AutoVacInterval)
-		status["auto_vacuum"] = avm
 	}
 
 	// Snapshot stats may be in flux if a snapshot is in progress. Only
@@ -2089,9 +2071,21 @@ func (s *Store) ReadFrom(r io.Reader) (int64, error) {
 	return n, nil
 }
 
-// Vacuum performs a VACUUM operation on the underlying database.
+// Vacuum replicates a VACUUM through Raft.
 func (s *Store) Vacuum() error {
-	return s.db.Vacuum()
+	results, _, err := s.Execute(context.Background(), &proto.ExecuteRequest{
+		Request: &proto.Request{Statements: []*proto.Statement{{Sql: "VACUUM"}}},
+	})
+	if err != nil {
+		return err
+	}
+	if len(results) != 1 || results[0].GetE() == nil {
+		return errors.New("missing VACUUM result")
+	}
+	if msg := results[0].GetE().GetError(); msg != "" {
+		return errors.New(msg)
+	}
+	return nil
 }
 
 // Database returns a copy of the underlying database. The caller MUST
@@ -2458,49 +2452,6 @@ func (s *Store) remove(id string) error {
 	return f.Error()
 }
 
-// initVacuumTime initializes the last vacuum times in the Config store.
-// If auto-vacuum is disabled, then all auto-vacuum related state is removed.
-// If enabled, but no last vacuum time is set, then the auto-vac baseline
-// time i.e. now is set. If a last vacuum time is set, then it is left as is.
-func (s *Store) initVacuumTime() error {
-	if s.AutoVacInterval == 0 {
-		if err := s.clearKeyTime(baseVacuumTimeKey); err != nil {
-			return fmt.Errorf("failed to clear base vacuum time: %s", err)
-		}
-		if err := s.clearKeyTime(lastVacuumTimeKey); err != nil {
-			return fmt.Errorf("failed to clear last vacuum time: %s", err)
-		}
-		return nil
-	}
-	if _, err := s.LastVacuumTime(); err != nil {
-		return s.setKeyTime(baseVacuumTimeKey, time.Now())
-	}
-	return nil
-}
-
-func (s *Store) setKeyTime(key string, t time.Time) error {
-	buf := bytes.NewBuffer(make([]byte, 0, 8))
-	if err := binary.Write(buf, binary.LittleEndian, t.UnixNano()); err != nil {
-		return err
-	}
-	return s.boltStore.Set([]byte(key), buf.Bytes())
-}
-
-func (s *Store) getKeyTime(key string) (time.Time, error) {
-	kt, err := s.boltStore.Get([]byte(key))
-	if err != nil {
-		return time.Time{}, fmt.Errorf("failed to get key %s: %s", key, err)
-	} else if kt == nil {
-		return time.Time{}, fmt.Errorf("key %s is nil", key)
-	}
-	n := int64(binary.LittleEndian.Uint64(kt))
-	return time.Unix(0, n), nil
-}
-
-func (s *Store) clearKeyTime(key string) error {
-	return s.boltStore.Set([]byte(key), nil)
-}
-
 // raftConfig returns a new Raft config for the store.
 func (s *Store) raftConfig() *raft.Config {
 	config := raft.DefaultConfig()
@@ -2725,16 +2676,6 @@ func (s *Store) fsmSnapshot() (fSnap raft.FSMSnapshot, retErr error) {
 			s.dbModifiedTime.Store(lt)
 		}
 	}()
-
-	// Automatic VACUUM needed? This is deliberately done in the context of a Snapshot
-	// as it guarantees that the database is not being written to.
-	if avn, err := s.autoVacNeeded(time.Now()); err != nil {
-		return nil, err
-	} else if avn {
-		if err := s.doAutoVac(); err != nil {
-			return nil, err
-		}
-	}
 
 	dueNext, err := s.snapshotStore.DueNext()
 	if err != nil {
@@ -3194,6 +3135,42 @@ func (s *Store) runWALSnapshotting() (closeCh, doneCh chan struct{}) {
 	return closeCh, doneCh
 }
 
+func (s *Store) runAutoVacuum() (closeCh, doneCh chan struct{}) {
+	closeCh = make(chan struct{})
+	doneCh = make(chan struct{})
+	timer := time.NewTimer(s.AutoVacInterval)
+	go func() {
+		defer close(doneCh)
+		defer timer.Stop()
+		for {
+			select {
+			case <-timer.C:
+				if s.IsLeader() && s.Ready() {
+					s.doAutoVacuum()
+				}
+				// Reset after VACUUM finishes so even a slow run leaves
+				// a full interval before the next attempt.
+				timer.Reset(s.AutoVacInterval)
+			case <-closeCh:
+				return
+			}
+		}
+	}()
+	return closeCh, doneCh
+}
+
+func (s *Store) doAutoVacuum() {
+	start := time.Now()
+	if err := s.Vacuum(); err != nil {
+		stats.Add(numAutoVacuumsFailed, 1)
+		s.logger.Printf("failed to auto-vacuum database: %s", err)
+		return
+	}
+	s.logger.Printf("database vacuumed in %s", time.Since(start))
+	recordDuration(autoVacuumDuration, start)
+	stats.Add(numAutoVacuums, 1)
+}
+
 // runAutoOptimize periodically checks whether SQLite recommends analyzing
 // any tables. Only the leader chooses the tables, so every node updates its
 // planner statistics at the same point in the Raft log.
@@ -3340,36 +3317,6 @@ func (s *Store) tryCompress(rq command.Requester) ([]byte, bool, error) {
 		stats.Add(numUncompressedCommands, 1)
 	}
 	return b, compressed, nil
-}
-
-// autoVacNeeded returns true if an automatic VACUUM is needed.
-func (s *Store) autoVacNeeded(t time.Time) (bool, error) {
-	if s.AutoVacInterval == 0 {
-		return false, nil
-	}
-	vt, err := s.LastVacuumTime()
-	if err == nil {
-		return t.Sub(vt) > s.AutoVacInterval, nil
-	}
-	// OK, check if we have a base time from which we can start.
-	bt, err := s.getKeyTime(baseVacuumTimeKey)
-	if err != nil {
-		return false, err
-	}
-	return t.Sub(bt) > s.AutoVacInterval, nil
-}
-
-func (s *Store) doAutoVac() error {
-	vacStart := time.Now()
-	if err := s.Vacuum(); err != nil {
-		stats.Add(numAutoVacuumsFailed, 1)
-		return err
-	}
-	s.logger.Printf("database vacuumed in %s", time.Since(vacStart))
-	recordDuration(autoVacuumDuration, vacStart)
-	stats.Add(numAutoVacuums, 1)
-	s.numAutoVacuums++
-	return s.setKeyTime(lastVacuumTimeKey, time.Now())
 }
 
 // optimize replicates SQLite's recommended analysis and returns the number of tables analyzed.

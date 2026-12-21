@@ -352,6 +352,132 @@ func Test_MultiNodeSimple(t *testing.T) {
 	testFn2(t, s1)
 }
 
+// Test_MultiNode_AutoVacuum checks that only the leader schedules automatic
+// VACUUMs. The node with scheduling enabled must wait until it becomes leader
+// to propose a VACUUM. The row IDs show when the VACUUM ran. A separate test,
+// Test_MultiNode_VacuumReplay, checks implicit row IDs after a follower joins.
+func Test_MultiNode_AutoVacuum(t *testing.T) {
+	s0, ln0 := mustNewStore(t)
+	defer ln0.Close()
+	s0.ElectionTimeout = 10 * time.Second // Allow time for leadership transfer.
+	if err := s0.Open(); err != nil {
+		t.Fatal(err)
+	}
+	defer s0.Close(true)
+	if err := s0.Bootstrap(NewServer(s0.ID(), s0.Addr(), true)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s0.WaitForLeader(10 * time.Second); err != nil {
+		t.Fatal(err)
+	}
+
+	s1, ln1 := mustNewStore(t)
+	defer ln1.Close()
+	s1.AutoVacInterval = 50 * time.Millisecond
+	if err := s1.Open(); err != nil {
+		t.Fatal(err)
+	}
+	defer s1.Close(true)
+	if err := s0.Join(joinRequest(s1.ID(), s1.Addr(), true)); err != nil {
+		t.Fatal(err)
+	}
+	er := executeRequestFromStrings([]string{
+		`CREATE TABLE foo(name TEXT)`,
+		`INSERT INTO foo(rowid, name) VALUES (42, 'fiona')`,
+	}, false, true)
+	_, idx, err := s0.Execute(t.Context(), er)
+	if err != nil {
+		t.Fatal(err)
+	}
+	testPoll(t, func() bool { return s1.DBAppliedIndex() == idx }, 10*time.Millisecond, 5*time.Second)
+
+	checkRowID := func(s *Store, id int) {
+		t.Helper()
+		rows, err := s.db.QueryStringStmt(`SELECT rowid, name FROM foo`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := fmt.Sprintf(`[{"columns":["rowid","name"],"types":["integer","text"],"values":[[%d,"fiona"]]}]`, id)
+		if got := asJSON(rows); got != want {
+			t.Fatalf("node %s: expected %s, got %s", s.ID(), want, got)
+		}
+	}
+
+	// Let the follower's timer fire before checking that the row ID is unchanged.
+	time.Sleep(2 * s1.AutoVacInterval)
+	checkRowID(s1, 42)
+	if err := s1.Vacuum(); !errors.Is(err, ErrNotLeader) {
+		t.Fatalf("expected follower to reject VACUUM, got %v", err)
+	}
+
+	// Only s1 has auto-vacuum enabled. Transfer leadership to s1 so its
+	// timer can trigger a VACUUM that s0 must also apply through Raft.
+	if err := s0.Stepdown(true, s1.ID()); err != nil {
+		t.Fatal(err)
+	}
+	testPoll(t, func() bool {
+		return s1.IsLeader() && s1.DBAppliedIndex() > idx && s0.DBAppliedIndex() > idx
+	}, 10*time.Millisecond, 5*time.Second)
+	checkRowID(s0, 1)
+	checkRowID(s1, 1)
+}
+
+// Test_MultiNode_VacuumReplay checks that a joining follower gets the same
+// implicit row IDs as the leader after installing a snapshot and replaying
+// the subsequent Raft log entries, including VACUUM.
+func Test_MultiNode_VacuumReplay(t *testing.T) {
+	leader := newMaintenanceTestLeader(t)
+
+	// Let SQLite assign the row IDs. Keep the table unindexed and omit an
+	// INTEGER PRIMARY KEY so VACUUM can renumber the surviving rows.
+	executeTransaction(t, leader, `CREATE TABLE records(name TEXT)`)
+	snapshotIdx := executeTransaction(t, leader,
+		`INSERT INTO records VALUES ('alice'), ('bob'), ('carol'), ('dave'), ('eve')`,
+	)
+
+	// Keep only one trailing log entry. This removes CREATE TABLE from
+	// the log, forcing a new follower to get the snapshot from the leader.
+	if err := leader.Snapshot(1); err != nil {
+		t.Fatal(err)
+	}
+
+	// Leave gaps in the row IDs, then close them with VACUUM. Both writes
+	// must follow the snapshot so the follower has to replay them.
+	deleteIdx := executeTransaction(t, leader, `DELETE FROM records WHERE name IN ('bob', 'dave')`)
+	const query = `SELECT rowid, name FROM records ORDER BY rowid`
+	if got, want := localRows(t, leader, query, 3), `[[1,"alice"],[3,"carol"],[5,"eve"]]`; got != want {
+		t.Fatalf("before VACUUM: got %s, want %s", got, want)
+	}
+	if err := leader.Vacuum(); err != nil {
+		t.Fatal(err)
+	}
+	vacuumIdx := leader.DBAppliedIndex()
+	if vacuumIdx <= deleteIdx {
+		t.Fatal("VACUUM did not advance the applied database index")
+	}
+	leaderRows := localRows(t, leader, query, 3)
+	if want := `[[1,"alice"],[2,"carol"],[3,"eve"]]`; leaderRows != want {
+		t.Fatalf("after VACUUM: got %s, want %s", leaderRows, want)
+	}
+
+	// Join only after VACUUM has committed. Verify that the follower
+	// installed the pre-DELETE snapshot and applied through VACUUM.
+	follower := joinMaintenanceTestFollower(t, leader)
+	testPoll(t, func() bool { return follower.DBAppliedIndex() == vacuumIdx }, 10*time.Millisecond, 5*time.Second)
+	snaps, err := follower.snapshotStore.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snaps) == 0 || snaps[0].Index != snapshotIdx {
+		t.Fatalf("expected follower to install snapshot at index %d, got %v", snapshotIdx, snaps)
+	}
+
+	// Compare the row ID assigned to each name in the two local databases.
+	if followerRows := localRows(t, follower, query, 3); followerRows != leaderRows {
+		t.Fatalf("row IDs differ after replay: leader has %s, follower has %s", leaderRows, followerRows)
+	}
+}
+
 // Test_MultiNode_AutoOptimize enables auto-optimization only on the follower.
 // It must leave statistics alone until it becomes leader, then replicate the
 // analysis to the other node even though that node has the feature disabled.
@@ -444,66 +570,13 @@ func Test_MultiNode_AutoOptimize(t *testing.T) {
 // visits them in ascending order. Analyzing only the leader can therefore
 // change both the row chosen by LIMIT 1 and the IDs assigned to a full copy.
 func Test_MultiNode_AutoOptimize_NoDivergence(t *testing.T) {
-	// Disable both timers so the test controls exactly when analysis runs.
-	openStore := func() *Store {
-		t.Helper()
-		s, ln := mustNewStore(t)
-		t.Cleanup(func() { ln.Close() })
-		s.AutoOptimizeInterval = 0
-		if err := s.Open(); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { s.Close(true) })
-		return s
-	}
-
-	// Bootstrap the first node and wait for it to become leader.
-	leader := openStore()
-	if err := leader.Bootstrap(NewServer(leader.ID(), leader.Addr(), true)); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := leader.WaitForLeader(10 * time.Second); err != nil {
-		t.Fatal(err)
-	}
-
-	// Join the follower before submitting any writes.
-	follower := openStore()
-	if err := leader.Join(joinRequest(follower.ID(), follower.Addr(), true)); err != nil {
-		t.Fatal(err)
-	}
-
-	// Send each batch through Raft and wait for the follower to apply it.
-	execute := func(stmts ...string) {
-		t.Helper()
-		results, idx, err := leader.Execute(t.Context(), executeRequestFromStrings(stmts, false, true))
-		if err != nil {
-			t.Fatal(err)
-		}
-		for i, r := range results {
-			if r.GetE() == nil || r.GetE().GetError() != "" {
-				t.Fatalf("statement %d failed: %s", i, asJSON(r))
-			}
-		}
-		testPoll(t, func() bool { return follower.DBAppliedIndex() == idx }, 10*time.Millisecond, 5*time.Second)
-	}
-
-	// Calling s.db.QueryStringStmt directly bypasses Store.Query and reads each node's own SQLite database.
-	localRows := func(s *Store, query string, want int) string {
-		t.Helper()
-		rows, err := s.db.QueryStringStmt(query)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(rows) != 1 || rows[0].Error != "" || len(rows[0].Values) != want {
-			t.Fatalf("%s on node %s: expected %d rows, got %s", query, s.ID(), want, asJSON(rows))
-		}
-		return asJSON(rows[0].Values)
-	}
+	leader := newMaintenanceTestLeader(t)
+	follower := joinMaintenanceTestFollower(t, leader)
 
 	// Keep all rows in one bucket. Sample more than half the index so SQLite
 	// switches from the descending index to a table scan after ANALYZE.
 	const numRows = DefaultAnalyzeLimit + DefaultAnalyzeLimit/2
-	execute(
+	executeAndWait(t, leader, follower,
 		`CREATE TABLE src(id INTEGER PRIMARY KEY, bucket INTEGER, payload TEXT)`,
 		`CREATE INDEX by_bucket ON src(bucket, id DESC)`,
 		fmt.Sprintf(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<%d)
@@ -517,18 +590,18 @@ func Test_MultiNode_AutoOptimize_NoDivergence(t *testing.T) {
 	}
 
 	// Confirm SQLite analyzed the index so skipping analysis can't make the test pass.
-	localRows(leader, `SELECT stat FROM sqlite_stat1 WHERE idx='by_bucket'`, 1)
+	localRows(t, leader, `SELECT stat FROM sqlite_stat1 WHERE idx='by_bucket'`, 1)
 
 	// Compare the stored rows without assuming which scan order SQLite chose.
 	checkCopy := func(stmt string, want int) {
 		t.Helper()
 
 		// Clear dst so each copy starts with an empty table and IDs start at 1.
-		execute(`DELETE FROM dst`, stmt)
+		executeAndWait(t, leader, follower, `DELETE FROM dst`, stmt)
 
 		// Read back in ID order to compare the payload assigned to each generated ID.
 		const query = `SELECT id, payload FROM dst ORDER BY id`
-		if l, f := localRows(leader, query, want), localRows(follower, query, want); l != f {
+		if l, f := localRows(t, leader, query, want), localRows(t, follower, query, want); l != f {
 			t.Errorf("%s: rows differ: leader has %s, follower has %s", stmt, l, f)
 		}
 	}
@@ -3021,4 +3094,74 @@ func Test_MultiNodeRequest_AutoLevel(t *testing.T) {
 	if _, _, _, err := s1.Request(context.Background(), eqr); !errors.Is(err, ErrNotLeader) {
 		t.Fatalf("expected ErrNotLeader for AUTO request on follower, got: %v", err)
 	}
+}
+
+// Disable the timers so each test controls when maintenance runs.
+func openMaintenanceTestStore(t *testing.T) *Store {
+	t.Helper()
+	s, ln := mustNewStore(t)
+	t.Cleanup(func() { ln.Close() })
+	s.AutoOptimizeInterval = 0
+	s.AutoVacInterval = 0
+	if err := s.Open(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close(true) })
+	return s
+}
+
+func newMaintenanceTestLeader(t *testing.T) *Store {
+	t.Helper()
+	leader := openMaintenanceTestStore(t)
+	if err := leader.Bootstrap(NewServer(leader.ID(), leader.Addr(), true)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := leader.WaitForLeader(10 * time.Second); err != nil {
+		t.Fatal(err)
+	}
+	return leader
+}
+
+func joinMaintenanceTestFollower(t *testing.T, leader *Store) *Store {
+	t.Helper()
+	follower := openMaintenanceTestStore(t)
+	if err := leader.Join(joinRequest(follower.ID(), follower.Addr(), true)); err != nil {
+		t.Fatal(err)
+	}
+	return follower
+}
+
+// executeTransaction returns the Raft index of the transaction applied on the leader.
+func executeTransaction(t *testing.T, leader *Store, stmts ...string) uint64 {
+	t.Helper()
+	results, idx, err := leader.Execute(t.Context(), executeRequestFromStrings(stmts, false, true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, r := range results {
+		if r.GetE() == nil || r.GetE().GetError() != "" {
+			t.Fatalf("statement %d failed: %s", i, asJSON(r))
+		}
+	}
+	return idx
+}
+
+// executeAndWait sends a transaction through Raft and waits for both nodes to apply it.
+func executeAndWait(t *testing.T, leader, follower *Store, stmts ...string) {
+	t.Helper()
+	idx := executeTransaction(t, leader, stmts...)
+	testPoll(t, func() bool { return follower.DBAppliedIndex() == idx }, 10*time.Millisecond, 5*time.Second)
+}
+
+// localRows reads the node's own SQLite database, bypassing Store.Query.
+func localRows(t *testing.T, s *Store, query string, want int) string {
+	t.Helper()
+	rows, err := s.db.QueryStringStmt(query)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].Error != "" || len(rows[0].Values) != want {
+		t.Fatalf("%s on node %s: expected %d rows, got %s", query, s.ID(), want, asJSON(rows))
+	}
+	return asJSON(rows[0].Values)
 }
