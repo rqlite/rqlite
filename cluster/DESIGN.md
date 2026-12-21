@@ -95,7 +95,13 @@ CDC delivery is at-least-once, and downstream consumers acknowledge by advancing
 Two backup paths exist for historical and operational reasons:
 
 - **`BACKUP`** marshals the entire backup into a single response, gzip-compresses the whole protobuf, and writes it length-prefixed. The server has to materialize the full backup in memory before responding.
-- **`BACKUP_STREAM`** writes a small header response (with any error), then streams the backup bytes directly down the connection. The stream is *always* gzip-compressed, regardless of whether the requester asked for compression, so the client can detect end-of-stream by EOF on the gzip reader. If the user wanted uncompressed bytes, the client decompresses on its end.
+- **`BACKUP_STREAM`** writes a small header response (with any error), then streams the gzip-compressed backup.
+
+The client advertises `supports_crc32c_trailer` on the command. When the service accepts, it sets `crc32c_trailer` and `close_connection` on the response. It appends the 4-byte little-endian CRC-32C (Castagnoli) checksum of the compressed bytes only after the store reports success, then closes the connection. A failed backup can still produce a complete gzip stream, so the service closes without a checksum on error.
+
+The client holds back the last four bytes and verifies the checksum at EOF before reporting success. It can forward compressed output without decompressing it. It discards the connection even on success.
+
+If either peer lacks trailer support, the service sends only the gzip stream and leaves the connection open for reuse. For uncompressed output, the client stops at the end of the first gzip stream. For compressed output, it copies bytes until EOF or a read error, so the request can still time out in a mixed-version cluster. Both peers must support CRC-32C trailers for the client to verify that the backup succeeded.
 
 `Client.Backup` always uses the stream variant; `BACKUP` exists for older protocol compatibility and for callers that want a single-buffer response.
 
