@@ -138,10 +138,18 @@ func main() {
 		}
 
 		hosts := createHostList(argv)
-		client := httpcl.NewClient(httpClient, hosts,
+		configFuncs := []httpcl.ConfigFunc{
 			httpcl.WithScheme(argv.Protocol),
-			httpcl.WithBasicAuth(argv.Credentials),
-			httpcl.WithPrefix(argv.Prefix))
+			httpcl.WithPrefix(argv.Prefix),
+		}
+		if argv.Credentials != "" {
+			username, password, ok := strings.Cut(argv.Credentials, ":")
+			if !ok {
+				return fmt.Errorf("invalid Basic Auth credential format")
+			}
+			configFuncs = append(configFuncs, httpcl.WithBasicAuth(username, password))
+		}
+		client := httpcl.NewClient(httpClient, hosts, configFuncs...)
 
 		connectionStr := fmt.Sprintf("%s://%s", argv.Protocol, address6(argv))
 		version, err := getVersion(client)

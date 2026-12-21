@@ -3,16 +3,23 @@ package db
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"io"
 	"log"
+	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/rqlite/go-sqlite3"
 	command "github.com/rqlite/rqlite/v10/command/proto"
 	"github.com/rqlite/rqlite/v10/internal/progress"
 )
+
+// ErrInvalidRandomSeed is returned when a request asks for its seed to be
+// used, and the seed is not the length a seed must be.
+var ErrInvalidRandomSeed = errors.New("invalid random seed")
 
 // Conn is one connection to the database, and the unit of work: every
 // statement runs on a connection, and a connection runs one thing at a time.
@@ -21,6 +28,20 @@ import (
 type Conn struct {
 	conn   *sql.Conn
 	logger *log.Logger
+
+	// clock sets the time SQLite sees as the current time on this
+	// connection. It is nil if that time cannot be set, which is the case
+	// for every read-only connection.
+	clock *sqlite3.ClockVFS
+
+	// seededRandom is whether the random values SQLite generates on this
+	// connection can be fixed by a seed. It is false for every read-only
+	// connection.
+	seededRandom bool
+
+	release   func() error
+	closeOnce sync.Once
+	closeErr  error
 }
 
 func newConn(conn *sql.Conn, logger *log.Logger) *Conn {
@@ -29,7 +50,51 @@ func newConn(conn *sql.Conn, logger *log.Logger) *Conn {
 
 // Close returns the connection to its pool.
 func (c *Conn) Close() error {
-	return c.conn.Close()
+	c.closeOnce.Do(func() {
+		c.closeErr = c.conn.Close()
+		if c.release != nil {
+			c.closeErr = errors.Join(c.closeErr, c.release())
+		}
+	})
+	return c.closeErr
+}
+
+// randomSeed returns the seed of the request as the array a connection is
+// seeded with. A request carries its seed as bytes, which can be of any
+// length, so this is the one place the length has to be checked as the
+// request is executed. From here on the compiler checks it.
+func randomSeed(req *command.Request) ([sqlite3.RandomSeedSize]byte, error) {
+	if len(req.RandomSeed) != sqlite3.RandomSeedSize {
+		return [sqlite3.RandomSeedSize]byte{}, fmt.Errorf("%w: length is %d bytes, must be %d",
+			ErrInvalidRandomSeed, len(req.RandomSeed), sqlite3.RandomSeedSize)
+	}
+	return [sqlite3.RandomSeedSize]byte(req.RandomSeed), nil
+}
+
+// seedRandom sets the seed for the values random() and randomblob() return
+// on this connection, and starts their sequence afresh. The seed remains in
+// place until unseedRandom is called.
+func (c *Conn) seedRandom(seed [sqlite3.RandomSeedSize]byte) error {
+	err := c.conn.Raw(func(driverConn any) error {
+		return driverConn.(*sqlite3.SQLiteConn).SeedRandom(seed)
+	})
+	if err != nil {
+		// The other nodes may well have set the seed, so the request must
+		// not fail here as if it had failed on every node.
+		return &FatalError{err: fmt.Errorf("failed to set random seed: %w", err)}
+	}
+	return nil
+}
+
+// unseedRandom removes the seed, so random() and randomblob() return real
+// random values on this connection again.
+func (c *Conn) unseedRandom() {
+	err := c.conn.Raw(func(driverConn any) error {
+		return driverConn.(*sqlite3.SQLiteConn).UnseedRandom()
+	})
+	if err != nil {
+		c.logger.Printf("failed to remove random seed: %s", err)
+	}
 }
 
 type execerQueryer interface {
@@ -41,12 +106,30 @@ type execerQueryer interface {
 // The earlier of the context's deadline and the request's timeout bounds
 // the entire request.
 func (c *Conn) Execute(ctx context.Context, req *command.Request, xTime bool) (allResults []*command.ExecuteQueryResponse, retErr error) {
+	stmts := trimTrailingEmptyStatements(req.GetStatements())
+	if len(stmts) == 0 {
+		return nil, nil
+	}
 	defer func() { retErr = classifyError(retErr) }()
 
 	if req.DbTimeout > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, time.Duration(req.DbTimeout))
 		defer cancel()
+	}
+
+	// The seed is set once for the whole request, so the random values
+	// SQLite generates run as one sequence through every statement, and
+	// through the commit if there is one.
+	if req.PinRandom && len(req.RandomSeed) != 0 && c.seededRandom {
+		seed, err := randomSeed(req)
+		if err != nil {
+			return nil, err
+		}
+		if err := c.seedRandom(seed); err != nil {
+			return nil, err
+		}
+		defer c.unseedRandom()
 	}
 
 	eqer := execerQueryer(c.conn)
@@ -89,7 +172,7 @@ func (c *Conn) Execute(ctx context.Context, req *command.Request, xTime bool) (a
 		if req.RollbackOnError {
 			// Use a background context here since the original context may have been canceled or hit its deadline,
 			// and we want to ensure the rollback goes through.
-			_, rollbackErr := c.executeStmt(context.Background(), &command.Statement{Sql: "ROLLBACK"}, false, eqer,
+			_, rollbackErr := c.executeStmt(context.Background(), &command.Statement{Sql: "ROLLBACK"}, false, false, eqer,
 				time.Duration(req.DbTimeout))
 			preserveFatalError(&retErr, rollbackErr)
 			return false
@@ -98,13 +181,13 @@ func (c *Conn) Execute(ctx context.Context, req *command.Request, xTime bool) (a
 	}
 
 	// Execute each statement.
-	for _, stmt := range req.Statements {
+	for _, stmt := range stmts {
 		ss := stmt.Sql
 		if ss == "" {
 			continue
 		}
 
-		result, err := c.executeStmt(ctx, stmt, xTime, eqer, time.Duration(req.DbTimeout))
+		result, err := c.executeStmt(ctx, stmt, req.PinTime, xTime, eqer, time.Duration(req.DbTimeout))
 		if err != nil {
 			if handleError(result, err) {
 				continue
@@ -115,12 +198,37 @@ func (c *Conn) Execute(ctx context.Context, req *command.Request, xTime bool) (a
 	}
 
 	if tx != nil {
-		retErr = tx.Commit()
+		retErr = c.commit(tx, stmts[len(stmts)-1], req.PinTime)
 	}
 	return allResults, retErr
 }
 
-func (c *Conn) executeStmt(ctx context.Context, stmt *command.Statement, xTime bool, eq execerQueryer, timeout time.Duration) (res *command.ExecuteQueryResponse, retErr error) {
+func trimTrailingEmptyStatements(stmts []*command.Statement) []*command.Statement {
+	for len(stmts) > 0 && stmts[len(stmts)-1].GetSql() == "" {
+		stmts = stmts[:len(stmts)-1]
+	}
+	return stmts
+}
+
+// commit pins the last statement's time because SQLite can still write rows
+// during commit, for example when FTS5 flushes its index and fires a trigger.
+func (c *Conn) commit(tx *sql.Tx, lastStmt *command.Statement, pinTime bool) error {
+	if ns := lastStmt.GetTimestamp().GetUnixNano(); pinTime && ns != 0 && c.clock != nil {
+		c.clock.Pin(time.Unix(0, ns))
+		defer c.clock.Unpin()
+	}
+	return tx.Commit()
+}
+
+// executeStmt runs a single statement which modifies the database. If pinTime
+// is set and the statement carries a timestamp, the statement is run with
+// that timestamp as the time SQLite sees as the current time, to the
+// millisecond.
+func (c *Conn) executeStmt(ctx context.Context, stmt *command.Statement, pinTime, xTime bool, eq execerQueryer, timeout time.Duration) (res *command.ExecuteQueryResponse, retErr error) {
+	if ns := stmt.GetTimestamp().GetUnixNano(); pinTime && ns != 0 && c.clock != nil {
+		c.clock.Pin(time.Unix(0, ns))
+		defer c.clock.Unpin()
+	}
 	defer func() {
 		if retErr != nil {
 			retErr = classifyError(rewriteContextTimeout(retErr, ErrExecuteTimeout))
@@ -168,6 +276,13 @@ func (c *Conn) executeStmt(ctx context.Context, stmt *command.Statement, xTime b
 			Q: rows,
 		}
 	} else {
+		changesBefore, err := c.totalChanges()
+		if err != nil {
+			response.Result = &command.ExecuteQueryResponse_E{
+				E: newExecuteResultError(err),
+			}
+			return response, err
+		}
 		result, err := eq.ExecContext(ctx, stmt.Sql, parameters...)
 		if err != nil {
 			response.Result = &command.ExecuteQueryResponse_E{
@@ -197,6 +312,22 @@ func (c *Conn) executeStmt(ctx context.Context, stmt *command.Statement, xTime b
 			}
 			return response, err
 		}
+
+		// SQLite keeps the last insert ID and the rows-affected count on the
+		// connection, and only a statement which changes rows updates them.
+		// After any other statement they still hold the values left by an
+		// earlier statement, which are not part of this statement's result.
+		changesAfter, err := c.totalChanges()
+		if err != nil {
+			response.Result = &command.ExecuteQueryResponse_E{
+				E: newExecuteResultError(err),
+			}
+			return response, err
+		}
+		if changesAfter == changesBefore {
+			lid, ra = 0, 0
+		}
+
 		tf := float64(0)
 		if xTime {
 			tf = time.Since(start).Seconds()
@@ -211,6 +342,23 @@ func (c *Conn) executeStmt(ctx context.Context, stmt *command.Statement, xTime b
 		}
 	}
 	return response, nil
+}
+
+// totalChanger is a driver connection which counts the rows changed on it.
+type totalChanger interface {
+	TotalChanges() int64
+}
+
+// totalChanges returns the number of rows inserted, updated, or deleted on
+// this connection since it was opened. Only a statement which changes rows
+// moves the count.
+func (c *Conn) totalChanges() (int64, error) {
+	var n int64
+	err := c.conn.Raw(func(driverConn any) error {
+		n = driverConn.(totalChanger).TotalChanges()
+		return nil
+	})
+	return n, err
 }
 
 type queryer interface {
@@ -378,12 +526,30 @@ func (c *Conn) queryStmt(ctx context.Context, stmt *command.Statement, xTime boo
 // The earlier of the context's deadline and the request's timeout bounds
 // the entire request.
 func (c *Conn) Request(ctx context.Context, req *command.Request, xTime bool) (eqResponse []*command.ExecuteQueryResponse, retErr error) {
+	stmts := trimTrailingEmptyStatements(req.GetStatements())
+	if len(stmts) == 0 {
+		return nil, nil
+	}
 	defer func() { retErr = classifyError(retErr) }()
 
 	if req.DbTimeout > 0 {
 		var cancel context.CancelFunc
 		ctx, cancel = context.WithTimeout(ctx, time.Duration(req.DbTimeout))
 		defer cancel()
+	}
+
+	// The seed is set once for the whole request, so the random values
+	// SQLite generates run as one sequence through every statement, and
+	// through the commit if there is one.
+	if req.PinRandom && len(req.RandomSeed) != 0 && c.seededRandom {
+		seed, err := randomSeed(req)
+		if err != nil {
+			return nil, err
+		}
+		if err := c.seedRandom(seed); err != nil {
+			return nil, err
+		}
+		defer c.unseedRandom()
 	}
 
 	var err error
@@ -418,7 +584,7 @@ func (c *Conn) Request(ctx context.Context, req *command.Request, xTime bool) (e
 		return retErr != nil
 	}
 
-	for _, stmt := range req.Statements {
+	for _, stmt := range stmts {
 		ss := stmt.Sql
 		if ss == "" {
 			continue
@@ -438,7 +604,13 @@ func (c *Conn) Request(ctx context.Context, req *command.Request, xTime bool) (e
 		}
 
 		if ro {
-			rows, opErr := c.queryStmt(ctx, stmt, xTime, eq)
+			rows, opErr := func() (*command.QueryRows, error) {
+				if ns := stmt.GetTimestamp().GetUnixNano(); req.PinTime && ns != 0 && c.clock != nil {
+					c.clock.Pin(time.Unix(0, ns))
+					defer c.clock.Unpin()
+				}
+				return c.queryStmt(ctx, stmt, xTime, eq)
+			}()
 			if req.QualifyColumns && rows != nil && rows.Error == "" {
 				if qErr := c.qualifyColumns(stmt.Sql, rows); qErr != nil {
 					if qErr = classifyError(qErr); isFatalError(qErr) {
@@ -452,7 +624,7 @@ func (c *Conn) Request(ctx context.Context, req *command.Request, xTime bool) (e
 				break
 			}
 		} else {
-			result, opErr := c.executeStmt(ctx, stmt, xTime, eq, time.Duration(req.DbTimeout))
+			result, opErr := c.executeStmt(ctx, stmt, req.PinTime, xTime, eq, time.Duration(req.DbTimeout))
 			eqResponse = append(eqResponse, result)
 			if abortOnError(opErr) {
 				break
@@ -461,7 +633,7 @@ func (c *Conn) Request(ctx context.Context, req *command.Request, xTime bool) (e
 	}
 
 	if tx != nil {
-		retErr = tx.Commit()
+		retErr = c.commit(tx, stmts[len(stmts)-1], req.PinTime)
 	}
 	return eqResponse, retErr
 }
@@ -470,8 +642,17 @@ func (c *Conn) Request(ctx context.Context, req *command.Request, xTime bool) (e
 // This function can be called when changes to the database are in flight.
 // It returns the number of bytes written to w, even when it returns an error.
 //
+// A virtual table keeps its data in ordinary tables of its own, its shadow
+// tables, and CREATE VIRTUAL TABLE both creates those tables and puts rows in
+// them. The dump carries the shadow tables and their data like any other
+// table, so it must not also carry a CREATE VIRTUAL TABLE statement to run, nor
+// the rows read from the virtual table itself: loading it would then create
+// and fill the shadow tables twice, and fail. Instead the dump adds the virtual
+// table directly to the schema table, which is how the sqlite3 shell dumps one.
+//
 // When table names are given, the dump carries those tables and their data, plus
-// the indexes and triggers that belong to them. Views are written out as they
+// the indexes and triggers that belong to them. A virtual table brings its
+// shadow tables with it. Views are written out as they
 // are, filtered or not, so a view that reads from a table the dump does not
 // carry is created but cannot be queried. The dump itself still loads, since
 // SQLite resolves the tables a view reads from when the view is used, not when it
@@ -515,6 +696,7 @@ func (c *Conn) Dump(w io.Writer, tableNames ...string) (n int, retErr error) {
 		return 0, err
 	}
 	row := rows[0]
+	writableSchema := false
 	for _, v := range row.Values {
 		table := v.Parameters[0].GetS()
 
@@ -525,6 +707,22 @@ func (c *Conn) Dump(w io.Writer, tableNames ...string) (n int, retErr error) {
 		} else if table == "sqlite_stat1" {
 			stmt = `ANALYZE "sqlite_master";`
 		} else if strings.HasPrefix(table, "sqlite_") {
+			continue
+		} else if sql := v.Parameters[2].GetS(); strings.HasPrefix(sql, "CREATE VIRTUAL TABLE") {
+			// SQLite always stores the statement of a virtual table starting
+			// with these words, however it was written when the table was created.
+			if !writableSchema {
+				if _, err := cw.Write([]byte("PRAGMA writable_schema=ON;\n")); err != nil {
+					return 0, err
+				}
+				writableSchema = true
+			}
+			quote := func(s string) string { return strings.ReplaceAll(s, "'", "''") }
+			if _, err := cw.Write(fmt.Appendf(nil,
+				"INSERT INTO sqlite_schema(type,name,tbl_name,rootpage,sql)VALUES('table','%s','%s',0,'%s');\n",
+				quote(table), quote(table), quote(sql))); err != nil {
+				return 0, err
+			}
 			continue
 		} else {
 			stmt = v.Parameters[2].GetS()
@@ -568,6 +766,16 @@ func (c *Conn) Dump(w io.Writer, tableNames ...string) (n int, retErr error) {
 	}
 	for _, o := range objs.Filter(tableNames) {
 		if _, err := cw.Write(fmt.Appendf(nil, "%s;\n", o.sql)); err != nil {
+			return 0, err
+		}
+	}
+
+	if writableSchema {
+		// The sqlite3 shell writes OFF here, which leaves the connection
+		// that loads the dump unable to find the virtual tables until the
+		// database is next opened. RESET also stops writes to the schema
+		// table, and makes that connection read the schema again.
+		if _, err := cw.Write([]byte("PRAGMA writable_schema=RESET;\n")); err != nil {
 			return 0, err
 		}
 	}
@@ -711,11 +919,54 @@ func (c *Conn) exec(ctx context.Context, query string) error {
 	return err
 }
 
-// Checkpoint runs a WAL checkpoint in the given mode. The busy timeout of
+// Only accept a single ANALYZE of a quoted table in the main database.
+// SQLite doubles embedded double quotes in the table name.
+var analyzeStatementRE = regexp.MustCompile(`^ANALYZE "main"\."(?:[^"\x00]|"")*"$`)
+
+func (c *Conn) analyzeStatements(ctx context.Context, limit int) ([]string, error) {
+	const debug = 0x01 // Report optimizations without performing them.
+	rows, err := c.conn.QueryContext(ctx, fmt.Sprintf("PRAGMA optimize=0x%x", OptimizeAll|debug))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var stmts []string
+	for rows.Next() {
+		var stmt string
+		if err := rows.Scan(&stmt); err != nil {
+			return nil, err
+		}
+		if !analyzeStatementRE.MatchString(stmt) {
+			return nil, fmt.Errorf("unexpected PRAGMA optimize result: %q", stmt)
+		}
+		if len(stmts) == 0 {
+			stmts = append(stmts, fmt.Sprintf("PRAGMA analysis_limit=%d", limit))
+		}
+		stmts = append(stmts, stmt)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return stmts, nil
+}
+
+// Checkpoint runs a WAL checkpoint on the main database. The busy timeout of
 // the connection bounds how long the checkpoint waits for readers.
 func (c *Conn) Checkpoint(mode CheckpointMode) (*CheckpointMeta, error) {
+	if mode != CheckpointRestart && mode != CheckpointTruncate {
+		return nil, fmt.Errorf("unsupported checkpoint mode %d", mode)
+	}
 	meta := &CheckpointMeta{}
-	err := c.conn.QueryRowContext(context.Background(), checkpointPRAGMAs[mode]).Scan(&meta.Code, &meta.Pages, &meta.Moved)
+	err := c.conn.Raw(func(driverConn any) error {
+		busy, pages, moved, err := driverConn.(*sqlite3.SQLiteConn).WALCheckpoint("main", sqlite3.CheckpointMode(mode))
+		if busy {
+			meta.Code = 1
+		}
+		meta.Pages = pages
+		meta.Moved = moved
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}

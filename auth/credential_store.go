@@ -41,6 +41,8 @@ const (
 	PermBackup = "backup"
 	// PermLoad means user can load a SQLite dump into a node.
 	PermLoad = "load"
+	// PermOptimize means user can request database optimization.
+	PermOptimize = "optimize"
 	// PermSnapshot means user can request a snapshot.
 	PermSnapshot = "snapshot"
 	// PermLeaderOps means user can perform leader-related operations.

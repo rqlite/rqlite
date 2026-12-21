@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"expvar"
+	"fmt"
+	"net"
 	"path/filepath"
 	"reflect"
 	"sort"
@@ -90,7 +92,17 @@ func Test_MultiNode_Leader_Followers(t *testing.T) {
 }
 
 func Test_MultiNode_Leader_VerifyLeader(t *testing.T) {
-	s0, ln0 := mustNewStore(t)
+	// Keep s0 leader through brief CI stalls until the test closes s1.
+	newStore := func() (*Store, net.Listener) {
+		const timeout = 200 * time.Millisecond
+		s, ln := mustNewStore(t)
+		s.HeartbeatTimeout = timeout
+		s.ElectionTimeout = timeout
+		s.LeaderLeaseTimeout = timeout
+		return s, ln
+	}
+
+	s0, ln0 := newStore()
 	defer ln0.Close()
 	if err := s0.Open(); err != nil {
 		t.Fatalf("failed to open single-node store: %s", err.Error())
@@ -106,7 +118,7 @@ func Test_MultiNode_Leader_VerifyLeader(t *testing.T) {
 		t.Fatalf("failed to verify leader on single node: %s", err.Error())
 	}
 
-	s1, ln1 := mustNewStore(t)
+	s1, ln1 := newStore()
 	defer ln1.Close()
 	if err := s1.Open(); err != nil {
 		t.Fatalf("failed to open single-node store: %s", err.Error())
@@ -210,6 +222,16 @@ func Test_MultiNode_LeaderObservations(t *testing.T) {
 func Test_MultiNodeSimple(t *testing.T) {
 	s0, ln := mustNewStore(t)
 	defer ln.Close()
+	s1, ln1 := mustNewStore(t)
+	defer ln1.Close()
+
+	// This test expects one leader and fixed commit indexes. Use Raft's
+	// default timeouts so a brief CI stall doesn't trigger an election.
+	for _, s := range []*Store{s0, s1} {
+		s.HeartbeatTimeout = 0
+		s.ElectionTimeout = 0
+		s.LeaderLeaseTimeout = 0
+	}
 
 	if err := s0.Open(); err != nil {
 		t.Fatalf("failed to open single-node store: %s", err.Error())
@@ -221,9 +243,6 @@ func Test_MultiNodeSimple(t *testing.T) {
 	if _, err := s0.WaitForLeader(10 * time.Second); err != nil {
 		t.Fatalf("Error waiting for leader: %s", err)
 	}
-
-	s1, ln1 := mustNewStore(t)
-	defer ln1.Close()
 
 	if err := s1.Open(); err != nil {
 		t.Fatalf("failed to open single-node store: %s", err.Error())
@@ -343,11 +362,714 @@ func Test_MultiNodeSimple(t *testing.T) {
 	testFn2(t, s1)
 }
 
+// Test_MultiNode_AutoVacuum checks that only the leader schedules automatic
+// VACUUMs. The node with scheduling enabled must wait until it becomes leader
+// to propose a VACUUM. The row IDs show when the VACUUM ran. A separate test,
+// Test_MultiNode_VacuumReplay, checks implicit row IDs after a follower joins.
+func Test_MultiNode_AutoVacuum(t *testing.T) {
+	s0, ln0 := mustNewStore(t)
+	defer ln0.Close()
+	s0.ElectionTimeout = 10 * time.Second // Allow time for leadership transfer.
+	if err := s0.Open(); err != nil {
+		t.Fatal(err)
+	}
+	defer s0.Close(true)
+	if err := s0.Bootstrap(NewServer(s0.ID(), s0.Addr(), true)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s0.WaitForLeader(10 * time.Second); err != nil {
+		t.Fatal(err)
+	}
+
+	s1, ln1 := mustNewStore(t)
+	defer ln1.Close()
+	s1.AutoVacInterval = 50 * time.Millisecond
+	if err := s1.Open(); err != nil {
+		t.Fatal(err)
+	}
+	defer s1.Close(true)
+	if err := s0.Join(joinRequest(s1.ID(), s1.Addr(), true)); err != nil {
+		t.Fatal(err)
+	}
+	er := executeRequestFromStrings([]string{
+		`CREATE TABLE foo(name TEXT)`,
+		`INSERT INTO foo(rowid, name) VALUES (42, 'fiona')`,
+	}, false, true)
+	_, idx, err := s0.Execute(t.Context(), er)
+	if err != nil {
+		t.Fatal(err)
+	}
+	testPoll(t, func() bool { return s1.DBAppliedIndex() == idx }, 10*time.Millisecond, 5*time.Second)
+
+	checkRowID := func(s *Store, id int) {
+		t.Helper()
+		rows, err := s.db.QueryStringStmt(`SELECT rowid, name FROM foo`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := fmt.Sprintf(`[{"columns":["rowid","name"],"types":["integer","text"],"values":[[%d,"fiona"]]}]`, id)
+		if got := asJSON(rows); got != want {
+			t.Fatalf("node %s: expected %s, got %s", s.ID(), want, got)
+		}
+	}
+
+	// Let the follower's timer fire before checking that the row ID is unchanged.
+	time.Sleep(2 * s1.AutoVacInterval)
+	checkRowID(s1, 42)
+	if err := s1.Vacuum(); !errors.Is(err, ErrNotLeader) {
+		t.Fatalf("expected follower to reject VACUUM, got %v", err)
+	}
+
+	// Only s1 has auto-vacuum enabled. Transfer leadership to s1 so its
+	// timer can trigger a VACUUM that s0 must also apply through Raft.
+	if err := s0.Stepdown(true, s1.ID()); err != nil {
+		t.Fatal(err)
+	}
+	testPoll(t, func() bool {
+		return s1.IsLeader() && s1.DBAppliedIndex() > idx && s0.DBAppliedIndex() > idx
+	}, 10*time.Millisecond, 5*time.Second)
+	checkRowID(s0, 1)
+	checkRowID(s1, 1)
+}
+
+// Test_MultiNode_VacuumReplay checks that a joining follower gets the same
+// implicit row IDs as the leader after installing a snapshot and replaying
+// the subsequent Raft log entries, including VACUUM.
+func Test_MultiNode_VacuumReplay(t *testing.T) {
+	leader := newMaintenanceTestLeader(t)
+
+	// Let SQLite assign the row IDs. Keep the table unindexed and omit an
+	// INTEGER PRIMARY KEY so VACUUM can renumber the surviving rows.
+	executeTransaction(t, leader, `CREATE TABLE records(name TEXT)`)
+	snapshotIdx := executeTransaction(t, leader,
+		`INSERT INTO records VALUES ('alice'), ('bob'), ('carol'), ('dave'), ('eve')`,
+	)
+
+	// Keep only one trailing log entry. This removes CREATE TABLE from
+	// the log, forcing a new follower to get the snapshot from the leader.
+	if err := leader.Snapshot(1); err != nil {
+		t.Fatal(err)
+	}
+
+	// Leave gaps in the row IDs, then close them with VACUUM. Both writes
+	// must follow the snapshot so the follower has to replay them.
+	deleteIdx := executeTransaction(t, leader, `DELETE FROM records WHERE name IN ('bob', 'dave')`)
+	const query = `SELECT rowid, name FROM records ORDER BY rowid`
+	if got, want := localRows(t, leader, query, 3), `[[1,"alice"],[3,"carol"],[5,"eve"]]`; got != want {
+		t.Fatalf("before VACUUM: got %s, want %s", got, want)
+	}
+	if err := leader.Vacuum(); err != nil {
+		t.Fatal(err)
+	}
+	vacuumIdx := leader.DBAppliedIndex()
+	if vacuumIdx <= deleteIdx {
+		t.Fatal("VACUUM did not advance the applied database index")
+	}
+	leaderRows := localRows(t, leader, query, 3)
+	if want := `[[1,"alice"],[2,"carol"],[3,"eve"]]`; leaderRows != want {
+		t.Fatalf("after VACUUM: got %s, want %s", leaderRows, want)
+	}
+
+	// Join only after VACUUM has committed. Verify that the follower
+	// installed the pre-DELETE snapshot and applied through VACUUM.
+	follower := joinMaintenanceTestFollower(t, leader)
+	testPoll(t, func() bool { return follower.DBAppliedIndex() == vacuumIdx }, 10*time.Millisecond, 5*time.Second)
+	snaps, err := follower.snapshotStore.List()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snaps) == 0 || snaps[0].Index != snapshotIdx {
+		t.Fatalf("expected follower to install snapshot at index %d, got %v", snapshotIdx, snaps)
+	}
+
+	// Compare the row ID assigned to each name in the two local databases.
+	if followerRows := localRows(t, follower, query, 3); followerRows != leaderRows {
+		t.Fatalf("row IDs differ after replay: leader has %s, follower has %s", leaderRows, followerRows)
+	}
+}
+
+// Test_MultiNode_AutoOptimize enables auto-optimization only on the follower.
+// It must leave statistics alone until it becomes leader, then replicate the
+// analysis to the other node even though that node has the feature disabled.
+func Test_MultiNode_AutoOptimize(t *testing.T) {
+	s0, ln0 := mustNewStore(t)
+	defer ln0.Close()
+	s0.ElectionTimeout = 10 * time.Second // Allow time for leadership transfer.
+	if err := s0.Open(); err != nil {
+		t.Fatal(err)
+	}
+	defer s0.Close(true)
+	if err := s0.Bootstrap(NewServer(s0.ID(), s0.Addr(), true)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s0.WaitForLeader(10 * time.Second); err != nil {
+		t.Fatal(err)
+	}
+
+	s1, ln1 := mustNewStore(t)
+	defer ln1.Close()
+	s1.AutoOptimizeInterval = 50 * time.Millisecond
+	if err := s1.Open(); err != nil {
+		t.Fatal(err)
+	}
+	defer s1.Close(true)
+	if err := s0.Join(joinRequest(s1.ID(), s1.Addr(), true)); err != nil {
+		t.Fatal(err)
+	}
+	// Start with a different limit and enough identical keys to distinguish
+	// the replicated limit from both the previous setting and a full scan.
+	const numRows = 2 * DefaultAnalyzeLimit
+	er := executeRequestFromStrings([]string{
+		`PRAGMA analysis_limit=1`,
+		`CREATE TABLE foo(x TEXT)`,
+		`CREATE INDEX foo_x ON foo(x)`,
+		fmt.Sprintf(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<%d)
+		 INSERT INTO foo SELECT 'a' FROM n`, numRows),
+		`CREATE TABLE "some.""quoted"" table"(x INTEGER UNIQUE)`,
+		`INSERT INTO "some.""quoted"" table" VALUES (1), (2)`,
+	}, false, true)
+	results, idx, err := s0.Execute(t.Context(), er)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range results {
+		if r.GetE() == nil || r.GetE().GetError() != "" {
+			t.Fatal(asJSON(r))
+		}
+	}
+	testPoll(t, func() bool { return s1.DBAppliedIndex() == idx }, 10*time.Millisecond, 5*time.Second)
+
+	// Allow the follower's ticker to fire before checking that analysis is still pending.
+	time.Sleep(2 * s1.AutoOptimizeInterval)
+	if stmts, err := s1.db.AnalyzeStatements(DefaultAnalyzeLimit); err != nil || len(stmts) != 3 {
+		t.Fatalf("expected a limit and two ANALYZE statements, got %q, err %v", stmts, err)
+	}
+
+	if err := s0.Stepdown(true, s1.ID()); err != nil {
+		t.Fatal(err)
+	}
+	testPoll(t, func() bool {
+		return s1.IsLeader() && s1.DBAppliedIndex() > idx && s0.DBAppliedIndex() == s1.DBAppliedIndex()
+	}, 10*time.Millisecond, 5*time.Second)
+
+	// With identical keys, SQLite counts the first entry past the limit and finds no next key.
+	want := fmt.Sprintf(`[{"columns":["tbl","stat"],"types":["text","text"],"values":[["foo","%d %d"],["some.\"quoted\" table","2 1"]]}]`, numRows, DefaultAnalyzeLimit+1)
+	for _, s := range []*Store{s0, s1} {
+		rows, err := s.db.QueryStringStmt(`SELECT tbl, stat FROM sqlite_stat1 ORDER BY tbl`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := asJSON(rows); got != want {
+			t.Fatalf("node %s: expected %s, got %s", s.ID(), want, got)
+		}
+	}
+
+	// With no candidates another check must not append a Raft entry.
+	idx = s1.DBAppliedIndex()
+	if _, err := s1.Optimize(DefaultAnalyzeLimit); err != nil {
+		t.Fatal(err)
+	}
+	if got := s1.DBAppliedIndex(); got != idx {
+		t.Fatalf("unexpected database write at index %d after analysis at %d", got, idx)
+	}
+}
+
+// Test_MultiNode_AutoOptimize_NoDivergence checks that auto-optimization leaves
+// both nodes with identical data after INSERT ... SELECT without ORDER BY.
+// The index visits matching rows in descending ID order, while a table scan
+// visits them in ascending order. Analyzing only the leader can therefore
+// change both the row chosen by LIMIT 1 and the IDs assigned to a full copy.
+func Test_MultiNode_AutoOptimize_NoDivergence(t *testing.T) {
+	leader := newMaintenanceTestLeader(t)
+	follower := joinMaintenanceTestFollower(t, leader)
+
+	// Keep all rows in one bucket. Sample more than half the index so SQLite
+	// switches from the descending index to a table scan after ANALYZE.
+	const numRows = DefaultAnalyzeLimit + DefaultAnalyzeLimit/2
+	executeAndWait(t, leader, follower,
+		`CREATE TABLE src(id INTEGER PRIMARY KEY, bucket INTEGER, payload TEXT)`,
+		`CREATE INDEX by_bucket ON src(bucket, id DESC)`,
+		fmt.Sprintf(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<%d)
+		 INSERT INTO src SELECT i, 1, 'row-' || i FROM n`, numRows),
+		`CREATE TABLE dst(id INTEGER PRIMARY KEY, payload TEXT)`,
+	)
+
+	// Trigger auto-optimization on the leader once both nodes have the same source data.
+	if _, err := leader.Optimize(DefaultAnalyzeLimit); err != nil {
+		t.Fatal(err)
+	}
+
+	// Confirm SQLite analyzed the index so skipping analysis can't make the test pass.
+	localRows(t, leader, `SELECT stat FROM sqlite_stat1 WHERE idx='by_bucket'`, 1)
+
+	// Compare the stored rows without assuming which scan order SQLite chose.
+	checkCopy := func(stmt string, want int) {
+		t.Helper()
+
+		// Clear dst so each copy starts with an empty table and IDs start at 1.
+		executeAndWait(t, leader, follower, `DELETE FROM dst`, stmt)
+
+		// Read back in ID order to compare the payload assigned to each generated ID.
+		const query = `SELECT id, payload FROM dst ORDER BY id`
+		if l, f := localRows(t, leader, query, want), localRows(t, follower, query, want); l != f {
+			t.Errorf("%s: rows differ: leader has %s, follower has %s", stmt, l, f)
+		}
+	}
+
+	// LIMIT 1 should pick the same source row on both nodes.
+	checkCopy(`INSERT INTO dst(payload) SELECT payload FROM src WHERE bucket=1 LIMIT 1`, 1)
+
+	// A full copy should assign the same ID to each payload on both nodes.
+	checkCopy(`INSERT INTO dst(payload) SELECT payload FROM src WHERE bucket=1`, numRows)
+}
+
+// Test_MultiNode_TimePinned tests that INSERTs which result in SQLite inserting a timestamp
+// result in the same timestamp on each node. This is to check that the timestamp stored in
+// the Raft log entry pins the SQLite time on each node during the write.
+func Test_MultiNode_TimePinned(t *testing.T) {
+	s0, ln := mustNewStore(t)
+	defer ln.Close()
+
+	if err := s0.Open(); err != nil {
+		t.Fatalf("failed to open single-node store: %s", err.Error())
+	}
+	defer s0.Close(true)
+	if err := s0.Bootstrap(NewServer(s0.ID(), s0.Addr(), true)); err != nil {
+		t.Fatalf("failed to bootstrap single-node store: %s", err.Error())
+	}
+	if _, err := s0.WaitForLeader(10 * time.Second); err != nil {
+		t.Fatalf("Error waiting for leader: %s", err)
+	}
+
+	// Write some data, with the request built as it would be had it been
+	// received by the HTTP layer: each statement carries the time it was
+	// received, and the request asks for that time to be pinned. The current
+	// time is read by a column default and, in the last statement, by a
+	// time function which is passed 'now' as a parameter.
+	er := executeRequestFromStrings([]string{
+		`CREATE TABLE foo (id INTEGER PRIMARY KEY, name TEXT, TIMESTAMP DATETIME DEFAULT(datetime('subsec')))`,
+		`INSERT INTO foo (id, name) VALUES (1, 'fiona')`,
+		`CREATE TABLE bar (id INTEGER PRIMARY KEY, ts TEXT)`,
+		`INSERT INTO bar (id, ts) VALUES (1, datetime(?, 'subsec'))`,
+	}, false, false)
+	er.Request.Statements[3].Parameters = []*proto.Parameter{{Value: &proto.Parameter_S{S: "now"}}}
+	er.Request.PinTime = true
+	for _, stmt := range er.Request.Statements {
+		stmt.Timestamp = &proto.Timestamp{UnixNano: time.Now().UnixNano()}
+	}
+	results, _, err := s0.Execute(context.Background(), er)
+	if err != nil {
+		t.Fatalf("failed to execute on single node: %s", err.Error())
+	}
+	for i, result := range results {
+		if result.GetE() == nil || result.GetE().GetError() != "" {
+			t.Fatalf("statement %d failed: %s", i, asJSON(result))
+		}
+	}
+
+	// Fire up another node, have it join, and apply the SQL statements.
+	time.Sleep(100 * time.Millisecond) // Ensure a little time passes.
+	s1, ln1 := mustNewStore(t)
+	defer ln1.Close()
+
+	if err := s1.Open(); err != nil {
+		t.Fatalf("failed to open single-node store: %s", err.Error())
+	}
+	defer s1.Close(true)
+	if err := s0.Join(joinRequest(s1.ID(), s1.Addr(), true)); err != nil {
+		t.Fatalf("failed to join single-node store: %s", err.Error())
+	}
+	if _, err := s1.WaitForLeader(10 * time.Second); err != nil {
+		t.Fatalf("Error waiting for leader: %s", err)
+	}
+
+	// Since the timestamps are pinned via the Raft log entry, the row on each node should be identical.
+	testPoll(t, func() bool {
+		return s0.DBAppliedIndex() == s1.DBAppliedIndex()
+	}, 100*time.Millisecond, 3*time.Second)
+	queryFn := func(t *testing.T, s *Store) string {
+		t.Helper()
+		qr := queryRequestFromStrings([]string{"SELECT * FROM foo", "SELECT * FROM bar"}, false, false, false)
+		qr.Level = proto.ConsistencyLevel_NONE
+		r, _, _, err := s.Query(context.Background(), qr)
+		if err != nil {
+			t.Fatalf("failed to query single node: %s", err.Error())
+		}
+		return asJSON(r)
+	}
+
+	r0 := queryFn(t, s0)
+	r1 := queryFn(t, s1)
+	if r0 != r1 {
+		t.Fatalf(`"rows don't match: "%s" and "%s"`, r0, r1)
+	}
+}
+
+// Test_MultiNode_TimePinnedAtCommit checks that Execute and Request use the
+// final statement's timestamp for writes that SQLite performs during commit.
+// The statement-level pin ends when the final statement returns. But, for
+// example, FTS5 flushes its index later, during commit, firing a trigger
+// that inserts an audit row. Without a pin around commit, the row's
+// CURRENT_TIMESTAMP default reads each the local node's wall clock, so nodes
+// could diverge in terms of data.
+func Test_MultiNode_TimePinnedAtCommit(t *testing.T) {
+	openStore := func(t *testing.T) *Store {
+		t.Helper()
+		s, ln := mustNewStore(t)
+		t.Cleanup(func() { ln.Close() })
+		if err := s.Open(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { s.Close(true) })
+		return s
+	}
+
+	for _, api := range []string{"Execute", "Request"} {
+		t.Run(api, func(t *testing.T) {
+			leader := openStore(t)
+			if err := leader.Bootstrap(NewServer(leader.ID(), leader.Addr(), true)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := leader.WaitForLeader(10 * time.Second); err != nil {
+				t.Fatal(err)
+			}
+
+			// FTS5 flushes its index during commit. An insert into its shadow table
+			// then fires this trigger, which reads SQLite's clock via the audit default.
+			for _, r := range mustExecute(t, leader, []string{
+				`CREATE TABLE audit (source TEXT, ts TEXT DEFAULT CURRENT_TIMESTAMP)`,
+				`CREATE VIRTUAL TABLE ft USING fts5(body)`,
+				`CREATE TRIGGER on_flush AFTER INSERT ON ft_idx BEGIN
+					INSERT INTO audit(source) VALUES ('commit');
+				END`,
+			}) {
+				if r.GetE() == nil || r.GetE().GetError() != "" {
+					t.Fatalf("create audit schema: %s", asJSON(r))
+				}
+			}
+
+			er := executeRequestFromStrings([]string{
+				`INSERT INTO ft(body) VALUES ('apple')`,
+				`INSERT INTO audit(source) VALUES ('statement')`,
+				"", // A skipped statement must not change the commit time.
+			}, false, true)
+			er.Request.PinTime = true
+			er.Request.Statements[0].Timestamp = &proto.Timestamp{UnixNano: time.Date(2001, 1, 1, 0, 0, 0, 0, time.UTC).UnixNano()}
+			er.Request.Statements[1].Timestamp = &proto.Timestamp{UnixNano: time.Date(2002, 1, 1, 0, 0, 0, 0, time.UTC).UnixNano()}
+
+			var results []*proto.ExecuteQueryResponse
+			var idx uint64
+			var err error
+			if api == "Execute" {
+				results, idx, err = leader.Execute(t.Context(), er)
+			} else {
+				results, _, idx, err = leader.Request(t.Context(), &proto.ExecuteQueryRequest{Request: er.Request})
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, r := range results {
+				if r.GetE() == nil || r.GetE().GetError() != "" {
+					t.Fatalf("execute transaction: %s", asJSON(r))
+				}
+			}
+
+			// Let CURRENT_TIMESTAMP advance by a full second before replay.
+			time.Sleep(time.Second)
+			follower := openStore(t)
+			if err := leader.Join(joinRequest(follower.ID(), follower.Addr(), true)); err != nil {
+				t.Fatal(err)
+			}
+			testPoll(t, func() bool { return follower.DBAppliedIndex() >= idx }, 50*time.Millisecond, 5*time.Second)
+			if leader.numSnapshots.Load() != 0 {
+				t.Fatal("expected follower to replay the transaction from the Raft log")
+			}
+
+			qr := queryRequestFromString("SELECT source, ts FROM audit ORDER BY source", false, false, false)
+			qr.Level = proto.ConsistencyLevel_NONE
+			const want = `[["commit","2002-01-01 00:00:00"],["statement","2002-01-01 00:00:00"]]`
+			for role, node := range map[string]*Store{"leader": leader, "follower": follower} {
+				rows, _, _, err := node.Query(t.Context(), qr)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(rows) != 1 || rows[0].Error != "" {
+					t.Fatalf("query audit on %s: %s", role, asJSON(rows))
+				}
+				if got := asJSON(rows[0].Values); got != want {
+					t.Errorf("audit on %s: got %s, want %s", role, got, want)
+				}
+			}
+		})
+	}
+}
+
+// Test_MultiNode_RandomSeeded tests that INSERTs which result in SQLite generating random
+// values result in the same values on each node. This is to check that the seed stored in
+// the Raft log entry is used by each node during the write.
+func Test_MultiNode_RandomSeeded(t *testing.T) {
+	s0, ln := mustNewStore(t)
+	defer ln.Close()
+
+	if err := s0.Open(); err != nil {
+		t.Fatalf("failed to open single-node store: %s", err.Error())
+	}
+	defer s0.Close(true)
+	if err := s0.Bootstrap(NewServer(s0.ID(), s0.Addr(), true)); err != nil {
+		t.Fatalf("failed to bootstrap single-node store: %s", err.Error())
+	}
+	if _, err := s0.WaitForLeader(10 * time.Second); err != nil {
+		t.Fatalf("Error waiting for leader: %s", err)
+	}
+
+	// Write some data, with the request built as it would be had it been
+	// received by the HTTP layer: it carries a seed, and asks for the seed to
+	// be used. Random values are generated by column defaults, by a trigger
+	// and, in the last statement, by a function which is passed a parameter.
+	er := executeRequestFromStrings([]string{
+		`CREATE TABLE foo (id INTEGER PRIMARY KEY, name TEXT, r INTEGER DEFAULT (random()), b BLOB DEFAULT (randomblob(16)))`,
+		`CREATE TABLE log (id INTEGER, r INTEGER)`,
+		`CREATE TRIGGER trg AFTER INSERT ON foo BEGIN INSERT INTO log VALUES (NEW.id, random()); END`,
+		`INSERT INTO foo (id, name) VALUES (1, 'fiona')`,
+		`CREATE TABLE bar (id INTEGER PRIMARY KEY, b BLOB)`,
+		`INSERT INTO bar (id, b) VALUES (1, randomblob(?))`,
+	}, false, false)
+	er.Request.Statements[5].Parameters = []*proto.Parameter{{Value: &proto.Parameter_I{I: 16}}}
+	er.Request.PinRandom = true
+	er.Request.RandomSeed = []byte("0123456789abcdef0123456789abcdef")
+	results, _, err := s0.Execute(context.Background(), er)
+	if err != nil {
+		t.Fatalf("failed to execute on single node: %s", err.Error())
+	}
+	for i, result := range results {
+		if result.GetE() == nil || result.GetE().GetError() != "" {
+			t.Fatalf("statement %d failed: %s", i, asJSON(result))
+		}
+	}
+
+	// Fire up another node, have it join, and apply the SQL statements.
+	s1, ln1 := mustNewStore(t)
+	defer ln1.Close()
+
+	if err := s1.Open(); err != nil {
+		t.Fatalf("failed to open single-node store: %s", err.Error())
+	}
+	defer s1.Close(true)
+	if err := s0.Join(joinRequest(s1.ID(), s1.Addr(), true)); err != nil {
+		t.Fatalf("failed to join single-node store: %s", err.Error())
+	}
+	if _, err := s1.WaitForLeader(10 * time.Second); err != nil {
+		t.Fatalf("Error waiting for leader: %s", err)
+	}
+
+	// Since each node uses the seed in the Raft log entry, the rows on each node should be identical.
+	testPoll(t, func() bool {
+		return s0.DBAppliedIndex() == s1.DBAppliedIndex()
+	}, 100*time.Millisecond, 3*time.Second)
+	queryFn := func(t *testing.T, s *Store) string {
+		t.Helper()
+		qr := queryRequestFromStrings([]string{"SELECT * FROM foo", "SELECT * FROM log", "SELECT * FROM bar"}, false, false, false)
+		qr.Level = proto.ConsistencyLevel_NONE
+		r, _, _, err := s.Query(context.Background(), qr)
+		if err != nil {
+			t.Fatalf("failed to query single node: %s", err.Error())
+		}
+		return asJSON(r)
+	}
+
+	r0 := queryFn(t, s0)
+	r1 := queryFn(t, s1)
+	if r0 != r1 {
+		t.Fatalf(`"rows don't match: "%s" and "%s"`, r0, r1)
+	}
+}
+
+// Test_MultiNode_RandomRowID checks that replaying an INSERT after the maximum
+// ROWID is in use generates the same ROWID on both nodes. This happens due
+// the underlying driver. Its seeding controls ROW ID generation.
+func Test_MultiNode_RandomRowID(t *testing.T) {
+	leader, ln := mustNewStore(t)
+	defer ln.Close()
+	if err := leader.Open(); err != nil {
+		t.Fatal(err)
+	}
+	defer leader.Close(true)
+	if err := leader.Bootstrap(NewServer(leader.ID(), leader.Addr(), true)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := leader.WaitForLeader(10 * time.Second); err != nil {
+		t.Fatal(err)
+	}
+
+	// Without AUTOINCREMENT, SQLite picks a random unused ROWID for the
+	// second insert because it cannot increment the largest ROWID.
+	er := executeRequestFromStrings([]string{
+		`CREATE TABLE foo (id INTEGER PRIMARY KEY, name TEXT)`,
+		`INSERT INTO foo (id, name) VALUES (9223372036854775807, 'max')`,
+		`INSERT INTO foo (name) VALUES ('auto')`,
+	}, false, false)
+	er.Request.PinRandom = true
+	er.Request.RandomSeed = []byte("0123456789abcdef0123456789abcdef")
+	results, idx, err := leader.Execute(t.Context(), er)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, result := range results {
+		if result.GetE() == nil || result.GetE().GetError() != "" {
+			t.Fatalf("statement %d failed: %s", i, asJSON(result))
+		}
+	}
+
+	follower, ln1 := mustNewStore(t)
+	defer ln1.Close()
+	if err := follower.Open(); err != nil {
+		t.Fatal(err)
+	}
+	defer follower.Close(true)
+	if err := leader.Join(joinRequest(follower.ID(), follower.Addr(), true)); err != nil {
+		t.Fatal(err)
+	}
+	testPoll(t, func() bool { return follower.DBAppliedIndex() >= idx }, 50*time.Millisecond, 5*time.Second)
+	if leader.numSnapshots.Load() != 0 {
+		t.Fatal("expected follower to replay the inserts from the Raft log")
+	}
+
+	localRows := func(s *Store) string {
+		t.Helper()
+		qr := queryRequestFromString(`SELECT id, name FROM foo WHERE name="auto"`, false, false, false)
+		qr.Level = proto.ConsistencyLevel_NONE
+		rows, _, _, err := s.Query(t.Context(), qr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(rows) != 1 || rows[0].Error != "" || len(rows[0].Values) != 1 {
+			t.Fatalf("expected 1 row on node %s, got %s", s.ID(), asJSON(rows))
+		}
+		return asJSON(rows[0].Values)
+	}
+	if l, f := localRows(leader), localRows(follower); l != f {
+		t.Fatalf("rows differ: leader has %s, follower has %s", l, f)
+	}
+}
+
+// Test_MultiNode_RandomSeededAtCommit checks that Execute and Request keep
+// the seed in place for writes that SQLite performs during commit. For
+// example, FTS5 flushes its index during commit, firing a trigger that
+// inserts an audit row. Without the seed in place during commit, the row's
+// random() default would be evaluated by each node on its own, so nodes could
+// diverge in terms of data.
+func Test_MultiNode_RandomSeededAtCommit(t *testing.T) {
+	openStore := func(t *testing.T) *Store {
+		t.Helper()
+		s, ln := mustNewStore(t)
+		t.Cleanup(func() { ln.Close() })
+		if err := s.Open(); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { s.Close(true) })
+		return s
+	}
+
+	for _, api := range []string{"Execute", "Request"} {
+		t.Run(api, func(t *testing.T) {
+			leader := openStore(t)
+			if err := leader.Bootstrap(NewServer(leader.ID(), leader.Addr(), true)); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := leader.WaitForLeader(10 * time.Second); err != nil {
+				t.Fatal(err)
+			}
+
+			// FTS5 flushes its index during commit. An insert into its shadow table
+			// then fires this trigger, which generates a random value via the audit default.
+			for _, r := range mustExecute(t, leader, []string{
+				`CREATE TABLE audit (source TEXT, r INTEGER DEFAULT (random()))`,
+				`CREATE VIRTUAL TABLE ft USING fts5(body)`,
+				`CREATE TRIGGER on_flush AFTER INSERT ON ft_idx BEGIN
+					INSERT INTO audit(source) VALUES ('commit');
+				END`,
+			}) {
+				if r.GetE() == nil || r.GetE().GetError() != "" {
+					t.Fatalf("create audit schema: %s", asJSON(r))
+				}
+			}
+
+			er := executeRequestFromStrings([]string{
+				`INSERT INTO ft(body) VALUES ('apple')`,
+				`INSERT INTO audit(source) VALUES ('statement')`,
+			}, false, true)
+			er.Request.PinRandom = true
+			er.Request.RandomSeed = []byte("0123456789abcdef0123456789abcdef")
+
+			var results []*proto.ExecuteQueryResponse
+			var idx uint64
+			var err error
+			if api == "Execute" {
+				results, idx, err = leader.Execute(t.Context(), er)
+			} else {
+				results, _, idx, err = leader.Request(t.Context(), &proto.ExecuteQueryRequest{Request: er.Request})
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, r := range results {
+				if r.GetE() == nil || r.GetE().GetError() != "" {
+					t.Fatalf("execute transaction: %s", asJSON(r))
+				}
+			}
+
+			follower := openStore(t)
+			if err := leader.Join(joinRequest(follower.ID(), follower.Addr(), true)); err != nil {
+				t.Fatal(err)
+			}
+			testPoll(t, func() bool { return follower.DBAppliedIndex() >= idx }, 50*time.Millisecond, 5*time.Second)
+			if leader.numSnapshots.Load() != 0 {
+				t.Fatal("expected follower to replay the transaction from the Raft log")
+			}
+
+			auditFn := func(t *testing.T, s *Store, query string) string {
+				t.Helper()
+				qr := queryRequestFromString(query, false, false, false)
+				qr.Level = proto.ConsistencyLevel_NONE
+				rows, _, _, err := s.Query(t.Context(), qr)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(rows) != 1 || rows[0].Error != "" {
+					t.Fatalf("query audit: %s", asJSON(rows))
+				}
+				return asJSON(rows[0].Values)
+			}
+
+			const query = "SELECT source, r FROM audit ORDER BY source"
+			if l, f := auditFn(t, leader, query), auditFn(t, follower, query); l != f {
+				t.Fatalf("audit rows don't match: leader has %s, follower has %s", l, f)
+			}
+
+			// Both rows are present, and the row written during commit did not
+			// get the value the statement before it got.
+			if got, want := auditFn(t, leader, "SELECT COUNT(*), COUNT(DISTINCT r) FROM audit"), `[[2,2]]`; got != want {
+				t.Fatalf("audit on leader: got %s, want %s", got, want)
+			}
+		})
+	}
+}
+
 // Test_MultiNodeNode_CommitIndexes tests that the commit indexes are
 // correctly updated as nodes join and leave the cluster, and as
 // commands are committed through the Raft log.
 func Test_MultiNodeNode_CommitIndexes(t *testing.T) {
-	s0, ln0 := mustNewStore(t)
+	// This test assumes a stable leader and fixed log indexes. Use Raft's
+	// default timeouts so a brief CI stall doesn't trigger an election.
+	newStore := func() (*Store, net.Listener) {
+		s, ln := mustNewStore(t)
+		s.HeartbeatTimeout = 0
+		s.ElectionTimeout = 0
+		s.LeaderLeaseTimeout = 0
+		return s, ln
+	}
+
+	s0, ln0 := newStore()
 	defer s0.Close(true)
 	defer ln0.Close()
 	if err := s0.Open(); err != nil {
@@ -361,7 +1083,7 @@ func Test_MultiNodeNode_CommitIndexes(t *testing.T) {
 		t.Fatalf("Error waiting for leader: %s", err)
 	}
 
-	s1, ln1 := mustNewStore(t)
+	s1, ln1 := newStore()
 	defer ln1.Close()
 	if err := s1.Open(); err != nil {
 		t.Fatalf("failed to open single-node store: %s", err.Error())
@@ -396,7 +1118,7 @@ func Test_MultiNodeNode_CommitIndexes(t *testing.T) {
 
 	// Join another node to the cluster, which will result in Raft cluster
 	// config commands through the log, but no FSM commands.
-	s2, ln2 := mustNewStore(t)
+	s2, ln2 := newStore()
 	defer ln2.Close()
 	if err := s2.Open(); err != nil {
 		t.Fatalf("failed to open single-node store: %s", err.Error())
@@ -744,7 +1466,17 @@ func Test_MultiNodeSnapshot_BlockedSnapshot(t *testing.T) {
 }
 
 func Test_MultiNodeDBAppliedIndex(t *testing.T) {
-	s0, ln0 := mustNewStore(t)
+	// This test expects s0 to stay leader throughout. Use Raft's default
+	// timeouts so a brief CI stall doesn't trigger an election.
+	newStore := func() (*Store, net.Listener) {
+		s, ln := mustNewStore(t)
+		s.HeartbeatTimeout = 0
+		s.ElectionTimeout = 0
+		s.LeaderLeaseTimeout = 0
+		return s, ln
+	}
+
+	s0, ln0 := newStore()
 	defer ln0.Close()
 	if err := s0.Open(); err != nil {
 		t.Fatalf("failed to open single-node store: %s", err.Error())
@@ -758,7 +1490,7 @@ func Test_MultiNodeDBAppliedIndex(t *testing.T) {
 	}
 
 	// Join a second node to the first.
-	s1, ln1 := mustNewStore(t)
+	s1, ln1 := newStore()
 	defer ln1.Close()
 	if err := s1.Open(); err != nil {
 		t.Fatalf("failed to open single-node store: %s", err.Error())
@@ -798,7 +1530,7 @@ func Test_MultiNodeDBAppliedIndex(t *testing.T) {
 
 	// Create a third node, make sure it joins the cluster, and check that the DBAppliedIndex
 	// is correct.
-	s2, ln2 := mustNewStore(t)
+	s2, ln2 := newStore()
 	defer ln2.Close()
 	if err := s2.Open(); err != nil {
 		t.Fatalf("failed to open single-node store: %s", err.Error())
@@ -823,7 +1555,7 @@ func Test_MultiNodeDBAppliedIndex(t *testing.T) {
 	if err := s0.Snapshot(1); err != nil {
 		t.Fatalf("failed to snapshot single-node store: %s", err.Error())
 	}
-	s3, ln3 := mustNewStore(t)
+	s3, ln3 := newStore()
 	defer ln3.Close()
 	if err := s3.Open(); err != nil {
 		t.Fatalf("failed to open single-node store: %s", err.Error())
@@ -946,6 +1678,8 @@ func Test_MultiNodeJoinRemove(t *testing.T) {
 func Test_MultiNodeStepdown(t *testing.T) {
 	s0, ln0 := mustNewStore(t)
 	defer ln0.Close()
+	// Raft uses the outgoing leader's election timeout as the transfer deadline.
+	s0.ElectionTimeout = 10 * time.Second
 	if err := s0.Open(); err != nil {
 		t.Fatalf("failed to open single-node store: %s", err.Error())
 	}
@@ -2411,4 +3145,74 @@ func Test_MultiNodeRequest_AutoLevel(t *testing.T) {
 	if _, _, _, err := s1.Request(context.Background(), eqr); !errors.Is(err, ErrNotLeader) {
 		t.Fatalf("expected ErrNotLeader for AUTO request on follower, got: %v", err)
 	}
+}
+
+// Disable the timers so each test controls when maintenance runs.
+func openMaintenanceTestStore(t *testing.T) *Store {
+	t.Helper()
+	s, ln := mustNewStore(t)
+	t.Cleanup(func() { ln.Close() })
+	s.AutoOptimizeInterval = 0
+	s.AutoVacInterval = 0
+	if err := s.Open(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { s.Close(true) })
+	return s
+}
+
+func newMaintenanceTestLeader(t *testing.T) *Store {
+	t.Helper()
+	leader := openMaintenanceTestStore(t)
+	if err := leader.Bootstrap(NewServer(leader.ID(), leader.Addr(), true)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := leader.WaitForLeader(10 * time.Second); err != nil {
+		t.Fatal(err)
+	}
+	return leader
+}
+
+func joinMaintenanceTestFollower(t *testing.T, leader *Store) *Store {
+	t.Helper()
+	follower := openMaintenanceTestStore(t)
+	if err := leader.Join(joinRequest(follower.ID(), follower.Addr(), true)); err != nil {
+		t.Fatal(err)
+	}
+	return follower
+}
+
+// executeTransaction returns the Raft index of the transaction applied on the leader.
+func executeTransaction(t *testing.T, leader *Store, stmts ...string) uint64 {
+	t.Helper()
+	results, idx, err := leader.Execute(t.Context(), executeRequestFromStrings(stmts, false, true))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, r := range results {
+		if r.GetE() == nil || r.GetE().GetError() != "" {
+			t.Fatalf("statement %d failed: %s", i, asJSON(r))
+		}
+	}
+	return idx
+}
+
+// executeAndWait sends a transaction through Raft and waits for both nodes to apply it.
+func executeAndWait(t *testing.T, leader, follower *Store, stmts ...string) {
+	t.Helper()
+	idx := executeTransaction(t, leader, stmts...)
+	testPoll(t, func() bool { return follower.DBAppliedIndex() == idx }, 10*time.Millisecond, 5*time.Second)
+}
+
+// localRows reads the node's own SQLite database, bypassing Store.Query.
+func localRows(t *testing.T, s *Store, query string, want int) string {
+	t.Helper()
+	rows, err := s.db.QueryStringStmt(query)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != 1 || rows[0].Error != "" || len(rows[0].Values) != want {
+		t.Fatalf("%s on node %s: expected %d rows, got %s", query, s.ID(), want, asJSON(rows))
+	}
+	return asJSON(rows[0].Values)
 }

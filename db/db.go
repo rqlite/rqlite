@@ -11,6 +11,7 @@ import (
 	"io"
 	"io/fs"
 	"log"
+	"math"
 	"os"
 	"slices"
 	"strings"
@@ -32,8 +33,7 @@ const (
 	// OptimizeDefault is the PRAGMA optimize mask used for routine optimization.
 	OptimizeDefault = 0xFFFE
 
-	// OptimizeAll is the PRAGMA optimize mask which also runs ANALYZE on all
-	// tables, used the first time a database is optimized.
+	// OptimizeAll asks PRAGMA optimize to consider all tables for ANALYZE.
 	OptimizeAll = 0x10002
 
 	bkDelay               = 50 * time.Millisecond
@@ -89,23 +89,14 @@ var (
 	ErrQueryWrite = errors.New("attempt to change database via query operation")
 )
 
-// CheckpointMode is the mode in which a checkpoint runs. The
-// numbers correspond to the values used in the SQLite PRAGMA
-// wal_checkpoint command simply for clarity and ease of use.
+// CheckpointMode is the mode in which a WAL checkpoint runs.
 type CheckpointMode int
 
 const (
 	// CheckpointRestart instructs the checkpoint to run in restart mode.
-	CheckpointRestart CheckpointMode = 2
+	CheckpointRestart = CheckpointMode(sqlite3.CheckpointRestart)
 	// CheckpointTruncate instructs the checkpoint to run in truncate mode.
-	CheckpointTruncate CheckpointMode = 3
-)
-
-var (
-	checkpointPRAGMAs = map[CheckpointMode]string{
-		CheckpointRestart:  "PRAGMA wal_checkpoint(RESTART)",
-		CheckpointTruncate: "PRAGMA wal_checkpoint(TRUNCATE)",
-	}
+	CheckpointTruncate = CheckpointMode(sqlite3.CheckpointTruncate)
 )
 
 // IntegrityCheckMode selects between PRAGMA quick_check and PRAGMA integrity_check.
@@ -203,13 +194,17 @@ type Config struct {
 }
 
 // NewConfig returns a configuration which opens the writer and the readers
-// with the same connection policy, except that the readers cannot attach
-// other database files.
+// with the same connection policy, with two exceptions. The readers cannot
+// attach other database files, and only the writer has random functions
+// which can be seeded.
 func NewConfig(cfg ConnConfig, wal bool) *Config {
+	writerCfg := cfg
+	writerCfg.SeededRandom = true
 	readerCfg := cfg
 	readerCfg.DisableAttach = true
+	readerCfg.SeededRandom = false
 	return &Config{
-		Writer:  cfg,
+		Writer:  writerCfg,
 		Readers: readerCfg,
 		WAL:     wal,
 	}
@@ -253,7 +248,7 @@ type PoolStats struct {
 
 // CheckpointMeta contains metadata about a WAL checkpoint operation.
 type CheckpointMeta struct {
-	// Code is the return code for the operation. Zero if successful.
+	// Code is zero on success or one if the checkpoint was busy.
 	Code int
 
 	// Pages is the total number of frames in the WAL.
@@ -670,6 +665,26 @@ func (db *DB) Optimize() error {
 // OptimizeWithMask runs a PRAGMA OPTIMIZE on the database, using the given mask.
 func (db *DB) OptimizeWithMask(mask int) error {
 	return db.execOnWriter(fmt.Sprintf("PRAGMA optimize=0x%x", mask))
+}
+
+// AnalyzeStatements returns the validated ANALYZE statements SQLite recommends
+// for the main database, preceded by PRAGMA analysis_limit=N on nonempty batches.
+// A limit of zero requests a full analysis. Execute the returned statements in
+// order on the same write connection. This method executes none of them.
+func (db *DB) AnalyzeStatements(limit int) ([]string, error) {
+	// SQLite ignores negative limits and uses only the low 31 bits otherwise.
+	if limit < 0 || limit > math.MaxInt32 {
+		return nil, fmt.Errorf("invalid analysis limit: %d", limit)
+	}
+	// Even in debug mode, SQLite starts a write transaction when it
+	// considers more than one table.
+	ctx := context.Background()
+	conn, err := db.AcquireWriter(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+	return conn.analyzeStatements(ctx, limit)
 }
 
 // Vacuum runs a VACUUM on the database.
@@ -1387,12 +1402,20 @@ func normalizeRowParameters(row []any, types []string) ([]*command.Parameter, er
 		case time.Time:
 			rfc3339, err := val.MarshalText()
 			if err != nil {
-				return nil, err
-			}
-			values[i] = &command.Parameter{
-				Value: &command.Parameter_S{
-					S: string(rfc3339),
-				},
+				// A time can't be formatted if its year is outside 0-9999.
+				// The driver only returns such a time for an integer it read
+				// as Unix seconds, so return that integer, as it was stored.
+				values[i] = &command.Parameter{
+					Value: &command.Parameter_I{
+						I: val.Unix(),
+					},
+				}
+			} else {
+				values[i] = &command.Parameter{
+					Value: &command.Parameter_S{
+						S: string(rfc3339),
+					},
+				}
 			}
 		case nil:
 			continue

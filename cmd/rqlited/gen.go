@@ -1,8 +1,8 @@
 //go:generate flagforge -o config_flags.go flags.toml
 
 // The configuration guide at https://rqlite.io/docs/guides/config/ is generated
-// from flags.toml as well, grouped by the section key on each flag. It is not a
-// go:generate directive because the output lands in a different repository,
+// from flags.toml as well, grouped by the section key on each flag. It is not
+// a go:generate directive because the output lands in a different repository,
 // which may be checked out anywhere. To regenerate it:
 //
 //	flagforge -f html -header config_doc_header.md \

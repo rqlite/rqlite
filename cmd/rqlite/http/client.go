@@ -8,7 +8,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"strings"
+	"time"
 )
 
 // ErrNoAvailableHost indicates that the client could not find an available host to send the request to.
@@ -47,9 +47,9 @@ type Client struct {
 	hosts  []string
 	Prefix string
 
-	// creds stores the http basic authentication username and password
-	creds  string
-	logger *log.Logger
+	username string
+	password string
+	logger   *log.Logger
 
 	// currentHost keeps track of the last available host
 	currentHost int
@@ -98,9 +98,11 @@ func WithLogger(logger *log.Logger) ConfigFunc {
 }
 
 // WithBasicAuth adds basic authentication behaviour to the client's request.
-func WithBasicAuth(creds string) ConfigFunc {
+// An empty username disables basic authentication.
+func WithBasicAuth(username, password string) ConfigFunc {
 	return func(client *Client) {
-		client.creds = creds
+		client.username = username
+		client.password = password
 	}
 }
 
@@ -111,12 +113,42 @@ func WithBasicAuth(creds string) ConfigFunc {
 // whole-request deadline is inappropriate; liveness is instead governed by the
 // Transport's connection-level timeouts. The receiver is left unmodified.
 func (c *Client) WithoutTimeout() *Client {
+	return c.withTimeout(0)
+}
+
+// WithMinTimeout returns a shallow copy of the Client whose overall request
+// timeout is at least d. A Client with a longer timeout, or with no timeout
+// at all, keeps what it has. It is intended for requests which are expected
+// to take longer than most (e.g. backup and dump), but which should still be
+// bounded. The receiver is left unmodified.
+func (c *Client) WithMinTimeout(d time.Duration) *Client {
+	if c.Timeout == 0 || c.Timeout >= d {
+		return c.withTimeout(c.Timeout)
+	}
+	return c.withTimeout(d)
+}
+
+// withTimeout returns a shallow copy of the Client whose underlying
+// http.Client has the given overall request timeout.
+func (c *Client) withTimeout(d time.Duration) *Client {
 	httpClient := *c.Client
-	httpClient.Timeout = 0
+	httpClient.Timeout = d
 
 	clientCopy := *c
 	clientCopy.Client = &httpClient
 	return &clientCopy
+}
+
+// Scheme returns the scheme, "http" or "https", the client uses to talk to
+// its hosts.
+func (c *Client) Scheme() string {
+	return c.scheme
+}
+
+// Host returns the address, in host:port form, of the host the client is
+// currently using. It changes when the client fails over to another host.
+func (c *Client) Host() string {
+	return c.hosts[c.currentHost]
 }
 
 // GetDirect sends a GET request to the exact URL provided, with authentication
@@ -127,9 +159,7 @@ func (c *Client) GetDirect(u string) (resp *http.Response, err error) {
 	if err != nil {
 		return nil, err
 	}
-	if err := c.setBasicAuth(req); err != nil {
-		return nil, err
-	}
+	c.setBasicAuth(req)
 	return c.Client.Do(req)
 }
 
@@ -224,10 +254,7 @@ func (c *Client) requestFollowRedirect(method string, urlStr string, body io.Rea
 			return nil, err
 		}
 		maps.Copy(req.Header, headers)
-		err = c.setBasicAuth(req)
-		if err != nil {
-			return nil, err
-		}
+		c.setBasicAuth(req)
 
 		resp, err := c.Client.Do(req)
 		if err != nil {
@@ -253,14 +280,8 @@ func (c *Client) requestFollowRedirect(method string, urlStr string, body io.Rea
 	}
 }
 
-func (c *Client) setBasicAuth(req *http.Request) error {
-	if c.creds == "" {
-		return nil
+func (c *Client) setBasicAuth(req *http.Request) {
+	if c.username != "" {
+		req.SetBasicAuth(c.username, c.password)
 	}
-	creds := strings.Split(c.creds, ":")
-	if len(creds) != 2 {
-		return fmt.Errorf("invalid Basic Auth credential format")
-	}
-	req.SetBasicAuth(creds[0], creds[1])
-	return nil
 }

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"time"
 
 	command "github.com/rqlite/rqlite/v10/command/proto"
 	"github.com/rqlite/rqlite/v10/db"
@@ -25,7 +26,8 @@ var (
 )
 
 // ParseRequest generates a set of Statements by decoding the data read
-// from the given io.Reader.
+// from the given io.Reader. Each Statement is stamped with the time on this
+// node at the moment it is generated.
 func ParseRequest(r io.Reader) ([]*command.Statement, error) {
 	if r == nil {
 		return nil, ErrNoStatements
@@ -61,7 +63,7 @@ func ParseRequest(r io.Reader) ([]*command.Statement, error) {
 		s, ok := t.(string)
 		if ok {
 			// Simple string statement.
-			stmts = append(stmts, &command.Statement{Sql: s})
+			stmts = append(stmts, newStatement(s))
 		} else if t == json.Delim('[') {
 			// It's parameterized. We need to parse the array of objects, the
 			// first of which is the SQL string, and the rest are the parameters.
@@ -92,7 +94,7 @@ func ParseRequest(r io.Reader) ([]*command.Statement, error) {
 				return nil, ErrInvalidRequest
 			}
 
-			stmt := &command.Statement{Sql: sql}
+			stmt := newStatement(sql)
 			if len(items) == 1 {
 				stmts = append(stmts, stmt)
 				continue
@@ -143,6 +145,15 @@ func ParseRequest(r io.Reader) ([]*command.Statement, error) {
 	}
 
 	return stmts, nil
+}
+
+// newStatement returns a Statement for the given SQL, stamped with the
+// current time on this node.
+func newStatement(sql string) *command.Statement {
+	return &command.Statement{
+		Sql:       sql,
+		Timestamp: &command.Timestamp{UnixNano: time.Now().UnixNano()},
+	}
 }
 
 func makeParameter(name string, i any) (*command.Parameter, error) {

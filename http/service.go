@@ -5,6 +5,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/tls"
 	"encoding/json"
 	"errors"
@@ -57,6 +58,9 @@ type Store interface {
 
 	// Stats returns stats on the Store.
 	Stats() (map[string]any, error)
+
+	// Optimize updates query planner statistics through Raft and returns the number of tables analyzed.
+	Optimize(limit int64) (int, error)
 
 	// Snapshot triggers a Raft Snapshot and Log Truncation.
 	Snapshot(n uint64) error
@@ -190,6 +194,7 @@ const (
 	numLoad                           = "loads"
 	numBoot                           = "boot"
 	numSnapshots                      = "user_snapshots"
+	numOptimizes                      = "user_optimizes"
 	numReaps                          = "user_reaps"
 	numSQLAnalyze                     = "sql_analyze"
 	numAuthOK                         = "auth_ok"
@@ -204,6 +209,11 @@ const (
 
 	// Default timeout for linearizable reads.
 	defaultLinearTimeout = 10 * time.Second
+
+	// seedLength is the length in bytes of the seed a Request carries for
+	// the random values generated while it is executed. The values are
+	// generated from the seed using ChaCha20, which takes a 32-byte key.
+	seedLength = 32
 
 	// VersionHTTPHeader is the HTTP header key for the version.
 	VersionHTTPHeader = "X-RQLITE-VERSION"
@@ -264,6 +274,7 @@ func ResetStats() {
 	stats.Add(numLoad, 0)
 	stats.Add(numBoot, 0)
 	stats.Add(numSnapshots, 0)
+	stats.Add(numOptimizes, 0)
 	stats.Add(numReaps, 0)
 	stats.Add(numSQLAnalyze, 0)
 	stats.Add(numAuthOK, 0)
@@ -501,6 +512,9 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case strings.HasPrefix(r.URL.Path, "/db/load"):
 		stats.Add(numLoad, 1)
 		s.handleLoad(w, r, params)
+	case r.URL.Path == "/db/optimize":
+		stats.Add(numOptimizes, 1)
+		s.handleOptimize(w, r, params)
 	case strings.HasPrefix(r.URL.Path, "/db/sql"):
 		stats.Add(numSQLAnalyze, 1)
 		s.handleSQLAnalyze(w, r, params)
@@ -927,8 +941,16 @@ func (s *Service) handleLoad(w http.ResponseWriter, r *http.Request, qp QueryPar
 	} else {
 		// No JSON structure expected for this API, just a bunch of SQL statements.
 		queries := []string{string(b)}
+		seed, err := newSeed()
+		if err != nil {
+			http.Error(w, fmt.Sprintf("random seed generation: %s", err.Error()), http.StatusInternalServerError)
+			return
+		}
 		er := executeRequestFromStrings(queries, qp.Timings(), false)
 		er.Request.RollbackOnError = true
+		er.Request.PinTime = !qp.NoRewriteTime()
+		er.Request.RandomSeed = seed
+		er.Request.PinRandom = !qp.NoRewriteRandom()
 
 		response, _, addr, resultsErr := s.proxy.Execute(r.Context(), er, makeCredentials(r),
 			qp.Timeout(defaultTimeout), qp.Retries(0), qp.Redirect())
@@ -975,6 +997,39 @@ func (s *Service) handleBoot(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusServiceUnavailable)
 		return
+	}
+}
+
+// handleOptimize asks the leader to update SQLite's query planner statistics.
+func (s *Service) handleOptimize(w http.ResponseWriter, r *http.Request, qp QueryParams) {
+	if !s.CheckRequestPerm(r, auth.PermOptimize) {
+		w.WriteHeader(http.StatusUnauthorized)
+		return
+	}
+	if r.Method != http.MethodPost {
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return
+	}
+
+	n, err := s.store.Optimize(qp.Limit(store.DefaultAnalyzeLimit))
+	if err != nil {
+		if errors.Is(err, store.ErrNotLeader) && s.DoRedirect(w, r, qp) {
+			return
+		}
+		status := http.StatusInternalServerError
+		switch {
+		case errors.Is(err, store.ErrInvalidAnalyzeLimit):
+			status = http.StatusBadRequest
+		case errors.Is(err, store.ErrNotLeader), errors.Is(err, store.ErrNotReady), errors.Is(err, store.ErrNotOpen):
+			status = http.StatusServiceUnavailable
+		}
+		http.Error(w, err.Error(), status)
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	if err := json.NewEncoder(w).Encode(map[string]int{"tables_optimized": n}); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
 	}
 }
 
@@ -1489,7 +1544,10 @@ func (s *Service) queuedExecute(w http.ResponseWriter, r *http.Request, qp Query
 		}
 	}
 	if !qp.NoParse() {
-		if err := sql.Process(stmts, !qp.NoRewriteRandom(), !qp.NoRewriteTime()); err != nil {
+		// Neither time nor random functions are rewritten, as queued
+		// statements are always executed with the time they carry, and with
+		// the seed of the request they end up in.
+		if err := sql.Process(stmts, false, false); err != nil {
 			http.Error(w, fmt.Sprintf("SQL rewrite: %s", err.Error()), http.StatusInternalServerError)
 			return
 		}
@@ -1539,11 +1597,7 @@ func (s *Service) execute(w http.ResponseWriter, r *http.Request, qp QueryParams
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		stmts = []*proto.Statement{
-			{
-				Sql: string(body),
-			},
-		}
+		stmts = []*proto.Statement{newStatement(string(body))}
 	} else {
 		stmts, err = ParseRequest(r.Body)
 		if err != nil {
@@ -1553,10 +1607,19 @@ func (s *Service) execute(w http.ResponseWriter, r *http.Request, qp QueryParams
 	}
 	stats.Add(numExecuteStmtsRx, int64(len(stmts)))
 	if !qp.NoParse() {
-		if err := sql.Process(stmts, !qp.NoRewriteRandom(), !qp.NoRewriteTime()); err != nil {
+		// Neither time nor random functions are rewritten. The request
+		// instead asks for each statement to be executed with the time it
+		// carries, and for its seed to be used.
+		if err := sql.Process(stmts, false, false); err != nil {
 			http.Error(w, fmt.Sprintf("SQL rewrite: %s", err.Error()), http.StatusInternalServerError)
 			return
 		}
+	}
+
+	seed, err := newSeed()
+	if err != nil {
+		http.Error(w, fmt.Sprintf("random seed generation: %s", err.Error()), http.StatusInternalServerError)
+		return
 	}
 
 	// No database timeout is set, even if one was requested. Every node must
@@ -1566,6 +1629,9 @@ func (s *Service) execute(w http.ResponseWriter, r *http.Request, qp QueryParams
 		Request: &proto.Request{
 			Transaction: qp.Tx(),
 			Statements:  stmts,
+			PinTime:     !qp.NoRewriteTime(),
+			RandomSeed:  seed,
+			PinRandom:   !qp.NoRewriteRandom(),
 		},
 		Timings: qp.Timings(),
 	}
@@ -1717,7 +1783,10 @@ func (s *Service) handleRequest(w http.ResponseWriter, r *http.Request, qp Query
 	stats.Add(numRequestStmtsRx, int64(len(stmts)))
 
 	if !qp.NoParse() {
-		if err := sql.Process(stmts, !qp.NoRewriteRandom(), !qp.NoRewriteTime()); err != nil {
+		// Neither time nor random functions are rewritten. The request
+		// instead asks for each statement to be executed with the time it
+		// carries, and for its seed to be used.
+		if err := sql.Process(stmts, false, false); err != nil {
 			http.Error(w, fmt.Sprintf("SQL rewrite: %s", err.Error()), http.StatusInternalServerError)
 			return
 		}
@@ -1728,12 +1797,20 @@ func (s *Service) handleRequest(w http.ResponseWriter, r *http.Request, qp Query
 	resp.Results.BlobsAsArrays = qp.BlobArray()
 	resp.Results.Errors = qp.Errors()
 
+	seed, err := newSeed()
+	if err != nil {
+		http.Error(w, fmt.Sprintf("random seed generation: %s", err.Error()), http.StatusInternalServerError)
+		return
+	}
 	eqr := &proto.ExecuteQueryRequest{
 		Request: &proto.Request{
 			Transaction:    qp.Tx(),
 			Statements:     stmts,
 			DbTimeout:      int64(qp.DBTimeout(0)),
 			QualifyColumns: qp.QualifyColumns(),
+			PinTime:        !qp.NoRewriteTime(),
+			RandomSeed:     seed,
+			PinRandom:      !qp.NoRewriteRandom(),
 		},
 		Timings:             qp.Timings(),
 		Level:               qp.Level(),
@@ -1953,10 +2030,17 @@ func (s *Service) runQueue() {
 		case <-s.closeCh:
 			return
 		case req := <-s.stmtQueue.C:
+			seed, seedErr := newSeed()
+			if seedErr != nil {
+				s.logger.Fatalf("failed to generate random seed: %s", seedErr)
+			}
 			er := &proto.ExecuteRequest{
 				Request: &proto.Request{
 					Statements:  req.Objects,
 					Transaction: s.DefaultQueueTx,
+					PinTime:     true,
+					RandomSeed:  seed,
+					PinRandom:   true,
 				},
 			}
 			stats.Add(numQueuedExecutionsStmtsRx, int64(len(req.Objects)))
@@ -2173,10 +2257,7 @@ func kubernetesHint() bool {
 func executeRequestFromStrings(s []string, timings, tx bool) *proto.ExecuteRequest {
 	stmts := make([]*proto.Statement, len(s))
 	for i := range s {
-		stmts[i] = &proto.Statement{
-			Sql: s[i],
-		}
-
+		stmts[i] = newStatement(s[i])
 	}
 	return &proto.ExecuteRequest{
 		Request: &proto.Request{
@@ -2185,6 +2266,16 @@ func executeRequestFromStrings(s []string, timings, tx bool) *proto.ExecuteReque
 		},
 		Timings: timings,
 	}
+}
+
+// newSeed returns a seed for the random values generated while one Request
+// is executed.
+func newSeed() ([]byte, error) {
+	seed := make([]byte, seedLength)
+	if _, err := rand.Read(seed); err != nil {
+		return nil, err
+	}
+	return seed, nil
 }
 
 func makeCredentials(r *http.Request) *clstrPB.Credentials {

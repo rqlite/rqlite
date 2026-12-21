@@ -5,14 +5,22 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net/http"
 	"net/url"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/mkideal/cli"
 	httpcl "github.com/rqlite/rqlite/v10/cmd/rqlite/http"
+	"github.com/rqlite/rqlite/v10/internal/fsutil"
 )
+
+// backupTimeout is the minimum time allowed for a backup or dump to complete.
+// Receiving a whole database can take far longer than a normal request, so
+// these requests get at least this long, even if the HTTP timeout is shorter.
+const backupTimeout = 120 * time.Second
 
 type restoreResponse struct {
 	Results []*Result `json:"results"`
@@ -31,14 +39,8 @@ type statusResponse struct {
 }
 
 func backup(ctx *cli.Context, client *httpcl.Client, filename string) error {
-	fd, err := os.OpenFile(filename, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644)
-	if err != nil {
-		return err
-	}
-	defer fd.Close()
-
 	u := fmt.Sprintf("%sdb/backup", client.Prefix)
-	resp, err := client.Get(u)
+	resp, err := client.WithMinTimeout(backupTimeout).Get(u)
 	if err != nil {
 		return err
 	}
@@ -51,7 +53,7 @@ func backup(ctx *cli.Context, client *httpcl.Client, filename string) error {
 		return fmt.Errorf("server responded with: %s", resp.Status)
 	}
 
-	if _, err := io.Copy(fd, resp.Body); err != nil {
+	if err := writeFileAtomic(filename, resp.Body); err != nil {
 		return err
 	}
 
@@ -60,12 +62,6 @@ func backup(ctx *cli.Context, client *httpcl.Client, filename string) error {
 }
 
 func dump(ctx *cli.Context, client *httpcl.Client, filename string, tables []string) error {
-	fd, err := os.OpenFile(filename, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0644)
-	if err != nil {
-		return err
-	}
-	defer fd.Close()
-
 	queryStr := url.Values{}
 	queryStr.Set("fmt", "sql")
 	if len(tables) > 0 {
@@ -73,7 +69,7 @@ func dump(ctx *cli.Context, client *httpcl.Client, filename string, tables []str
 	}
 	u := fmt.Sprintf("%sdb/backup?%s", client.Prefix, queryStr.Encode())
 
-	resp, err := client.Get(u)
+	resp, err := client.WithMinTimeout(backupTimeout).Get(u)
 	if err != nil {
 		return err
 	}
@@ -86,12 +82,50 @@ func dump(ctx *cli.Context, client *httpcl.Client, filename string, tables []str
 		return fmt.Errorf("server responded with: %s", resp.Status)
 	}
 
-	if _, err := io.Copy(fd, resp.Body); err != nil {
+	if err := writeFileAtomic(filename, resp.Body); err != nil {
 		return err
 	}
 
 	ctx.String("SQL text file written successfully\n")
 	return nil
+}
+
+// writeFileAtomic streams r to a temporary file in the same directory as
+// filename, and moves the temporary file over filename only once all of r
+// has been written and synced to disk. If anything fails before then any
+// existing file at filename is left untouched, and the temporary file is
+// removed.
+func writeFileAtomic(filename string, r io.Reader) (retErr error) {
+	tmpPath := fmt.Sprintf("%s.tmp-%d", filename, rand.Uint64())
+	fd, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0644)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if retErr != nil {
+			fd.Close()
+			fsutil.Remove(tmpPath)
+		}
+	}()
+
+	// Moving the temporary file into place replaces any existing file, so
+	// carry over the permissions of the file being replaced.
+	if fi, err := os.Stat(filename); err == nil {
+		if err := fd.Chmod(fi.Mode().Perm()); err != nil {
+			return err
+		}
+	}
+
+	if _, err := io.Copy(fd, r); err != nil {
+		return err
+	}
+	if err := fd.Sync(); err != nil {
+		return err
+	}
+	if err := fd.Close(); err != nil {
+		return err
+	}
+	return fsutil.Rename(tmpPath, filename)
 }
 
 func validSQLiteFile(path string) bool {

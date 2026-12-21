@@ -36,6 +36,11 @@ func Test_IsDisallowedPragmas(t *testing.T) {
 		"PRAGMA schema.journal_mode=",
 		"PRAGMA main.journal_mode=",
 
+		"PRAGMA optimize",
+		"PRAGMA optimize(0x1002)",
+		"PRAGMA optimize = 0x1002",
+		"PRAGMA main.optimize = 0x1002",
+
 		"PRAGMA wal_autocheckpoint=1",
 		"PRAGMA wal_autocheckpoint = 1000",
 		"PRAGMA  wal_autocheckpoint=",
@@ -317,6 +322,7 @@ func Test_ValidateExtension(t *testing.T) {
 func Test_MakeDSN(t *testing.T) {
 	tests := []struct {
 		path       string
+		vfs        string
 		readOnly   bool
 		fkEnabled  bool
 		walEnabled bool
@@ -328,8 +334,9 @@ func Test_MakeDSN(t *testing.T) {
 		},
 		{
 			path:     "foo.db",
+			vfs:      "clock",
 			readOnly: true,
-			want:     "file:foo.db?_fk=false&_journal=DELETE&_query_only=true&_sync=0&mode=ro",
+			want:     "file:foo.db?_fk=false&_journal=DELETE&_query_only=true&_sync=0&mode=ro&vfs=clock",
 		},
 		{
 			path:       "foo.db",
@@ -346,7 +353,7 @@ func Test_MakeDSN(t *testing.T) {
 	}
 
 	for _, test := range tests {
-		got := MakeDSN(test.path, test.readOnly, test.fkEnabled, test.walEnabled)
+		got := MakeDSN(test.path, test.vfs, test.readOnly, test.fkEnabled, test.walEnabled)
 		if test.want != got {
 			t.Fatalf("expected %s, got %s", test.want, got)
 		}

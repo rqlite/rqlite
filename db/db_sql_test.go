@@ -46,6 +46,40 @@ func Test_TableCreation(t *testing.T) {
 	testQ()
 }
 
+// Test_TableCreation_Inserts_DDL tests that data-decription commands following
+// INSERTS (or any other DML statement) don't get the "rows affected" count due
+// to the INSERTS.
+// See https://github.com/rqlite/rqlite/issues/3127
+func Test_TableCreation_Inserts_DDL(t *testing.T) {
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
+	defer db.Close()
+
+	r, err := db.ExecuteStringStmt("CREATE TABLE foo (id INTEGER PRIMARY KEY, n INTEGER)")
+	if err != nil {
+		t.Fatalf("failed to create table: %s", err.Error())
+	}
+	if exp, got := `[{}]`, asJSON(r); exp != got {
+		t.Fatalf("unexpected results for query, expected %s, got %s", exp, got)
+	}
+
+	res, err := db.ExecuteStringStmt(`INSERT INTO foo(n) VALUES(1),(2),(3),(4),(5),(6)`)
+	if err != nil {
+		t.Fatalf("error executing insertion into table: %s", err.Error())
+	}
+	if exp, got := `[{"last_insert_id":6,"rows_affected":6}]`, asJSON(res); exp != got {
+		t.Fatalf("unexpected results for query, expected %s, got %s", exp, got)
+	}
+
+	res, err = db.ExecuteStringStmt(`CREATE TABLE bar (id INTEGER)`)
+	if err != nil {
+		t.Fatalf("error executing insertion into table: %s", err.Error())
+	}
+	if exp, got := `[{}]`, asJSON(res); exp != got {
+		t.Fatalf("unexpected results for query, expected %s, got %s", exp, got)
+	}
+
+}
+
 // Test_TableCreationFK ensures foreign key constraints work
 func Test_TableCreationFK(t *testing.T) {
 	createTableFoo := "CREATE TABLE foo (id INTEGER NOT NULL PRIMARY KEY, name TEXT)"
@@ -529,6 +563,22 @@ func Test_DB_SQLiteTimeTypes(t *testing.T) {
 	if exp, got := `[{"columns":["d","ts","dt"],"types":["date","timestamp","datetime"],"values":[["2004-02-14T00:00:00Z","2004-02-14T07:15:00Z","2021-10-22T19:39:32.016087Z"]]}]`, asJSON(r); exp != got {
 		t.Fatalf("unexpected results for query, expected %s, got %s", exp, got)
 	}
+
+	// Integers are read as Unix timestamps. The third is a time in 1985 in
+	// milliseconds, which is read as seconds, giving a year past 9999. It
+	// can't be formatted as a time so is returned as the integer stored.
+	_, err = db.ExecuteStringStmt(`INSERT INTO foo(d, ts, dt) VALUES(1005436800, 1005436800000, 487641600000)`)
+	if err != nil {
+		t.Fatalf("failed to insert record: %s", err.Error())
+	}
+
+	r, err = db.QueryStringStmt("SELECT d, ts, dt FROM foo")
+	if err != nil {
+		t.Fatalf("failed to query table: %s", err.Error())
+	}
+	if exp, got := `[{"columns":["d","ts","dt"],"types":["date","timestamp","datetime"],"values":[["2004-02-14T00:00:00Z","2004-02-14T07:15:00Z","2021-10-22T19:39:32.016087Z"],["2001-11-11T00:00:00Z","2001-11-11T00:00:00Z",487641600000]]}]`, asJSON(r); exp != got {
+		t.Fatalf("unexpected results for query, expected %s, got %s", exp, got)
+	}
 }
 
 func Test_DB_SQLiteRandomBlob(t *testing.T) {
@@ -665,6 +715,18 @@ func Test_DB_EmptyStatements(t *testing.T) {
 	_, err = db.ExecuteStringStmt(";")
 	if err != nil {
 		t.Fatalf("failed to execute empty statement with semicolon: %s", err.Error())
+	}
+
+	// An attempt to begin another transaction on the writer would fail.
+	mustExecute(db, "BEGIN")
+	defer mustExecute(db, "ROLLBACK")
+	for _, run := range []func(*command.Request, bool) ([]*command.ExecuteQueryResponse, error){db.Execute, db.Request} {
+		for _, stmts := range [][]*command.Statement{nil, {{Sql: ""}}} {
+			rows, err := run(&command.Request{Transaction: true, Statements: stmts}, false)
+			if err != nil || len(rows) != 0 {
+				t.Fatalf("empty transaction: got %v, %v", rows, err)
+			}
+		}
 	}
 }
 

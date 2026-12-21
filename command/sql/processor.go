@@ -156,18 +156,18 @@ func containsCall(stmt, name string) bool {
 	}
 }
 
-// ContainsReturning returns true if the statement contains a RETURNING clause.
+// ContainsReturning returns true if the statement might contain a RETURNING clause.
 // The function performs a lower-case comparison so it is up to the caller to
 // ensure the statement is lower-cased.
 func ContainsReturning(stmt string) bool {
-	return strings.Contains(stmt, "returning ")
+	return strings.Contains(stmt, "returning")
 }
 
-// ContainsExplain returns true if the statement contains an EXPLAIN clause.
+// ContainsExplain returns true if the statement might contain an EXPLAIN clause.
 // The function performs a lower-case comparison so it is up to the caller to
 // ensure the statement is lower-cased.
 func ContainsExplain(stmt string) bool {
-	return strings.Contains(stmt, "explain ")
+	return strings.Contains(stmt, "explain")
 }
 
 // Rewriter rewrites SQL statements.

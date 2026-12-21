@@ -20,6 +20,7 @@ import (
 	"github.com/rqlite/rqlite/v10/auth"
 	"github.com/rqlite/rqlite/v10/cluster/proto"
 	command "github.com/rqlite/rqlite/v10/command/proto"
+	"github.com/rqlite/rqlite/v10/internal/rsum"
 	"github.com/rqlite/rqlite/v10/internal/rsync"
 	pb "google.golang.org/protobuf/proto"
 )
@@ -694,16 +695,31 @@ func (s *Service) handleConn(conn net.Conn) {
 				return
 			}
 
-			// Tell the client the stream is coming, then stream it. Enable
-			// compressed mode regardless of what the client asked for, so the
-			// client can detect the end of the stream and to save space on
-			// the wire.
-			if err := marshalAndWrite(conn, &proto.CommandBackupResponse{}); err != nil {
+			// Older clients expect only a gzip stream and may reuse the connection.
+			resp := &proto.CommandBackupResponse{
+				Crc32CTrailer:   c.SupportsCrc32CTrailer,
+				CloseConnection: c.SupportsCrc32CTrailer,
+			}
+			if err := marshalAndWrite(conn, resp); err != nil {
 				return
 			}
+			var dst io.Writer = conn
+			var crcW *rsum.CRC32Writer
+			if resp.Crc32CTrailer {
+				crcW = rsum.NewCRC32Writer(conn)
+				dst = crcW
+			}
 			br.Compress = true
-			if _, err := s.db.Backup(context.Background(), br, conn); err != nil {
+			if _, err := s.db.Backup(context.Background(), br, dst); err != nil {
 				s.logger.Printf("failed to stream backup: %s", err.Error())
+				return
+			}
+			// Even a failed backup can produce valid gzip. Only write the
+			// trailer after Backup succeeds, then close to delimit the stream.
+			if crcW != nil {
+				if err := binary.Write(conn, binary.LittleEndian, crcW.Sum32()); err != nil {
+					s.logger.Printf("failed to write backup trailer: %s", err)
+				}
 				return
 			}
 

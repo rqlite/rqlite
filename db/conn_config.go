@@ -69,6 +69,14 @@ type ConnConfig struct {
 
 	// QueryLogger, if non-nil, installs query tracing on every new connection.
 	QueryLogger *querylog.QueryLogger
+
+	// SeededRandom, if true, replaces the SQL functions random() and
+	// randomblob() on every new connection with versions which can be given
+	// a seed. Once seeded, the values they return depend only on the seed,
+	// so every node which runs the same statements with the same seed stores
+	// the same values. Until then they return real random values, as the
+	// functions built into SQLite do.
+	SeededRandom bool
 }
 
 // connector returns a database/sql connector which opens connections to the
@@ -114,7 +122,8 @@ func (c *connector) Driver() driver.Driver {
 
 // buildConnectHook composes a ConnectHook from cfg, chaining all requested
 // connection-level behaviors in order: checkpoint config, attach authorizer,
-// attach limit, busy timeout, foreign keys, query tracing, then hooks.
+// attach limit, busy timeout, foreign keys, query tracing, hooks, then the
+// seeded random functions.
 //
 // This driver unconditionally disables automatic checkpointing, and
 // unconditionally stops a connection attaching a database file.
@@ -191,6 +200,13 @@ func buildConnectHook(cfg *ConnConfig) func(conn *sqlite3.SQLiteConn) error {
 		}
 		if cfg.RollbackHook != nil {
 			conn.RegisterRollbackHook(cfg.RollbackHook)
+		}
+
+		// Seeded random functions.
+		if cfg.SeededRandom {
+			if err := conn.RegisterSeededRandom(); err != nil {
+				return fmt.Errorf("cannot register seeded random functions: %w", err)
+			}
 		}
 
 		return nil

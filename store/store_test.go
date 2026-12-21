@@ -36,6 +36,9 @@ func Test_NonOpenStore(t *testing.T) {
 	if err := s.Stepdown(false, ""); err != ErrNotOpen {
 		t.Fatalf("wrong error received for non-open store: %s", err)
 	}
+	if _, err := s.Optimize(DefaultAnalyzeLimit); err != ErrNotOpen {
+		t.Fatalf("Optimize on unopened store returned %v", err)
+	}
 	if s.IsLeader() {
 		t.Fatalf("store incorrectly marked as leader")
 	}
@@ -738,6 +741,79 @@ func Test_StoreReady(t *testing.T) {
 	testPoll(t, s.Ready, 100*time.Millisecond, 2*time.Second)
 }
 
+// Test_SingleNodeOptimize verifies that a ready leader applies the requested
+// analysis limit and leaves the Raft log alone when no tables need analysis.
+func Test_SingleNodeOptimize(t *testing.T) {
+	s, ln := mustNewStore(t)
+	defer ln.Close()
+	if err := s.Open(); err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close(true)
+	if _, err := s.Optimize(DefaultAnalyzeLimit); err != ErrNotLeader {
+		t.Fatalf("expected ErrNotLeader, got %v", err)
+	}
+
+	ready := make(chan struct{})
+	s.RegisterReadyChannel(ready)
+	if err := s.Bootstrap(NewServer(s.ID(), s.Addr(), true)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.WaitForLeader(10 * time.Second); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Optimize(DefaultAnalyzeLimit); err != ErrNotReady {
+		t.Fatalf("expected ErrNotReady, got %v", err)
+	}
+	close(ready)
+	testPoll(t, s.Ready, 10*time.Millisecond, 2*time.Second)
+	for _, limit := range []int64{-1, 1 << 32} {
+		if _, err := s.Optimize(limit); !errors.Is(err, ErrInvalidAnalyzeLimit) {
+			t.Fatalf("Optimize(%d): expected ErrInvalidAnalyzeLimit, got %v", limit, err)
+		}
+	}
+
+	// Identical keys make the sample size visible in sqlite_stat1.
+	mustExecute(t, s, []string{
+		`CREATE TABLE foo(x INTEGER)`,
+		`CREATE INDEX foo_x ON foo(x)`,
+		`INSERT INTO foo VALUES (1), (1), (1), (1), (1)`,
+	})
+	check := func(limit int64, wantTables int, want string) {
+		t.Helper()
+		n, err := s.Optimize(limit)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n != wantTables {
+			t.Fatalf("Optimize(%d): analyzed %d tables, want %d", limit, n, wantTables)
+		}
+		rows, err := s.db.QueryStringStmt(`SELECT stat FROM sqlite_stat1 WHERE idx='foo_x'`)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := asJSON(rows[0].Values); got != want {
+			t.Fatalf("Optimize(%d): expected %s, got %s", limit, want, asJSON(rows))
+		}
+	}
+	check(1, 1, `[["5 2"]]`)
+
+	// Count each table once, even with two indexes on foo. Zero overrides the previous limit.
+	mustExecute(t, s, []string{
+		`CREATE INDEX foo_x2 ON foo(x)`,
+		`CREATE TABLE bar(x INTEGER UNIQUE)`,
+		`INSERT INTO bar VALUES (1)`,
+	})
+	check(0, 2, `[["5 5"]]`)
+
+	// No tables need analysis now, so the count is zero and the log stays unchanged.
+	idx := s.DBAppliedIndex()
+	check(DefaultAnalyzeLimit, 0, `[["5 5"]]`)
+	if got := s.DBAppliedIndex(); got != idx {
+		t.Fatalf("no-op optimization advanced the database index from %d to %d", idx, got)
+	}
+}
+
 // Test_SingleNodeExecuteQuery tests that a Store correctly responds to a simple
 // Execute and Query request.
 func Test_SingleNodeExecuteQuery(t *testing.T) {
@@ -1328,6 +1404,72 @@ func Test_SingleNodeExecuteQueryQualify(t *testing.T) {
 	}
 	if exp, got := `[[1,"fiona"]]`, asJSON(r[0].Values); exp != got {
 		t.Fatalf("unexpected results for query\nexp: %s\ngot: %s", exp, got)
+	}
+}
+
+func Test_SingleNode_TimeReadRouting(t *testing.T) {
+	s, ln := mustNewStore(t)
+	defer ln.Close()
+	if err := s.Open(); err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close(true)
+	if err := s.Bootstrap(NewServer(s.ID(), s.Addr(), true)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.WaitForLeader(10 * time.Second); err != nil {
+		t.Fatal(err)
+	}
+	ctx := context.Background()
+	// Establish a strong read in this term so linearizable requests do not
+	// need their initial upgrade to strong consistency.
+	prime := queryRequestFromString("SELECT 1", false, false, false)
+	prime.Level = proto.ConsistencyLevel_STRONG
+	if _, _, _, err := s.Query(ctx, prime); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, level := range []proto.ConsistencyLevel{
+		proto.ConsistencyLevel_NONE, proto.ConsistencyLevel_WEAK,
+		proto.ConsistencyLevel_LINEARIZABLE, proto.ConsistencyLevel_STRONG, proto.ConsistencyLevel_AUTO,
+	} {
+		for _, tx := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/tx=%t", level, tx), func(t *testing.T) {
+				const query = "SELECT datetime('now') = '2001-09-09 01:46:40'"
+				stamp := &proto.Timestamp{UnixNano: time.Date(2001, 9, 9, 1, 46, 40, 0, time.UTC).UnixNano()}
+				req := &proto.Request{
+					Transaction: tx,
+					PinTime:     true,
+					Statements:  []*proto.Statement{{Sql: query, Timestamp: stamp}},
+				}
+				// Queries always use a reader, even at strong consistency and
+				// even if an internal caller sets PinTime explicitly.
+				rows, _, _, err := s.Query(ctx, &proto.QueryRequest{Request: req, Level: level, LinearizableTimeout: int64(5 * time.Second)})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if len(rows) != 1 || rows[0].Error != "" || asJSON(rows[0].Values) != `[[0]]` {
+					t.Fatalf("query unexpectedly used pinned time: %v", rows)
+				}
+
+				results, nRW, index, err := s.Request(ctx, &proto.ExecuteQueryRequest{Request: req, Level: level, LinearizableTimeout: int64(5 * time.Second)})
+				if err != nil {
+					t.Fatal(err)
+				}
+				want := `[[0]]`
+				if level == proto.ConsistencyLevel_STRONG {
+					want = `[[1]]`
+					if index == 0 {
+						t.Fatal("strong request did not go through Raft")
+					}
+				} else if index != 0 {
+					t.Fatal("read-only request unexpectedly went through Raft")
+				}
+				if nRW != 0 || len(results) != 1 || results[0].GetQ() == nil || results[0].GetQ().Error != "" || asJSON(results[0].GetQ().Values) != want {
+					t.Fatalf("unexpected request time: got %v, want %s", results, want)
+				}
+			})
+		}
 	}
 }
 
@@ -2486,7 +2628,7 @@ COMMIT;
 	if err != nil {
 		t.Fatalf("failed to start new transaction after SQL error: %s", err.Error())
 	}
-	if asJSON(rer) != `[{"last_insert_id":1}]` {
+	if asJSON(rer) != `[{}]` {
 		t.Fatalf("expected no results after starting new transaction, got %s", asJSON(rer))
 	}
 
@@ -2711,46 +2853,6 @@ func Test_SingleNodeBoot_InvalidFail_WALOK(t *testing.T) {
 	defer f.Close()
 	if _, err := s.ReadFrom(f); err != nil {
 		t.Fatalf("error reading from WAL-enabled SQLite file")
-	}
-}
-
-func Test_OpenStoreSingleNode_OptimizeTimes(t *testing.T) {
-	s0, ln0 := mustNewStore(t)
-	defer s0.Close(true)
-	defer ln0.Close()
-	if err := s0.Open(); err != nil {
-		t.Fatalf("failed to open single-node store: %s", err.Error())
-	}
-	_, err := s0.LastOptimizeTime()
-	if err == nil {
-		t.Fatal("expected error getting last optimize time")
-	}
-	_, err = s0.getKeyTime(baseOptimizeTimeKey)
-	if err == nil {
-		t.Fatal("expected error getting base time")
-	}
-
-	s1, ln1 := mustNewStore(t)
-	s1.AutoOptimizeInterval = time.Hour
-	defer s1.Close(true)
-	defer ln1.Close()
-	if err := s1.Open(); err != nil {
-		t.Fatalf("failed to open single-node store: %s", err.Error())
-	}
-
-	time.Sleep(100 * time.Millisecond)
-	now := time.Now()
-	_, err = s1.LastOptimizeTime()
-	if err == nil {
-		t.Fatal("expected error getting last optimize time")
-	}
-	bt, err := s1.getKeyTime(baseOptimizeTimeKey)
-	if err != nil {
-		t.Fatalf("error getting base time: %s", err.Error())
-	}
-
-	if !bt.Before(now) {
-		t.Fatal("expected last base time to be before now")
 	}
 }
 

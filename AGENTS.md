@@ -98,7 +98,7 @@ Consistency levels: none, weak, linearizable, strong (leader-only reads)
 - **Bulk** - Multiple statements in single request/Raft entry for better throughput
 
 ### Non-deterministic Function Handling
-Functions like `RANDOM()`, `datetime('now')` are rewritten before Raft log storage to ensure identical results across all replicas. Disable with `?norwrandom` or `?norwtime`.
+Writes are stored in the Raft log exactly as received. Each statement carries the time the receiving node got it, and each request carries a random seed. When a node applies the request it sets SQLite's clock to that time and seeds `RANDOM()` and `RANDOMBLOB()` on the write connection, so functions like `RANDOM()` and `datetime('now')` give identical results on all replicas, including in column defaults and triggers. Disable with `?norwrandom` or `?norwtime`. Only `/db/query` at strong consistency still rewrites these functions in the SQL. See `SPECS/PIN_TIME.md` and `SPECS/PIN_RANDOM.md`.
 
 ## Clustering
 
@@ -125,5 +125,7 @@ Functions like `RANDOM()`, `datetime('now')` are rewritten before Raft log stora
 ## Code Style Guidelines
 
 - Always run `go fmt` on modified Go source files
+- In table-driven tests, suffix fields that specify an expected failure or error with `Exp`, as in `failExp bool` and `errExp error`
+- In Go test files (`*_test.go`), place unexported helper functions at the end of the file, after all tests
 - Prefer standard library packages over third-party dependencies
 - If using a third-party package, explain why it's necessary

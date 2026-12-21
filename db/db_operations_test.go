@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rqlite/go-sqlite3"
 	command "github.com/rqlite/rqlite/v10/command/proto"
 	"github.com/rqlite/rqlite/v10/internal/fsutil"
 )
@@ -30,6 +31,68 @@ func Test_OpenNonExistentDatabase(t *testing.T) {
 	// Confirm a file was created.
 	if !fsutil.FileExists(path) {
 		t.Fatalf("database file not created at %s", path)
+	}
+}
+
+// Test_Open_WriterClock tests that the write connection of a database is
+// opened with a clock of its own, which is not seen by its read connections
+// or by any other database, and that the clock is removed when the database
+// is closed.
+func Test_Open_WriterClock(t *testing.T) {
+	db, err := Open(mustTempPath(t), false, true)
+	if err != nil {
+		t.Fatalf("error opening database: %s", err.Error())
+	}
+	defer db.Close()
+	other, err := Open(mustTempPath(t), false, true)
+	if err != nil {
+		t.Fatalf("error opening other database: %s", err.Error())
+	}
+	defer other.Close()
+
+	ctx := context.Background()
+	now := func(acquire func(context.Context) (*Conn, error)) string {
+		t.Helper()
+		conn, err := acquire(ctx)
+		if err != nil {
+			t.Fatalf("failed to acquire connection: %s", err.Error())
+		}
+		defer conn.Close()
+		var s string
+		if err := conn.conn.QueryRowContext(ctx, "SELECT datetime('now')").Scan(&s); err != nil {
+			t.Fatalf("failed to query current time: %s", err.Error())
+		}
+		return s
+	}
+
+	const pinned = "2001-09-09 01:46:40"
+	db.writer.clock.Pin(time.Date(2001, 9, 9, 1, 46, 40, 0, time.UTC))
+	if got := now(db.AcquireWriter); got != pinned {
+		t.Fatalf("write connection does not see the pinned time, got %s", got)
+	}
+	if got := now(db.AcquireReader); got == pinned {
+		t.Fatalf("read connection sees the pinned time")
+	}
+	if got := now(other.AcquireWriter); got == pinned {
+		t.Fatalf("write connection of another database sees the pinned time")
+	}
+	db.writer.clock.Unpin()
+	if got := now(db.AcquireWriter); got == pinned {
+		t.Fatalf("write connection still sees the pinned time after unpin")
+	}
+
+	// Once the database is closed, its clock must be gone. If it is, the name
+	// it was registered under can be registered again.
+	name := db.writer.clock.Name()
+	if err := db.Close(); err != nil {
+		t.Fatalf("failed to close database: %s", err.Error())
+	}
+	clock, err := sqlite3.RegisterClockVFS(name)
+	if err != nil {
+		t.Fatalf("clock still registered after database closed: %s", err.Error())
+	}
+	if err := clock.Unregister(); err != nil {
+		t.Fatalf("failed to unregister clock: %s", err.Error())
 	}
 }
 
@@ -970,6 +1033,97 @@ func Test_DB_TableColumnTypes_QuotedTableName(t *testing.T) {
 	}
 }
 
+// Test_DB_AnalyzeStatements verifies that only nonempty batches start with
+// the requested limit and that asking for recommendations leaves statistics unchanged.
+func Test_DB_AnalyzeStatements(t *testing.T) {
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
+	defer db.Close()
+
+	if _, err := db.AnalyzeStatements(-1); err == nil {
+		t.Fatal("expected an error for a negative analysis limit")
+	}
+
+	const (
+		foo    = `ANALYZE "main"."foo"`
+		bar    = `ANALYZE "main"."bar"`
+		quoted = `ANALYZE "main"."some.""quoted"" table"`
+	)
+	check := func(want ...string) []string {
+		t.Helper()
+		got, err := db.AnalyzeStatements(0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(want) > 0 {
+			if len(got) == 0 || got[0] != "PRAGMA analysis_limit=0" {
+				t.Fatalf("expected the analysis limit first, got %q", got)
+			}
+			got = got[1:]
+			slices.Sort(got)
+		}
+		if !slices.Equal(got, want) {
+			t.Fatalf("got ANALYZE statements %q, want %q", got, want)
+		}
+		return got
+	}
+	check()
+	mustExecute(db, `CREATE TABLE foo(x INTEGER UNIQUE)`)
+	mustExecute(db, `INSERT INTO foo VALUES (1)`)
+
+	// A dot, embedded quotes, and a space must survive as part of one identifier.
+	mustExecute(db, `CREATE TABLE "some.""quoted"" table"(x TEXT UNIQUE)`)
+	mustExecute(db, `INSERT INTO "some.""quoted"" table" VALUES ('a')`)
+	stmts := check(foo, quoted)
+
+	// Asking for recommendations must not create statistics.
+	q := mustQuery(db, `SELECT name FROM sqlite_schema WHERE name='sqlite_stat1'`)
+	if q[0].Error != "" || len(q[0].Values) != 0 {
+		t.Fatalf("expected no sqlite_stat1 table, got %s", asJSON(q))
+	}
+	mustExecute(db, stmts[0])
+	check(quoted)
+	mustExecute(db, stmts[1])
+	check()
+
+	// A table that has grown substantially is eligible again, even if
+	// no query on this connection has used its statistics.
+	mustExecute(db, `WITH RECURSIVE n(i) AS (VALUES(2) UNION ALL SELECT i+1 FROM n WHERE i<100)
+		INSERT INTO foo SELECT i FROM n`)
+	check(foo)
+	check(foo) // If the first call had run ANALYZE, foo would no longer be recommended.
+
+	// Both the new table and the previously analyzed table should be recommended.
+	mustExecute(db, `CREATE TABLE bar(x INTEGER UNIQUE)`)
+	mustExecute(db, `INSERT INTO bar VALUES (1), (2), (3)`)
+	mustExecute(db, `INSERT INTO foo VALUES (101), (102), (103)`)
+	check(bar, foo)
+
+	// ANALYZE "main" would analyze the entire database. SQLite qualifies the
+	// table name so executing its recommendation leaves bar and foo alone.
+	mustExecute(db, `CREATE TABLE "main"(x INTEGER UNIQUE)`)
+	mustExecute(db, `INSERT INTO "main" VALUES (1)`)
+	stmts = check(bar, foo, `ANALYZE "main"."main"`)
+	mustExecute(db, stmts[2])
+	check(bar, foo)
+}
+
+// Test_AnalyzeStatementValidation checks that only a single table-specific
+// ANALYZE can be passed on to the Store.
+func Test_AnalyzeStatementValidation(t *testing.T) {
+	for _, stmt := range []string{
+		`ANALYZE`,
+		`ANALYZE "main"`,
+		`ANALYZE "other"."foo"`,
+		`ANALYZE "main"."foo"; ANALYZE "main"."bar"`,
+		`ANALYZE "main"."foo"bar"`,
+		`DROP TABLE "main"."foo"`,
+	} {
+		if analyzeStatementRE.MatchString(stmt) {
+			t.Errorf("accepted unexpected statement %q", stmt)
+		}
+	}
+}
+
 func Test_DBOptimize(t *testing.T) {
 	db, _ := mustCreateOnDiskDatabaseWAL(t)
 	defer db.Close()
@@ -1042,7 +1196,7 @@ func Test_DBOptimize(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to create index: %s", err.Error())
 	}
-	if exp, got := `[{"last_insert_id":100,"rows_affected":1}]`, asJSON(r); exp != got { // 100 because of the 100 records already in the table.
+	if exp, got := `[{}]`, asJSON(r); exp != got {
 		t.Fatalf("unexpected results for query, expected %s, got %s", exp, got)
 	}
 	for range 100 {
@@ -1465,6 +1619,59 @@ func Test_DB_DumpSelectedTables_Case(t *testing.T) {
 							  WHERE "sql" NOT NULL AND "name" NOT LIKE 'sqlite_%' ORDER BY obj`)
 	if got := asJSON(rows); got != expObjects {
 		t.Fatalf("schema objects of a filtered dump:\ngot  %s\nwant %s", got, expObjects)
+	}
+}
+
+// Test_DB_DumpVirtualTable tests that a dump of a database holding a virtual
+// table loads into an empty database, and that the virtual table can then be
+// searched and written to. It does so for a dump of the whole database, and
+// for a dump of the virtual table alone.
+func Test_DB_DumpVirtualTable(t *testing.T) {
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
+	defer db.Close()
+
+	mustExecute(db, `CREATE VIRTUAL TABLE docs USING fts5(body)`)
+	mustExecute(db, `INSERT INTO docs(body) VALUES('hello raft')`)
+
+	tests := []struct {
+		name   string
+		tables []string
+	}{
+		{"full dump", nil},
+		{"virtual table only", []string{"docs"}},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf strings.Builder
+			if _, err := db.Dump(&buf, tc.tables...); err != nil {
+				t.Fatalf("dump: %s", err.Error())
+			}
+
+			newDB, _ := mustCreateOnDiskDatabaseWAL(t)
+			defer newDB.Close()
+
+			resps, err := newDB.ExecuteStringStmt(buf.String())
+			if err != nil {
+				t.Fatalf("loading dump: %s", err.Error())
+			}
+			for _, r := range resps {
+				if r.GetE().GetError() != "" {
+					t.Fatalf("loading dump: %s\ndump:\n%s", r.GetE().GetError(), buf.String())
+				}
+			}
+
+			rows := mustQuery(newDB, `SELECT rowid, body FROM docs WHERE docs MATCH 'raft'`)
+			if exp, got := `[{"columns":["rowid","body"],"types":["integer","text"],"values":[[1,"hello raft"]]}]`, asJSON(rows); exp != got {
+				t.Fatalf("search of loaded virtual table: got %s, want %s", got, exp)
+			}
+
+			mustExecute(newDB, `INSERT INTO docs(body) VALUES('hello sqlite')`)
+			rows = mustQuery(newDB, `SELECT rowid, body FROM docs WHERE docs MATCH 'hello' ORDER BY rowid`)
+			if exp, got := `[{"columns":["rowid","body"],"types":["integer","text"],"values":[[1,"hello raft"],[2,"hello sqlite"]]}]`, asJSON(rows); exp != got {
+				t.Fatalf("search of loaded virtual table after insert: got %s, want %s", got, exp)
+			}
+		})
 	}
 }
 

@@ -2,6 +2,7 @@ package db
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"os"
@@ -373,6 +374,557 @@ func Test_DB_ExecuteMutation(t *testing.T) {
 	}
 	if responses[5].GetMutated() {
 		t.Fatal("failed write reported a mutation")
+	}
+}
+
+// Test_DB_Execute_PinnedTime tests that a statement which carries a timestamp
+// is executed with that timestamp as the current time, if the request asks
+// for it, wherever the current time is read from while the statement runs.
+func Test_DB_Execute_PinnedTime(t *testing.T) {
+	ts1 := time.Date(2001, 9, 9, 1, 46, 40, 123456789, time.UTC)
+	ts2 := ts1.Add(time.Hour)
+	const pinned1 = "2001-09-09 01:46:40.123"
+	const pinned2 = "2001-09-09 02:46:40.123"
+	stamp := func(ts time.Time) *command.Timestamp {
+		return &command.Timestamp{UnixNano: ts.UnixNano()}
+	}
+
+	for _, tx := range []bool{false, true} {
+		t.Run(fmt.Sprintf("tx=%t", tx), func(t *testing.T) {
+			db, _ := mustCreateOnDiskDatabaseWAL(t)
+			defer db.Close()
+
+			// The current time is read by a column default, by a trigger, and by
+			// whatever each INSERT supplies for d2.
+			mustExecute(db, `CREATE TABLE foo (id INTEGER PRIMARY KEY, d1 TEXT DEFAULT (datetime('subsec')), d2 TEXT)`)
+			mustExecute(db, `CREATE TABLE log (id INTEGER, d TEXT)`)
+			mustExecute(db, `CREATE TRIGGER trg AFTER INSERT ON foo BEGIN INSERT INTO log VALUES (NEW.id, datetime('subsec')); END`)
+
+			responses, err := db.Execute(&command.Request{
+				Transaction: tx,
+				PinTime:     true,
+				Statements: []*command.Statement{
+					{
+						Sql:       `INSERT INTO foo(id, d2) VALUES (1, datetime('now', 'subsec'))`,
+						Timestamp: stamp(ts1),
+					},
+					{
+						// Each statement is pinned to its own timestamp, and 'now'
+						// passed as a parameter is no different to a literal.
+						Sql:        `INSERT INTO foo(id, d2) VALUES (2, datetime(?, 'subsec'))`,
+						Parameters: []*command.Parameter{{Value: &command.Parameter_S{S: "now"}}},
+						Timestamp:  stamp(ts2),
+					},
+					{
+						// The same goes for 'now' passed as a named parameter.
+						Sql:        `INSERT INTO foo(id, d2) VALUES (3, datetime(:when, 'subsec'))`,
+						Parameters: []*command.Parameter{{Name: "when", Value: &command.Parameter_S{S: "now"}}},
+						Timestamp:  stamp(ts2),
+					},
+					{
+						// No timestamp.
+						Sql: `INSERT INTO foo(id, d2) VALUES (4, datetime('now', 'subsec'))`,
+					},
+					{
+						// A timestamp of zero is the same as no timestamp.
+						Sql:       `INSERT INTO foo(id, d2) VALUES (5, datetime('now', 'subsec'))`,
+						Timestamp: &command.Timestamp{},
+					},
+					{
+						// The time stays pinned while returned rows are read.
+						Sql:        `INSERT INTO foo(id) VALUES (6) RETURNING d1, datetime('subsec')`,
+						ForceQuery: true,
+						Timestamp:  stamp(ts1),
+					},
+				},
+			}, false)
+			if err != nil {
+				t.Fatalf("failed to execute: %s", err)
+			}
+			if len(responses) != 6 {
+				t.Fatalf("unexpected response count: got %d, exp 6", len(responses))
+			}
+			for i, response := range responses[:5] {
+				if response.GetE() == nil || response.GetE().GetError() != "" {
+					t.Fatalf("statement %d failed: %s", i, asJSON(response))
+				}
+			}
+			if exp, got := fmt.Sprintf(`[["%s","%s"]]`, pinned1, pinned1), asJSON(responses[5].GetQ().GetValues()); exp != got {
+				t.Fatalf("unexpected RETURNING rows, expected %s, got %s", exp, got)
+			}
+
+			// Rows written by a statement with a timestamp hold exactly that time.
+			rows := mustQuery(db, `SELECT foo.id, d1, d2, d FROM foo JOIN log ON foo.id = log.id WHERE foo.id IN (1, 2, 3, 6) ORDER BY foo.id`)
+			exp := fmt.Sprintf(`[[1,"%[1]s","%[1]s","%[1]s"],[2,"%[2]s","%[2]s","%[2]s"],[3,"%[2]s","%[2]s","%[2]s"],[6,"%[1]s",null,"%[1]s"]]`, pinned1, pinned2)
+			if got := asJSON(rows[0].GetValues()); exp != got {
+				t.Fatalf("unexpected rows for pinned statements, expected %s, got %s", exp, got)
+			}
+
+			// Rows written by a statement without one hold the actual time, which
+			// shows the pinned time does not outlast the statement it was for.
+			rows = mustQuery(db, `SELECT count(*) FROM foo JOIN log ON foo.id = log.id
+				WHERE foo.id IN (4, 5) AND d1 > '2002' AND d2 > '2002' AND d > '2002'`)
+			if exp, got := `[[2]]`, asJSON(rows[0].GetValues()); exp != got {
+				t.Fatalf("unexpected count of rows holding the actual time, expected %s, got %s", exp, got)
+			}
+
+			// A request which does not ask for the time to be pinned is executed
+			// with the actual time, whatever timestamps its statements carry.
+			responses, err = db.Execute(&command.Request{
+				Transaction: tx,
+				Statements: []*command.Statement{
+					{
+						Sql:       `INSERT INTO foo(id, d2) VALUES (7, datetime('now', 'subsec'))`,
+						Timestamp: stamp(ts1),
+					},
+					{
+						Sql:        `INSERT INTO foo(id, d2) VALUES (8, datetime(?, 'subsec'))`,
+						Parameters: []*command.Parameter{{Value: &command.Parameter_S{S: "now"}}},
+						Timestamp:  stamp(ts2),
+					},
+				},
+			}, false)
+			if err != nil {
+				t.Fatalf("failed to execute: %s", err)
+			}
+			if exp, got := `[{"last_insert_id":7,"rows_affected":1},{"last_insert_id":8,"rows_affected":1}]`, asJSON(responses); exp != got {
+				t.Fatalf("unexpected results for unpinned request, expected %s, got %s", exp, got)
+			}
+			rows = mustQuery(db, `SELECT count(*) FROM foo JOIN log ON foo.id = log.id
+				WHERE foo.id IN (7, 8) AND d1 > '2002' AND d2 > '2002' AND d > '2002'`)
+			if exp, got := `[[2]]`, asJSON(rows[0].GetValues()); exp != got {
+				t.Fatalf("unexpected count of rows from unpinned request holding the actual time, expected %s, got %s", exp, got)
+			}
+		})
+	}
+}
+
+// Test_DB_Request_PinnedTime tests that a statement of a request which
+// carries a timestamp is executed with that timestamp as the current time, if
+// the request asks for it, whether the statement is a write or a query.
+func Test_DB_Request_PinnedTime(t *testing.T) {
+	ts1 := time.Date(2001, 9, 9, 1, 46, 40, 123456789, time.UTC)
+	ts2 := ts1.Add(time.Hour)
+	const pinned1 = "2001-09-09 01:46:40.123"
+	const pinned2 = "2001-09-09 02:46:40.123"
+	stamp := func(ts time.Time) *command.Timestamp {
+		return &command.Timestamp{UnixNano: ts.UnixNano()}
+	}
+	now := []*command.Parameter{{Value: &command.Parameter_S{S: "now"}}}
+
+	for _, tx := range []bool{false, true} {
+		t.Run(fmt.Sprintf("tx=%t", tx), func(t *testing.T) {
+			db, _ := mustCreateOnDiskDatabaseWAL(t)
+			defer db.Close()
+			mustExecute(db, `CREATE TABLE foo (id INTEGER PRIMARY KEY, d1 TEXT DEFAULT (datetime('subsec')), d2 TEXT)`)
+
+			responses, err := db.Request(&command.Request{
+				Transaction: tx,
+				PinTime:     true,
+				Statements: []*command.Statement{
+					{Sql: `INSERT INTO foo(id) VALUES (1)`, Timestamp: stamp(ts1)},
+					{Sql: `SELECT datetime('subsec')`, Timestamp: stamp(ts2)},
+					// 'now' passed as a parameter is no different to a literal,
+					// in a write or in a query.
+					{Sql: `INSERT INTO foo(id, d2) VALUES (2, datetime(?, 'subsec'))`, Parameters: now, Timestamp: stamp(ts2)},
+					{Sql: `SELECT datetime(?, 'subsec')`, Parameters: now, Timestamp: stamp(ts1)},
+					{Sql: `INSERT INTO foo(id) VALUES (3)`},
+					{Sql: `SELECT datetime('subsec') > '2002'`},
+					{Sql: `SELECT id, d1, d2 FROM foo WHERE d1 < '2002' ORDER BY id`},
+				},
+			}, false)
+			if err != nil {
+				t.Fatalf("failed to request: %s", err)
+			}
+			if len(responses) != 7 {
+				t.Fatalf("unexpected response count: got %d, exp 7", len(responses))
+			}
+
+			// A query sees its own timestamp, not that of the write before it.
+			if exp, got := fmt.Sprintf(`[["%s"]]`, pinned2), asJSON(responses[1].GetQ().GetValues()); exp != got {
+				t.Fatalf("unexpected time for pinned query, expected %s, got %s", exp, got)
+			}
+			if exp, got := fmt.Sprintf(`[["%s"]]`, pinned1), asJSON(responses[3].GetQ().GetValues()); exp != got {
+				t.Fatalf("unexpected time for pinned query passed a parameter, expected %s, got %s", exp, got)
+			}
+			// A query with no timestamp sees the actual time, which shows the
+			// pinned time does not outlast the statement it was for.
+			if exp, got := `[[1]]`, asJSON(responses[5].GetQ().GetValues()); exp != got {
+				t.Fatalf("query with no timestamp did not see the actual time, got %s", got)
+			}
+			// Only the writes with a timestamp stored the pinned time.
+			exp := fmt.Sprintf(`[[1,"%[1]s",null],[2,"%[2]s","%[2]s"]]`, pinned1, pinned2)
+			if got := asJSON(responses[6].GetQ().GetValues()); exp != got {
+				t.Fatalf("unexpected rows holding a pinned time, expected %s, got %s", exp, got)
+			}
+
+			// A request which does not ask for the time to be pinned is executed
+			// with the actual time, whatever timestamps its statements carry.
+			responses, err = db.Request(&command.Request{
+				Transaction: tx,
+				Statements: []*command.Statement{
+					{Sql: `INSERT INTO foo(id, d2) VALUES (4, datetime(?, 'subsec'))`, Parameters: now, Timestamp: stamp(ts1)},
+					{Sql: `SELECT datetime(?, 'subsec') > '2002'`, Parameters: now, Timestamp: stamp(ts2)},
+					{Sql: `SELECT count(*) FROM foo WHERE id = 4 AND d1 > '2002' AND d2 > '2002'`},
+				},
+			}, false)
+			if err != nil {
+				t.Fatalf("failed to request: %s", err)
+			}
+			if len(responses) != 3 {
+				t.Fatalf("unexpected response count: got %d, exp 3", len(responses))
+			}
+			if exp, got := `[[1]]`, asJSON(responses[1].GetQ().GetValues()); exp != got {
+				t.Fatalf("query in unpinned request did not see the actual time, got %s", got)
+			}
+			if exp, got := `[[1]]`, asJSON(responses[2].GetQ().GetValues()); exp != got {
+				t.Fatalf("write in unpinned request did not store the actual time, got %s", got)
+			}
+		})
+	}
+}
+
+func Test_DB_PinnedTime_ErrorCleanup(t *testing.T) {
+	for _, api := range []string{"execute", "request"} {
+		for _, tx := range []bool{false, true} {
+			for _, failure := range []string{"constraint", "cancel_query", "cancel_returning"} {
+				t.Run(fmt.Sprintf("%s/tx=%t/%s", api, tx, failure), func(t *testing.T) {
+					db, _ := mustCreateOnDiskDatabaseWAL(t)
+					defer db.Close()
+					mustExecute(db, `CREATE TABLE foo (id INTEGER PRIMARY KEY, ts TEXT DEFAULT (datetime('subsec')))`)
+					stamp := &command.Timestamp{UnixNano: time.Date(2001, 9, 9, 1, 46, 40, 0, time.UTC).UnixNano()}
+					req := &command.Request{Transaction: tx, PinTime: true}
+					ctx := context.Background()
+					if failure == "constraint" {
+						req.Statements = []*command.Statement{
+							{Sql: "INSERT INTO foo(id) VALUES(1)", Timestamp: stamp},
+							{Sql: "INSERT INTO foo(id) VALUES(1)", Timestamp: stamp},
+						}
+					} else {
+						var cancel context.CancelFunc
+						ctx, cancel = context.WithTimeout(ctx, 50*time.Millisecond)
+						defer cancel()
+						query := "SELECT datetime('subsec') UNION ALL SELECT datetime('subsec')"
+						if failure == "cancel_returning" {
+							query = "INSERT INTO foo(id) VALUES(1), (2) RETURNING ts"
+						}
+						req.Statements = []*command.Statement{{Sql: query, Timestamp: stamp, ForceQuery: true, ForceStall: true}}
+					}
+					run := db.ExecuteWithContext
+					if api == "request" {
+						run = db.RequestWithContext
+					}
+					results, err := run(ctx, req, false)
+					if err != nil && !errors.Is(err, context.DeadlineExceeded) && !errors.Is(err, sql.ErrTxDone) {
+						t.Fatal(err)
+					}
+					if len(results) != len(req.Statements) {
+						t.Fatalf("expected %d results, got %v (err=%v)", len(req.Statements), results, err)
+					}
+					last := results[len(results)-1]
+					msg := last.GetE().GetError() + last.GetQ().GetError()
+					if failure == "constraint" {
+						if !strings.Contains(msg, "UNIQUE constraint failed") {
+							t.Fatalf("expected constraint violation, got %v", results)
+						}
+						count := int64(1)
+						if tx {
+							count = 0
+						}
+						if got := mustQuery(db, "SELECT count(*) FROM foo")[0].Values[0].Parameters[0].GetI(); got != count {
+							t.Fatalf("unexpected row count after failure: got %d, want %d", got, count)
+						}
+					} else if !strings.Contains(msg, "timeout") {
+						t.Fatalf("expected timeout during row consumption, got %v", results)
+					}
+
+					// The next write has no timestamp and must use the real clock,
+					// including if cancellation replaced the physical connection.
+					mustExecute(db, "INSERT INTO foo(id) VALUES(9)")
+					if got := asJSON(mustQuery(db, "SELECT ts > '2002' FROM foo WHERE id=9")[0].Values); got != `[[1]]` {
+						t.Fatalf("clock remained pinned after failure: %s", got)
+					}
+				})
+			}
+		}
+	}
+}
+
+func Test_DB_PinnedTime_CurrentDefaults(t *testing.T) {
+	for _, tx := range []bool{false, true} {
+		t.Run(fmt.Sprintf("tx=%t", tx), func(t *testing.T) {
+			db, _ := mustCreateOnDiskDatabaseWAL(t)
+			defer db.Close()
+			created := time.Date(2001, 9, 9, 1, 46, 40, 0, time.UTC)
+			inserted := created.Add(25 * time.Hour)
+			results, err := db.Execute(&command.Request{
+				Transaction: tx,
+				PinTime:     true,
+				Statements: []*command.Statement{
+					{Sql: `CREATE TABLE foo (id INTEGER PRIMARY KEY,
+						ts TEXT DEFAULT CURRENT_TIMESTAMP, d TEXT DEFAULT CURRENT_DATE, t TEXT DEFAULT CURRENT_TIME)`,
+						Timestamp: &command.Timestamp{UnixNano: created.UnixNano()}},
+					{Sql: "INSERT INTO foo(id) VALUES(1)", Timestamp: &command.Timestamp{UnixNano: inserted.UnixNano()}},
+					{Sql: "INSERT INTO foo(id) VALUES(2)", Timestamp: &command.Timestamp{UnixNano: inserted.Add(time.Hour).UnixNano()}},
+				},
+			}, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(results) != 3 {
+				t.Fatalf("unexpected results: %v", results)
+			}
+			for _, result := range results {
+				if result.GetE() == nil || result.GetE().GetError() != "" {
+					t.Fatalf("statement failed: %v", result)
+				}
+			}
+			want := `[[1,"2001-09-10 02:46:40","2001-09-10","02:46:40"],[2,"2001-09-10 03:46:40","2001-09-10","03:46:40"]]`
+			if got := asJSON(mustQuery(db, "SELECT * FROM foo ORDER BY id")[0].Values); got != want {
+				t.Fatalf("defaults used schema creation time or a previous INSERT's time: got %s, want %s", got, want)
+			}
+		})
+	}
+}
+
+// zeroSeedBlob1 and zeroSeedBlob2 are the first and second 8 bytes of the
+// sequence generated from a seed of 32 zero bytes. They are the start of the
+// ChaCha20 keystream for an all-zero key and nonce, as published in RFC 8439.
+const (
+	zeroSeedBlob1 = "76B8E0ADA0F13D90"
+	zeroSeedBlob2 = "405D6AE55386BD28"
+)
+
+// Test_DB_Request_SeededRandom tests that a request which asks for its seed
+// to be used gets the random values fixed by that seed, as one sequence
+// running through its statements.
+func Test_DB_Request_SeededRandom(t *testing.T) {
+	for _, tx := range []bool{false, true} {
+		t.Run(fmt.Sprintf("tx=%t", tx), func(t *testing.T) {
+			db, _ := mustCreateOnDiskDatabaseWAL(t)
+			defer db.Close()
+
+			responses, err := db.Request(&command.Request{
+				Transaction: tx,
+				PinRandom:   true,
+				RandomSeed:  make([]byte, 32),
+				Statements: []*command.Statement{
+					{Sql: `SELECT hex(randomblob(8))`},
+					{Sql: `SELECT hex(randomblob(8))`},
+				},
+			}, false)
+			if err != nil {
+				t.Fatalf("failed to request: %s", err)
+			}
+			if exp, got := `[["`+zeroSeedBlob1+`"]]`, asJSON(responses[0].GetQ().GetValues()); exp != got {
+				t.Fatalf("unexpected value from first statement, expected %s, got %s", exp, got)
+			}
+			if exp, got := `[["`+zeroSeedBlob2+`"]]`, asJSON(responses[1].GetQ().GetValues()); exp != got {
+				t.Fatalf("unexpected value from second statement, expected %s, got %s", exp, got)
+			}
+		})
+	}
+}
+
+// Test_DB_Request_RandomNotSeeded tests that a request gets real random
+// values if it does not ask for its seed to be used, or has no seed.
+func Test_DB_Request_RandomNotSeeded(t *testing.T) {
+	for _, tt := range []struct {
+		name      string
+		pinRandom bool
+		seed      []byte
+	}{
+		{"seed not asked for", false, make([]byte, 32)},
+		{"no seed", true, nil},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			db, _ := mustCreateOnDiskDatabaseWAL(t)
+			defer db.Close()
+
+			responses, err := db.Request(&command.Request{
+				PinRandom:  tt.pinRandom,
+				RandomSeed: tt.seed,
+				Statements: []*command.Statement{
+					{Sql: `SELECT hex(randomblob(8))`},
+				},
+			}, false)
+			if err != nil {
+				t.Fatalf("failed to request: %s", err)
+			}
+			if got := asJSON(responses[0].GetQ().GetValues()); got == `[["`+zeroSeedBlob1+`"]]` {
+				t.Fatalf("request was incorrectly seeded, got %s", got)
+			}
+		})
+	}
+}
+
+// Test_DB_Query_RandomNotSeeded tests that a query, which runs on a
+// read-only connection, gets real random values whatever it asks for.
+func Test_DB_Query_RandomNotSeeded(t *testing.T) {
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
+	defer db.Close()
+
+	rows, err := db.Query(&command.Request{
+		PinRandom:  true,
+		RandomSeed: make([]byte, 32),
+		Statements: []*command.Statement{
+			{Sql: `SELECT hex(randomblob(8))`},
+		},
+	}, false)
+	if err != nil {
+		t.Fatalf("failed to query: %s", err)
+	}
+	if got := asJSON(rows[0].GetValues()); got == `[["`+zeroSeedBlob1+`"]]` {
+		t.Fatalf("query was incorrectly seeded, got %s", got)
+	}
+}
+
+// Test_DB_SeededRandom_SeedRemoved tests that the seed does not outlast the
+// request it was for, whether that request succeeded or failed.
+func Test_DB_SeededRandom_SeedRemoved(t *testing.T) {
+	for _, api := range []string{"execute", "request"} {
+		for _, sql := range []string{`INSERT INTO foo(id) VALUES (1)`, `INSERT INTO nonexistent(id) VALUES (1)`} {
+			t.Run(api+"/"+sql, func(t *testing.T) {
+				db, _ := mustCreateOnDiskDatabaseWAL(t)
+				defer db.Close()
+				mustExecute(db, `CREATE TABLE foo (id INTEGER PRIMARY KEY)`)
+
+				// This request uses none of the sequence. If its seed were left
+				// in place the query below would get the start of the sequence.
+				req := &command.Request{
+					PinRandom:  true,
+					RandomSeed: make([]byte, 32),
+					Statements: []*command.Statement{{Sql: sql}},
+				}
+				var err error
+				if api == "execute" {
+					_, err = db.Execute(req, false)
+				} else {
+					_, err = db.Request(req, false)
+				}
+				if err != nil {
+					t.Fatalf("failed to %s: %s", api, err)
+				}
+
+				responses, err := db.Request(&command.Request{
+					Statements: []*command.Statement{{Sql: `SELECT hex(randomblob(8))`}},
+				}, false)
+				if err != nil {
+					t.Fatalf("failed to request: %s", err)
+				}
+				if got := asJSON(responses[0].GetQ().GetValues()); got == `[["`+zeroSeedBlob1+`"]]` {
+					t.Fatalf("seed was still in place after the request, got %s", got)
+				}
+			})
+		}
+	}
+}
+
+// Test_DB_SeededRandom_InvalidSeed tests that a request which asks for a
+// seed of the wrong length to be used fails, and runs none of its statements.
+// Inside this package a seed is an array, so a seed of the wrong length does
+// not compile. But a request carries its seed as bytes, of any length, and
+// this is the check made when those bytes are turned into a seed.
+func Test_DB_SeededRandom_InvalidSeed(t *testing.T) {
+	for _, api := range []string{"execute", "request"} {
+		t.Run(api, func(t *testing.T) {
+			db, _ := mustCreateOnDiskDatabaseWAL(t)
+			defer db.Close()
+			mustExecute(db, `CREATE TABLE foo (id INTEGER PRIMARY KEY)`)
+
+			req := &command.Request{
+				PinRandom:  true,
+				RandomSeed: make([]byte, 31),
+				Statements: []*command.Statement{{Sql: `INSERT INTO foo(id) VALUES (1)`}},
+			}
+			var err error
+			if api == "execute" {
+				_, err = db.Execute(req, false)
+			} else {
+				_, err = db.Request(req, false)
+			}
+			if !errors.Is(err, ErrInvalidRandomSeed) {
+				t.Fatalf("expected ErrInvalidRandomSeed, got %v", err)
+			}
+			if exp, got := `[[0]]`, asJSON(mustQuery(db, `SELECT COUNT(*) FROM foo`)[0].GetValues()); exp != got {
+				t.Fatalf("statement ran despite the invalid seed, expected %s, got %s", exp, got)
+			}
+		})
+	}
+}
+
+// Test_DB_SeededRandom_SameOnEveryDatabase tests that two databases which
+// run the same request with the same seed end up holding the same random
+// values, wherever in the statements those values are generated.
+func Test_DB_SeededRandom_SameOnEveryDatabase(t *testing.T) {
+	for _, api := range []string{"execute", "request"} {
+		for _, tx := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/tx=%t", api, tx), func(t *testing.T) {
+				var foo, log [2]string
+				for i := range 2 {
+					db, _ := mustCreateOnDiskDatabaseWAL(t)
+					defer db.Close()
+
+					// A random value is generated by a column default, by a
+					// trigger, and by the INSERT statements themselves.
+					mustExecute(db, `CREATE TABLE foo (id INTEGER PRIMARY KEY, r1 INTEGER DEFAULT (random()), r2 INTEGER, r3 BLOB)`)
+					mustExecute(db, `CREATE TABLE log (id INTEGER, r INTEGER)`)
+					mustExecute(db, `CREATE TRIGGER trg AFTER INSERT ON foo BEGIN INSERT INTO log VALUES (NEW.id, random()); END`)
+
+					req := &command.Request{
+						Transaction: tx,
+						PinRandom:   true,
+						RandomSeed:  []byte("0123456789abcdef0123456789abcdef"),
+						Statements: []*command.Statement{
+							{Sql: `INSERT INTO foo(id, r2) VALUES (1, random())`},
+							{
+								Sql:        `INSERT INTO foo(id, r3) VALUES (2, randomblob(?))`,
+								Parameters: []*command.Parameter{{Value: &command.Parameter_I{I: 16}}},
+							},
+							{Sql: `INSERT INTO foo(id) VALUES (3)`},
+							// A value is generated for each of the three rows
+							// already in the table, adding rows 4, 5 and 6.
+							{Sql: `INSERT INTO foo(r2) SELECT random() FROM foo`},
+						},
+					}
+					var responses []*command.ExecuteQueryResponse
+					var err error
+					if api == "execute" {
+						responses, err = db.Execute(req, false)
+					} else {
+						responses, err = db.Request(req, false)
+					}
+					if err != nil {
+						t.Fatalf("failed to %s: %s", api, err)
+					}
+					for j, r := range responses {
+						if r.GetE().GetError() != "" {
+							t.Fatalf("statement %d failed: %s", j, r.GetE().GetError())
+						}
+					}
+					foo[i] = asJSON(mustQuery(db, `SELECT id, r1, r2, hex(r3) FROM foo ORDER BY id`)[0].GetValues())
+					log[i] = asJSON(mustQuery(db, `SELECT id, r FROM log ORDER BY id`)[0].GetValues())
+
+					// The sequence runs on from one statement to the next, so no
+					// two rows were given the same value by the column default.
+					if exp, got := `[[6]]`, asJSON(mustQuery(db, `SELECT COUNT(DISTINCT r1) FROM foo`)[0].GetValues()); exp != got {
+						t.Fatalf("column default did not give each row its own value, expected %s, got %s", exp, got)
+					}
+
+					// Nor were any two rows given the same value by the INSERT
+					// which generates a value for each row it selects.
+					if exp, got := `[[3]]`, asJSON(mustQuery(db, `SELECT COUNT(DISTINCT r2) FROM foo WHERE id > 3`)[0].GetValues()); exp != got {
+						t.Fatalf("INSERT ... SELECT did not give each row its own value, expected %s, got %s", exp, got)
+					}
+				}
+				if foo[0] != foo[1] {
+					t.Fatalf("rows of foo differ between the databases:\n%s\n%s", foo[0], foo[1])
+				}
+				if log[0] != log[1] {
+					t.Fatalf("rows of log differ between the databases:\n%s\n%s", log[0], log[1])
+				}
+			})
+		}
 	}
 }
 

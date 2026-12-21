@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"strconv"
 	"testing"
+	"time"
 )
 
 func Test_NilRequest(t *testing.T) {
@@ -71,10 +72,12 @@ func Test_DoubleSimpleRequest(t *testing.T) {
 	s1 := "SELECT * FROM BAR"
 	b := fmt.Appendf(nil, `["%s", "%s"]`, s0, s1)
 
+	before := time.Now().UnixNano()
 	stmts, err := ParseRequest(bytes.NewReader(b))
 	if err != nil {
 		t.Fatalf("failed to parse request: %s", err.Error())
 	}
+	after := time.Now().UnixNano()
 
 	if len(stmts) != 2 {
 		t.Fatalf("incorrect number of statements returned: %d", len(stmts))
@@ -90,6 +93,12 @@ func Test_DoubleSimpleRequest(t *testing.T) {
 	}
 	if stmts[1].Parameters != nil {
 		t.Fatal("statement parameters are not nil")
+	}
+
+	// Each statement is stamped in turn with the time on this node.
+	ts0, ts1 := stmts[0].GetTimestamp().GetUnixNano(), stmts[1].GetTimestamp().GetUnixNano()
+	if ts0 < before || ts1 < ts0 || ts1 > after {
+		t.Fatalf("timestamps %d and %d are not in order between %d and %d", ts0, ts1, before, after)
 	}
 }
 
@@ -403,10 +412,12 @@ func Test_SingleParameterizedRequestNoParamsMixed(t *testing.T) {
 	p2 := "bar"
 	b := fmt.Appendf(nil, `[["%s"], ["%s", "%s"]]`, s1, s2, p2)
 
+	before := time.Now().UnixNano()
 	stmts, err := ParseRequest(bytes.NewReader(b))
 	if err != nil {
 		t.Fatalf("failed to parse request: %s", err.Error())
 	}
+	after := time.Now().UnixNano()
 
 	if len(stmts) != 2 {
 		t.Fatalf("incorrect number of statements returned: %d", len(stmts))
@@ -426,6 +437,12 @@ func Test_SingleParameterizedRequestNoParamsMixed(t *testing.T) {
 	}
 	if stmts[1].Parameters[0].GetS() != p2 {
 		t.Fatalf("incorrect parameter, exp %s, got %s", p2, stmts[1].Parameters[0])
+	}
+
+	// Each statement is stamped in turn with the time on this node.
+	ts0, ts1 := stmts[0].GetTimestamp().GetUnixNano(), stmts[1].GetTimestamp().GetUnixNano()
+	if ts0 < before || ts1 < ts0 || ts1 > after {
+		t.Fatalf("timestamps %d and %d are not in order between %d and %d", ts0, ts1, before, after)
 	}
 }
 
