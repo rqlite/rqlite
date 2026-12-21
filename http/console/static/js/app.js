@@ -212,6 +212,7 @@
         if (state === "leader" || state === "follower" || state === "candidate") {
             raftStateBadge.classList.add(state);
         }
+        syncBackupSource(state === "leader");
         updateBreadcrumb();
     }
 
@@ -638,7 +639,7 @@
     document.addEventListener("rqlite:node-action", function (event) {
         var action = event.detail;
         if (action.action === "backup") {
-            backupNoLeader.checked = true;
+            backupNoLeader.checked = !backupNoLeader.disabled;
             showTab("backup");
             return;
         }
@@ -705,6 +706,7 @@
         // Do not leave a current-looking Raft badge after a failed refresh.
         raftStateBadge.textContent = "Unknown";
         raftStateBadge.className = "raft-state-badge";
+        syncBackupSource(false);
     });
 
     function renderStatus(data) {
@@ -866,11 +868,25 @@
     var backupBtn = document.getElementById("backup-btn");
     var backupStatusDiv = document.getElementById("backup-status");
 
+    function setBackupOption(option, disabled, title) {
+        option.disabled = disabled;
+        if (disabled) option.checked = false;
+        option.parentNode.classList.toggle("disabled", disabled);
+        option.parentNode.title = title;
+    }
+
+    function syncBackupSource(isLeader) {
+        setBackupOption(backupNoLeader, isLeader, isLeader
+            ? "This node is the leader and already serves backups directly."
+            : "By default, backups come from the leader. Check this box to back up this node's database without forwarding the request.");
+    }
+    syncBackupSource(false);
+
     function openLinkedRoute() {
         var hashTab = window.location.hash.split("?")[0];
         if (hashTab === "#backup") {
             var params = new URLSearchParams(window.location.hash.split("?")[1] || "");
-            backupNoLeader.checked = params.get("noleader") === "1";
+            backupNoLeader.checked = !backupNoLeader.disabled && params.get("noleader") === "1";
             showTab("backup");
         } else if (hashTab === "#node") {
             showTab("node");
@@ -888,10 +904,7 @@
         var isSql = backupFormat.value === "sql";
         tablesField.style.display = isSql ? "" : "none";
         if (!isSql) backupTables.value = "";
-        backupVacuum.disabled = isSql;
-        if (isSql) backupVacuum.checked = false;
-        backupVacuum.parentNode.classList.toggle("disabled", isSql);
-        backupVacuum.parentNode.title = isSql ? "Vacuum of text dumps is not supported" : "";
+        setBackupOption(backupVacuum, isSql, isSql ? "Vacuum of text dumps is not supported" : "");
     }
     backupFormat.addEventListener("change", syncBackupFormat);
     syncBackupFormat();

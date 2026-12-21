@@ -55,7 +55,7 @@ function consoleApp(overrides = {}) {
         ...overrides
     };
     vm.runInNewContext(fs.readFileSync(require.resolve("../static/js/app.js"), "utf8"), context);
-    return { get, uploads, intervals };
+    return { get, uploads, intervals, document };
 }
 
 const tick = () => new Promise(resolve => setImmediate(resolve));
@@ -65,6 +65,43 @@ async function selectFile(get, name, contents) {
     get("restore-file").events.change();
     await tick();
 }
+
+test("From this node is disabled only while the local node is the known leader", () => {
+    const { get, document } = consoleApp();
+    const option = get("backup-noleader");
+    const defaultTitle = option.parentNode.title;
+    assert.match(defaultTitle, /backups come from the leader/);
+    assert.match(defaultTitle, /without forwarding/);
+    let dimmed;
+    option.parentNode.classList.toggle = (name, enabled) => {
+        assert.equal(name, "disabled");
+        dimmed = enabled;
+    };
+    function update(state, leadershipConflict = false) {
+        const status = { store: { raft: { state } } };
+        document.events["rqlite:cluster-updated"]({ detail: { status, leadershipConflict } });
+    }
+
+    option.checked = true;
+    update("Leader");
+    assert(option.disabled && dimmed);
+    assert.equal(option.checked, false);
+    assert.match(option.parentNode.title, /This node is the leader/);
+
+    update("Follower");
+    assert(!option.disabled && !dimmed);
+    assert.equal(option.parentNode.title, defaultTitle);
+    option.checked = true;
+    update("Follower");
+    assert(option.checked);
+
+    update("Leader", true);
+    assert(!option.disabled && !dimmed);
+    update("Leader");
+    document.events["rqlite:cluster-error"]();
+    assert(!option.disabled && !dimmed);
+    assert.equal(option.parentNode.title, defaultTitle);
+});
 
 test("restore locks file changes and cancels an earlier success countdown", async () => {
     const { get, uploads, intervals } = consoleApp();

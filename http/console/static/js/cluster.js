@@ -168,6 +168,7 @@
 
     var section = document.getElementById("status");
     var nodeSection = document.getElementById("node");
+    var backupSection = document.getElementById("backup");
     var map = document.getElementById("cluster-map");
     var summary = document.getElementById("cluster-summary");
     var refresh = document.getElementById("cluster-refresh");
@@ -601,7 +602,8 @@
     }
 
     function active() {
-        return (section.classList.contains("active") || isNodeViewActive()) && !document.hidden;
+        return !document.hidden && (section.classList.contains("active") || isNodeViewActive() ||
+            backupSection.classList.contains("active"));
     }
 
     function schedule() {
