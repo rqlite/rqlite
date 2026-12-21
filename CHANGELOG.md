@@ -7,6 +7,7 @@
 - [PR #3163](https://github.com/rqlite/rqlite/pull/3163): Set ANALYZE limit to 1000.
 - [PR #3164](https://github.com/rqlite/rqlite/pull/3164): Disallow `PRAGMA OPTIMIZE`.
 - [PR #3177](https://github.com/rqlite/rqlite/pull/3177): Send automatic `VACUUM` through Raft.
+- [PR #3173](https://github.com/rqlite/rqlite/pull/3173): Add a package which opens a URL in the default browser.
 - [PR #3171](https://github.com/rqlite/rqlite/pull/3171): Fix timeouts when requesting compressed backups through a follower. Fixes issue [#3168](https://github.com/rqlite/rqlite/issues/3168). Thanks @Raghav-Code-dt
 
 ## v10.10.2 (December 15th 2026)
