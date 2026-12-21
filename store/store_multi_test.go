@@ -92,7 +92,17 @@ func Test_MultiNode_Leader_Followers(t *testing.T) {
 }
 
 func Test_MultiNode_Leader_VerifyLeader(t *testing.T) {
-	s0, ln0 := mustNewStore(t)
+	// Keep s0 leader through brief CI stalls until the test closes s1.
+	newStore := func() (*Store, net.Listener) {
+		const timeout = 200 * time.Millisecond
+		s, ln := mustNewStore(t)
+		s.HeartbeatTimeout = timeout
+		s.ElectionTimeout = timeout
+		s.LeaderLeaseTimeout = timeout
+		return s, ln
+	}
+
+	s0, ln0 := newStore()
 	defer ln0.Close()
 	if err := s0.Open(); err != nil {
 		t.Fatalf("failed to open single-node store: %s", err.Error())
@@ -108,7 +118,7 @@ func Test_MultiNode_Leader_VerifyLeader(t *testing.T) {
 		t.Fatalf("failed to verify leader on single node: %s", err.Error())
 	}
 
-	s1, ln1 := mustNewStore(t)
+	s1, ln1 := newStore()
 	defer ln1.Close()
 	if err := s1.Open(); err != nil {
 		t.Fatalf("failed to open single-node store: %s", err.Error())
