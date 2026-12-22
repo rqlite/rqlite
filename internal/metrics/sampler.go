@@ -7,8 +7,9 @@ import (
 	"fmt"
 	"math"
 	"slices"
-	"sync/atomic"
 	"time"
+
+	"github.com/rqlite/rqlite/v10/internal/rsync"
 )
 
 // Default sampling interval and retention limits.
@@ -26,8 +27,7 @@ type Config struct {
 	MaxAge   time.Duration
 }
 
-// Source groups metrics read together from a subsystem. These metrics are
-// local to a sampler and are not published through expvar or OTLP.
+// Source groups metrics read together from a subsystem.
 type Source struct {
 	Namespace string
 	// Fields are relative to Namespace.
@@ -50,7 +50,7 @@ type Sample struct {
 type Sampler struct {
 	cfg     Config
 	sources []Source
-	running atomic.Bool
+	runCAS  rsync.CheckAndSet
 	buffer  buffer
 }
 
@@ -113,10 +113,10 @@ func (s *Sampler) AtOrBefore(t time.Time) (Sample, bool) { return s.buffer.atOrB
 // Run collects immediately, then once per interval until ctx is canceled.
 // Passes never overlap. An in-progress pass finishes before Run returns.
 func (s *Sampler) Run(ctx context.Context) error {
-	if !s.running.CompareAndSwap(false, true) {
-		return errors.New("metrics sampler is already running")
+	if err := s.runCAS.Begin("sampler"); err != nil {
+		return fmt.Errorf("metrics sampler is already running: %w", err)
 	}
-	defer s.running.Store(false)
+	defer s.runCAS.End()
 	ticker := time.NewTicker(s.cfg.Interval)
 	defer ticker.Stop()
 	for ctx.Err() == nil {

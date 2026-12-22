@@ -294,6 +294,7 @@ func Test_MultiNodeSimple(t *testing.T) {
 		t.Fatalf("unexpectedly waited successfully for commit index")
 	}
 
+	// Both nodes should report the replicated index, each with its own Raft role.
 	for node, role := range map[*Store]string{s0: "Leader", s1: "Follower"} {
 		values, err := node.RaftMetrics().Read()
 		if err != nil {

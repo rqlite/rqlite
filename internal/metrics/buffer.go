@@ -28,18 +28,22 @@ func (s *buffer) add(sample Sample) {
 		return
 	}
 
+	// If the timestamp already exists, replace that sample in place.
 	pos := s.upperBound(sample.Timestamp)
 	if pos > 0 && s.samples[s.slot(pos-1)].Timestamp.Equal(sample.Timestamp) {
 		s.samples[s.slot(pos-1)] = sample
 		return
 	}
+
+	// A full buffer can only accept a sample newer than its oldest entry.
 	if s.count == len(s.samples) {
 		if pos == 0 {
 			return
 		}
 		s.dropOldest()
-		pos--
+		pos-- // Removing the oldest sample shifts the insertion point back one.
 	}
+
 	// In normal collection order pos == count, so this is a ring append.
 	for i := s.count; i > pos; i-- {
 		s.samples[s.slot(i)] = s.samples[s.slot(i-1)]
@@ -49,6 +53,7 @@ func (s *buffer) add(sample Sample) {
 }
 
 // atOrBefore returns the newest retained sample at or before t.
+// Use it to see the last recorded values when t falls between collection passes.
 // The returned sample's contents are read-only.
 func (s *buffer) atOrBefore(t time.Time) (Sample, bool) {
 	s.mu.Lock()
@@ -75,11 +80,14 @@ func (s *buffer) all() []Sample {
 }
 
 // slot maps a position in timestamp order to its backing array index.
+// This lets callers count from the oldest sample even after the ring wraps.
 func (s *buffer) slot(pos int) int {
 	return (s.oldest + pos) % len(s.samples)
 }
 
 // upperBound returns the position after the last sample at or before t.
+// This is where a new sample at t belongs. The preceding position, if any,
+// holds the sample that atOrBefore should return.
 func (s *buffer) upperBound(t time.Time) int {
 	pos := s.count
 	for pos > 0 && s.samples[s.slot(pos-1)].Timestamp.After(t) {

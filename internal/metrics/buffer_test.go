@@ -7,6 +7,8 @@ import (
 	"time"
 )
 
+// TestBufferOrderAndLookup checks that lookups follow timestamp order even
+// when samples arrive out of order or replace an earlier reading.
 func TestBufferOrderAndLookup(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		buf := newBuffer(3, time.Minute)
@@ -18,9 +20,13 @@ func TestBufferOrderAndLookup(t *testing.T) {
 		if _, ok := buf.atOrBefore(at(0)); ok {
 			t.Fatal("found a sample in empty buffer")
 		}
+
+		// Overfill the ring out of order. Only seconds 3, 4 and 5 should remain.
 		for _, sec := range []int{1, 3, 2, 5, 4, 2} {
 			buf.add(Sample{Timestamp: at(sec)})
 		}
+
+		// Replace the middle sample without evicting either neighbor.
 		buf.add(Sample{Timestamp: at(4), Values: map[string]map[string]any{"new": {"count": 42}}})
 		all := buf.all()
 		if len(all) != 3 {
@@ -34,6 +40,8 @@ func TestBufferOrderAndLookup(t *testing.T) {
 		if all[1].Values["new"]["count"] != 42 {
 			t.Fatal("adding the same timestamp did not replace its value")
 		}
+
+		// Look up times before, between and after the retained samples.
 		for _, tc := range []struct {
 			query time.Time
 			want  int
@@ -49,7 +57,8 @@ func TestBufferOrderAndLookup(t *testing.T) {
 				t.Errorf("lookup %v returned (%v, %v), want sample %d", tc.query, s.Timestamp, ok, tc.want)
 			}
 		}
-		// The caller owns the slice returned by all, even after ring wraparound.
+
+		// Editing the returned slice and advancing the ring must be independent.
 		all[2] = Sample{}
 		buf.add(Sample{Timestamp: at(6)})
 		if s, ok := buf.atOrBefore(at(5)); !ok || !s.Timestamp.Equal(at(5)) {
@@ -61,16 +70,21 @@ func TestBufferOrderAndLookup(t *testing.T) {
 	})
 }
 
+// TestBufferExpiry checks the exact age cutoff on both reads and writes.
 func TestBufferExpiry(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		const age = time.Minute
 		buf := newBuffer(5, age)
 		now := time.Now()
+
+		// A sample exactly at the age limit is still visible.
 		buf.add(Sample{Timestamp: now.Add(-age)})
 		buf.add(Sample{Timestamp: now})
 		if got := len(buf.all()); got != 2 {
 			t.Fatalf("at the age boundary: got %d samples, want 2", got)
 		}
+
+		// Advance past the cutoff without writing another sample.
 		time.Sleep(time.Nanosecond)
 		if _, ok := buf.atOrBefore(now.Add(-age)); ok {
 			t.Fatal("lookup returned expired sample")
@@ -79,6 +93,8 @@ func TestBufferExpiry(t *testing.T) {
 		if got := buf.all(); len(got) != 0 {
 			t.Fatalf("expired samples still visible after collection stopped: %v", got)
 		}
+
+		// An already expired sample should be discarded on arrival.
 		buf.add(Sample{Timestamp: now})
 		buf.add(Sample{Timestamp: time.Now()})
 		if got := buf.all(); len(got) != 1 || !got[0].Timestamp.Equal(time.Now()) {
@@ -87,10 +103,14 @@ func TestBufferExpiry(t *testing.T) {
 	})
 }
 
+// TestBufferConcurrentAccess checks that concurrent readers and writers
+// leave the newest samples in timestamp order.
 func TestBufferConcurrentAccess(t *testing.T) {
 	const capacity = 10
 	buf := newBuffer(capacity, time.Hour)
 	start := time.Now().Add(-time.Minute)
+
+	// Mix reads and writes so the ring wraps while other goroutines inspect it.
 	var wg sync.WaitGroup
 	for i := range 100 {
 		wg.Go(func() {
@@ -101,6 +121,8 @@ func TestBufferConcurrentAccess(t *testing.T) {
 		})
 	}
 	wg.Wait()
+
+	// The newest timestamps must survive regardless of which writer finished last.
 	all := buf.all()
 	if len(all) != capacity {
 		t.Fatalf("got %d samples, want %d", len(all), capacity)
