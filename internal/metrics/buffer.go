@@ -74,9 +74,24 @@ func (s *buffer) all() []Sample {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.expire()
-	samples := make([]Sample, s.count)
+	return s.copyFrom(0)
+}
+
+// since returns samples strictly after t so clients can poll using the
+// last timestamp they received without repeating that sample.
+func (s *buffer) since(t time.Time) []Sample {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.expire()
+	return s.copyFrom(s.insertionPosition(t))
+}
+
+// copyFrom starts at logical position pos so a poll for one new sample
+// only copies that sample. The caller must hold s.mu.
+func (s *buffer) copyFrom(pos int) []Sample {
+	samples := make([]Sample, s.count-pos)
 	for i := range samples {
-		samples[i] = s.samples[s.slot(i)]
+		samples[i] = s.samples[s.slot(pos+i)]
 	}
 	return samples
 }

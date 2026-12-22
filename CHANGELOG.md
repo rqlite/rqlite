@@ -1,6 +1,7 @@
 ## v10.11.0 (unreleased)
 ### New features
 - [PR #3165](https://github.com/rqlite/rqlite/pull/3165): Expose database optimization via HTTP API.
+- [PR #3183](https://github.com/rqlite/rqlite/pull/3183): Add `/metrics/samples` to query the last 30 minutes of node metrics and `/metrics/metadata` to look up metric definitions.
 
 ### Implementation changes and bug fixes
 - [PR #3162](https://github.com/rqlite/rqlite/pull/3162): Various web console fixes.

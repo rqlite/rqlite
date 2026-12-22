@@ -189,6 +189,8 @@ var (
 	numRequests                       = stats.Counter("requests", metrics.Count, "Requests routed to /db/request.")
 	numRequestStmtsRx                 = stats.Counter("request_stmts_rx", metrics.Count, "SQL statements received by the unified request handler.")
 	numReadyz                         = stats.Counter("num_readyz", metrics.Count, "Requests routed to /readyz.")
+	numMetricsSamples                 = stats.Counter("num_metrics_samples", metrics.Count, "Requests routed to /metrics/samples.")
+	numMetricsMetadata                = stats.Counter("num_metrics_metadata", metrics.Count, "Requests routed to /metrics/metadata.")
 	numStatus                         = stats.Counter("num_status", metrics.Count, "Requests routed to /status.")
 	numBackups                        = stats.Counter("backups", metrics.Count, "Requests routed to /db/backup.")
 	numLoad                           = stats.Counter("loads", metrics.Count, "Requests routed to /db/load.")
@@ -293,6 +295,8 @@ type Service struct {
 	credentialStore CredentialStore
 
 	BuildInfo map[string]any
+
+	MetricsSampler *metrics.Sampler // Local node metrics, set before Start.
 
 	EnablePprof bool // Whether pprof information is served over HTTP.
 
@@ -510,6 +514,12 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.handleReadyz(w, r, params)
 	case r.URL.Path == "/licenses":
 		s.handleLicenses(w, r, params)
+	case r.URL.Path == "/metrics/samples":
+		numMetricsSamples.Add(1)
+		s.handleMetricsSamples(w, r, params)
+	case r.URL.Path == "/metrics/metadata":
+		numMetricsMetadata.Add(1)
+		s.handleMetricsMetadata(w, r, params)
 	case r.URL.Path == "/debug/vars":
 		s.handleExpvar(w, r, params)
 	case strings.HasPrefix(r.URL.Path, "/debug/pprof"):
@@ -1815,6 +1825,89 @@ func (s *Service) handleRequest(w http.ResponseWriter, r *http.Request, qp Query
 	s.writeResponse(w, qp, resp)
 }
 
+// Both endpoints expose node-local information under the same permission as /status.
+func (s *Service) checkMetricsRequest(w http.ResponseWriter, r *http.Request) bool {
+	if !s.CheckRequestPerm(r, auth.PermStatus) {
+		w.WriteHeader(http.StatusUnauthorized)
+		return false
+	}
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", http.MethodGet)
+		w.WriteHeader(http.StatusMethodNotAllowed)
+		return false
+	}
+	if s.MetricsSampler == nil {
+		http.Error(w, "metrics sampler unavailable", http.StatusServiceUnavailable)
+		return false
+	}
+	return true
+}
+
+// handleMetricsSamples serves the full window, a point in time, or an incremental poll.
+func (s *Service) handleMetricsSamples(w http.ResponseWriter, r *http.Request, qp QueryParams) {
+	if !s.checkMetricsRequest(w, r) {
+		return
+	}
+
+	// An empty poll can return new data on the very next request to the same URL.
+	w.Header().Set("Cache-Control", "no-store")
+	at, hasAt, atErr := qp.AtTime()
+	since, hasSince, sinceErr := qp.SinceTime()
+	var samples []metrics.Sample
+	switch {
+	case hasAt && hasSince:
+		http.Error(w, "at and since are mutually exclusive", http.StatusBadRequest)
+		return
+	case atErr != nil:
+		http.Error(w, "at must be an RFC3339 timestamp", http.StatusBadRequest)
+		return
+	case sinceErr != nil:
+		http.Error(w, "since must be an RFC3339 timestamp", http.StatusBadRequest)
+		return
+	case hasAt:
+		sample, ok := s.MetricsSampler.AtOrBefore(at)
+		if !ok {
+			http.Error(w, "no retained sample at or before the requested time", http.StatusNotFound)
+			return
+		}
+		samples = []metrics.Sample{sample}
+	case hasSince:
+		samples = s.MetricsSampler.Since(since)
+	default:
+		samples = s.MetricsSampler.All()
+	}
+
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	s.writeJSON(w, qp, map[string]any{
+		"id":                  s.MetricsSampler.NodeID(),
+		"time":                time.Now().UTC(),
+		"collection_interval": s.MetricsSampler.Interval().String(),
+		"values":              samples,
+	})
+}
+
+// handleMetricsMetadata mirrors the two levels of sample.Values so clients
+// can look up a field even when its namespace or name contains dots.
+func (s *Service) handleMetricsMetadata(w http.ResponseWriter, r *http.Request, qp QueryParams) {
+	if !s.checkMetricsRequest(w, r) {
+		return
+	}
+	type field struct {
+		Type        metrics.Type `json:"type"`
+		Unit        string       `json:"unit"`
+		Description string       `json:"description"`
+	}
+	defs := make(map[string]map[string]field)
+	for _, d := range s.MetricsSampler.Definitions() {
+		if defs[d.Namespace] == nil {
+			defs[d.Namespace] = make(map[string]field)
+		}
+		defs[d.Namespace][d.Name] = field{d.Type, d.Unit, d.Description}
+	}
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	s.writeJSON(w, qp, defs)
+}
+
 // handleExpvar serves registered expvar information over HTTP.
 func (s *Service) handleExpvar(w http.ResponseWriter, r *http.Request, qp QueryParams) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
@@ -2114,12 +2207,16 @@ func (s *Service) tlsStats() map[string]any {
 
 // writeResponse writes the given response to the given writer.
 func (s *Service) writeResponse(w http.ResponseWriter, qp QueryParams, j Responser) {
-	var b []byte
-	var err error
 	if qp.Timings() {
 		j.SetTime()
 	}
+	s.writeJSON(w, qp, j)
+}
 
+// writeJSON encodes the response before writing so encoding errors can return HTTP 500.
+func (s *Service) writeJSON(w http.ResponseWriter, qp QueryParams, j any) {
+	var b []byte
+	var err error
 	if qp.Pretty() {
 		b, err = json.MarshalIndent(j, "", "    ")
 	} else {
