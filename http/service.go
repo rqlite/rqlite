@@ -1851,15 +1851,14 @@ func (s *Service) handleMetricsSamples(w http.ResponseWriter, r *http.Request, q
 
 	// An empty poll can return new data on the very next request to the same URL.
 	w.Header().Set("Cache-Control", "no-store")
-	at, hasAt := qp["at"]
-	since, hasSince := qp["since"]
+	hasAt, hasSince := qp.At(), qp.Since()
 	var samples []metrics.Sample
 	switch {
 	case hasAt && hasSince:
 		http.Error(w, "at and since are mutually exclusive", http.StatusBadRequest)
 		return
 	case hasAt:
-		t, err := time.Parse(time.RFC3339Nano, at)
+		t, err := qp.AtTime()
 		if err != nil {
 			http.Error(w, "at must be an RFC3339 timestamp", http.StatusBadRequest)
 			return
@@ -1871,7 +1870,7 @@ func (s *Service) handleMetricsSamples(w http.ResponseWriter, r *http.Request, q
 		}
 		samples = []metrics.Sample{sample}
 	case hasSince:
-		t, err := time.Parse(time.RFC3339Nano, since)
+		t, err := qp.SinceTime()
 		if err != nil {
 			http.Error(w, "since must be an RFC3339 timestamp", http.StatusBadRequest)
 			return

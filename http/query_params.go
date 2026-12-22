@@ -85,6 +85,31 @@ func (qp QueryParams) Pretty() bool {
 	return qp.HasKey("pretty")
 }
 
+const (
+	atParam    = "at"
+	sinceParam = "since"
+)
+
+// At reports whether the request includes an at parameter, even if empty.
+func (qp QueryParams) At() bool {
+	return qp.HasKey(atParam)
+}
+
+// AtTime parses the timestamp for a point-in-time sample lookup.
+func (qp QueryParams) AtTime() (time.Time, error) {
+	return time.Parse(time.RFC3339Nano, qp[atParam])
+}
+
+// Since reports whether the request includes a since parameter, even if empty.
+func (qp QueryParams) Since() bool {
+	return qp.HasKey(sinceParam)
+}
+
+// SinceTime parses the timestamp of the last sample received by the client.
+func (qp QueryParams) SinceTime() (time.Time, error) {
+	return time.Parse(time.RFC3339Nano, qp[sinceParam])
+}
+
 // Bypass returns true if the query parameters indicate bypass mode.
 func (qp QueryParams) Bypass() bool {
 	return qp.HasKey("bypass")

@@ -1405,7 +1405,7 @@ func TestMetricsSamples(t *testing.T) {
 			t.Fatal(err)
 		}
 		s := New("", nil, nil, nil, nil)
-		s.Sampler = sampler
+		s.MetricsSampler = sampler
 
 		if got := fetchSamples(t, s, ""); len(got) != 0 {
 			t.Fatal("expected an empty array before sampling starts")
@@ -1477,7 +1477,7 @@ func TestMetricsMetadata(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := New("", nil, nil, nil, nil)
-	s.Sampler = sampler
+	s.MetricsSampler = sampler
 	w := httptest.NewRecorder()
 	s.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/metrics/metadata?pretty", nil))
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "\n    ") {
@@ -1514,7 +1514,7 @@ func TestMetricsRequests(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, path := range []string{"/metrics/samples", "/metrics/metadata"} {
-		s.Sampler = nil
+		s.MetricsSampler = nil
 		r := httptest.NewRequest(http.MethodGet, path, nil)
 		w := httptest.NewRecorder()
 		s.ServeHTTP(w, r)
@@ -1529,7 +1529,7 @@ func TestMetricsRequests(t *testing.T) {
 		if w.Code != http.StatusServiceUnavailable {
 			t.Errorf("%s: missing sampler got %d", path, w.Code)
 		}
-		s.Sampler = sampler
+		s.MetricsSampler = sampler
 		w = httptest.NewRecorder()
 		s.ServeHTTP(w, r)
 		if w.Code != http.StatusOK {
@@ -4484,7 +4484,7 @@ func fetchSamples(t *testing.T, s *Service, query string) []metrics.Sample {
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 		t.Fatal(err)
 	}
-	if resp.ID != s.Sampler.NodeID() || resp.Interval != s.Sampler.Interval().String() || !resp.Time.Equal(time.Now()) || resp.Values == nil {
+	if resp.ID != s.MetricsSampler.NodeID() || resp.Interval != s.MetricsSampler.Interval().String() || !resp.Time.Equal(time.Now()) || resp.Values == nil {
 		t.Fatalf("unexpected samples response: %s", w.Body)
 	}
 	return resp.Values
