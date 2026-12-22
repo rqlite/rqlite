@@ -7,6 +7,7 @@
     <link rel="icon" href="/console/static/favicon.ico">
     <link rel="stylesheet" href="/console/static/css/style.css">
     <link rel="stylesheet" href="/console/static/css/cluster.css">
+    <link rel="stylesheet" href="/console/static/css/monitoring.css">
 </head>
 <body>
     <div id="app-shell" class="app-shell">
@@ -46,6 +47,10 @@
                 </div>
                 <div class="nav-group">
                     <div class="nav-group-label">Operations</div>
+                    <button class="tab" data-tab="monitoring" type="button">
+                        <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+                        <span>Monitoring</span>
+                    </button>
                     <button class="tab" data-tab="backup" type="button">
                         <svg class="nav-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
                         <span>Backup</span>
@@ -203,6 +208,35 @@
                     <div id="schema-content"></div>
                 </section>
 
+                <section id="monitoring" class="tab-content">
+                    <div class="page-header monitoring-header">
+                        <div class="monitoring-heading">
+                            <div class="monitoring-title-row">
+                                <h2>Monitoring</h2>
+                                <span id="monitoring-live-pill" class="monitoring-live-pill is-live">
+                                    <i class="monitoring-live-dot" aria-hidden="true"></i>
+                                    <span id="monitoring-live-label">Live</span>
+                                </span>
+                            </div>
+                            <p id="monitoring-subtitle" class="page-subtitle">Loading metrics samples from this node…</p>
+                        </div>
+                        <div class="monitoring-controls">
+                            <button type="button" id="monitoring-pause-btn" class="btn-secondary">Pause</button>
+                            <button type="button" id="monitoring-refresh-btn" class="btn-secondary">Refresh</button>
+                        </div>
+                    </div>
+                    <div id="monitoring-error" role="status" class="cluster-message" hidden></div>
+                    <div class="monitoring-subtabs" role="tablist" aria-label="Monitoring categories">
+                        <button type="button" class="monitoring-subtab active" role="tab" aria-selected="true" data-mon-group="rqlite">rqlite</button>
+                        <button type="button" class="monitoring-subtab" role="tab" aria-selected="false" data-mon-group="sqlite">SQLite</button>
+                        <button type="button" class="monitoring-subtab" role="tab" aria-selected="false" data-mon-group="runtime">Go Runtime</button>
+                    </div>
+                    <div id="monitoring-kpis" class="monitoring-kpis"></div>
+                    <div id="monitoring-charts" class="monitoring-charts"></div>
+                    <div id="monitoring-counters" class="monitoring-counters"></div>
+                    <p id="monitoring-footnote" class="monitoring-footnote">Powered by /metrics/samples (in-memory buffer on this node).</p>
+                </section>
+
                 <section id="backup" class="tab-content">
                     <div class="page-header">
                         <div>
@@ -315,5 +349,6 @@
     <script src="/console/static/js/schema.js"></script>
     <script src="/console/static/js/app.js"></script>
     <script src="/console/static/js/cluster.js"></script>
+    <script src="/console/static/js/monitoring.js"></script>
 </body>
 </html>

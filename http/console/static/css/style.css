@@ -679,6 +679,7 @@ main {
 
 .tab-content {
     display: none;
+    scroll-margin-top: calc(var(--topbar-height) + 1.5rem);
 }
 
 .tab-content.active {

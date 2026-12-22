@@ -24,6 +24,7 @@ import (
 	cluster "github.com/rqlite/rqlite/v10/cluster/proto"
 	command "github.com/rqlite/rqlite/v10/command/proto"
 	"github.com/rqlite/rqlite/v10/db"
+	"github.com/rqlite/rqlite/v10/http/console"
 	"github.com/rqlite/rqlite/v10/internal/metrics"
 	"github.com/rqlite/rqlite/v10/proxy"
 	"github.com/rqlite/rqlite/v10/queue"
@@ -1500,6 +1501,24 @@ func TestMetricsMetadata(t *testing.T) {
 			t.Errorf("unexpected definition for %s.%s: %v", d.Namespace, d.Name, f)
 		}
 	}
+
+	// The console's Monitoring tab lists every reading it uses. A reading
+	// that is renamed or changes type would otherwise just show no data.
+	js, err := console.Assets.ReadFile("static/js/monitoring.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, table, _ := strings.Cut(string(js), "var FIELDS = ")
+	table, _, _ = strings.Cut(table, ";")
+	var fields [][4]string // key, namespace, name, type
+	if err := json.Unmarshal([]byte(table), &fields); err != nil || len(fields) == 0 {
+		t.Fatalf("failed to read the console's metric fields: %v", err)
+	}
+	for _, f := range fields {
+		if got := defs[f[1]][f[2]]["type"]; got != f[3] {
+			t.Errorf("console reads %s.%s as type %q, node defines it as %q", f[1], f[2], f[3], got)
+		}
+	}
 }
 
 // TestMetricsRequests checks access control and errors for both metrics endpoints.
@@ -2082,10 +2101,13 @@ func Test_UIStaticAssets(t *testing.T) {
 	// Every script index.html loads must be served from the embedded assets.
 	for _, asset := range []string{
 		"/console/static/css/style.css",
+		"/console/static/css/cluster.css",
+		"/console/static/css/monitoring.css",
 		"/console/static/js/api.js",
 		"/console/static/js/schema.js",
 		"/console/static/js/app.js",
 		"/console/static/js/cluster.js",
+		"/console/static/js/monitoring.js",
 	} {
 		resp, err := client.Get(host + asset)
 		if err != nil {
@@ -4477,6 +4499,7 @@ func fetchSamples(t *testing.T, s *Service, query string) []metrics.Sample {
 	}
 	var resp struct {
 		ID       string           `json:"id"`
+		Start    time.Time        `json:"start_time"`
 		Time     time.Time        `json:"time"`
 		Interval string           `json:"collection_interval"`
 		Values   []metrics.Sample `json:"values"`
@@ -4484,7 +4507,8 @@ func fetchSamples(t *testing.T, s *Service, query string) []metrics.Sample {
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 		t.Fatal(err)
 	}
-	if resp.ID != s.MetricsSampler.NodeID() || resp.Interval != s.MetricsSampler.Interval().String() || !resp.Time.Equal(time.Now()) || resp.Values == nil {
+	if !resp.Start.Equal(s.start) || resp.ID != s.MetricsSampler.NodeID() || resp.Interval != s.MetricsSampler.Interval().String() ||
+		!resp.Time.Equal(time.Now()) || resp.Values == nil {
 		t.Fatalf("unexpected samples response: %s", w.Body)
 	}
 	return resp.Values
