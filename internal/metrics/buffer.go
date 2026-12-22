@@ -9,7 +9,7 @@ import (
 type buffer struct {
 	mu      sync.Mutex
 	samples []Sample
-	oldest  int
+	oldest  int // Physical index in samples corresponding to logical position 0.
 	count   int
 	maxAge  time.Duration
 }
