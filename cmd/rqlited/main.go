@@ -213,7 +213,10 @@ func main() {
 	pxy.SetAPIAddr(cfg.HTTPAdv)
 
 	// Start sampling before opening the store so slow startups are visible.
-	sampler, err := metrics.NewSampler(metrics.Config{NodeID: cfg.NodeID}, str.RaftMetrics())
+	sampler, err := metrics.NewSampler(metrics.Config{
+		NodeID: cfg.NodeID,
+		Dir:    filepath.Join(cfg.DataPath, "metrics"),
+	}, str.RaftMetrics())
 	if err != nil {
 		log.Fatalf("failed to create metrics sampler: %s", err)
 	}

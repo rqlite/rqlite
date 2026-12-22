@@ -5,6 +5,7 @@ import (
 	"errors"
 	"expvar"
 	"fmt"
+	"log"
 	"math"
 	"slices"
 	"time"
@@ -22,6 +23,7 @@ const (
 // Config controls a Sampler. Zero values select the defaults.
 type Config struct {
 	NodeID   string
+	Dir      string // Directory for sample history. Empty keeps samples in memory only.
 	Interval time.Duration
 	Capacity int
 	MaxAge   time.Duration
@@ -56,7 +58,8 @@ type Sampler struct {
 	buffer  buffer
 }
 
-// NewSampler prepares a sampler. Collection begins when Run is called.
+// NewSampler prepares a sampler and restores any saved history for this node.
+// Collection begins when Run is called.
 func NewSampler(cfg Config, sources ...Source) (*Sampler, error) {
 	if cfg.Interval < 0 || cfg.Capacity < 0 || cfg.MaxAge < 0 {
 		return nil, errors.New("sampling interval, capacity and maximum age must be non-negative")
@@ -86,6 +89,9 @@ func NewSampler(cfg Config, sources ...Source) (*Sampler, error) {
 		s.sources[i].Fields = slices.Clone(src.Fields)
 	}
 	s.buffer = newBuffer(cfg.Capacity, cfg.MaxAge)
+	if err := s.restore(); err != nil {
+		log.Printf("failed to restore metrics samples: %s", err)
+	}
 	return s, nil
 }
 
@@ -129,6 +135,9 @@ func (s *Sampler) Run(ctx context.Context) error {
 	defer ticker.Stop()
 	for ctx.Err() == nil {
 		s.buffer.add(s.collect())
+		if err := s.persist(); err != nil {
+			log.Printf("failed to persist metrics samples: %s", err)
+		}
 		select {
 		case <-ctx.Done():
 			return nil
