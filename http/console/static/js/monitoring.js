@@ -1,118 +1,220 @@
-/* Live Monitoring tab: fetches /metrics/history (server in-memory ring buffer) and renders SVG charts. */
+/* Live Monitoring tab: fetches /metrics/samples (server in-memory buffer) and renders SVG charts. */
 (function (root) {
     "use strict";
 
     var PREFS_KEY = "rqlite_monitoring_prefs_v1";
     var SVG_NS = "http://www.w3.org/2000/svg";
+    var MAX_SAMPLES = 180;
+    var MAX_AGE_MS = 30 * 60 * 1000;
 
     function numOrNull(value) {
         return typeof value === "number" && Number.isFinite(value) ? value : null;
     }
 
-    function num(value) {
-        return typeof value === "number" && Number.isFinite(value) ? value : 0;
+    function sumOrNull(a, b) {
+        return typeof a === "number" && Number.isFinite(a) &&
+            typeof b === "number" && Number.isFinite(b) ? a + b : null;
     }
 
-    function parseHistory(payload) {
+    function parseDurationMs(str) {
+        if (typeof str !== "string" || !str) return null;
+        var re = /(\d+(?:\.\d+)?)(ns|us|µs|μs|ms|s|m|h)/g;
+        var units = { ns: 1e-6, us: 1e-3, "µs": 1e-3, "μs": 1e-3, ms: 1, s: 1000, m: 60000, h: 3600000 };
+        var total = 0;
+        var matched = "";
+        var match;
+        while ((match = re.exec(str)) !== null) {
+            matched += match[0];
+            total += parseFloat(match[1]) * units[match[2]];
+        }
+        if (matched !== str || !Number.isFinite(total) || total <= 0) return null;
+        return total;
+    }
+
+    function subMsNanos(ts) {
+        if (typeof ts !== "string") return 0;
+        var match = /\.(\d+)/.exec(ts);
+        if (!match) return 0;
+        var frac = (match[1] + "000000000").slice(0, 9);
+        return parseInt(frac.slice(3), 10) || 0;
+    }
+
+    function compareTimestamps(a, b) {
+        var ta = Date.parse(a);
+        var tb = Date.parse(b);
+        if (!Number.isFinite(ta) || !Number.isFinite(tb)) return null;
+        if (ta !== tb) return ta - tb;
+        return subMsNanos(a) - subMsNanos(b);
+    }
+
+    function compareSamples(a, b) {
+        if (a.t !== b.t) return a.t - b.t;
+        return subMsNanos(a.rawTimestamp) - subMsNanos(b.rawTimestamp);
+    }
+
+    function buildSamplesUrl(since) {
+        if (typeof since === "string" && since) {
+            return "/metrics/samples?since=" + encodeURIComponent(since);
+        }
+        return "/metrics/samples";
+    }
+
+    function shouldResetWindow(prevMeta, nextMeta) {
+        if (!prevMeta || !nextMeta) return false;
+        if (prevMeta.nodeId && nextMeta.nodeId && prevMeta.nodeId !== nextMeta.nodeId) {
+            return true;
+        }
+        if (prevMeta.serverTimeStr && nextMeta.serverTimeStr) {
+            var cmp = compareTimestamps(nextMeta.serverTimeStr, prevMeta.serverTimeStr);
+            if (cmp !== null && cmp < 0) return true;
+        }
+        return false;
+    }
+
+    function mergeSamples(existing, incoming, maxSamples, maxAgeMs) {
+        var limit = typeof maxSamples === "number" && maxSamples > 0 ? maxSamples : MAX_SAMPLES;
+        var ageMs = typeof maxAgeMs === "number" && maxAgeMs > 0 ? maxAgeMs : MAX_AGE_MS;
+        var byTs = Object.create(null);
+        var out = [];
+
+        function add(sample) {
+            if (!sample || !sample.rawTimestamp || !Number.isFinite(sample.t)) return;
+            var idx = byTs[sample.rawTimestamp];
+            if (idx !== undefined) {
+                out[idx] = sample;
+            } else {
+                byTs[sample.rawTimestamp] = out.length;
+                out.push(sample);
+            }
+        }
+
+        if (Array.isArray(existing)) existing.forEach(add);
+        if (Array.isArray(incoming)) incoming.forEach(add);
+
+        out.sort(compareSamples);
+
+        if (out.length) {
+            var cutoff = out[out.length - 1].t - ageMs;
+            var firstKeep = 0;
+            while (firstKeep < out.length && out[firstKeep].t < cutoff) {
+                firstKeep++;
+            }
+            if (firstKeep > 0) out = out.slice(firstKeep);
+        }
+        if (out.length > limit) {
+            out = out.slice(out.length - limit);
+        }
+        return out;
+    }
+
+    function parseSamples(payload) {
         var data = payload || {};
         var entries = Array.isArray(data.values) ? data.values : [];
         var samples = [];
+        var intervalStr = typeof data.collection_interval === "string" ? data.collection_interval : "";
+        var serverTimeStr = typeof data.time === "string" ? data.time : "";
         var meta = {
             nodeId: data.id != null ? String(data.id) : "",
-            serverTime: data.time ? Date.parse(data.time) : NaN,
-            raftRole: "",
-            raftTerm: ""
+            serverTimeStr: serverTimeStr,
+            serverTime: serverTimeStr ? Date.parse(serverTimeStr) : NaN,
+            collectionInterval: intervalStr,
+            collectionIntervalMs: parseDurationMs(intervalStr)
         };
 
         entries.forEach(function (entry) {
-            if (!entry || !entry.values) return;
+            if (!entry || typeof entry.timestamp !== "string" || !entry.timestamp) return;
+            if (!entry.values && !entry.errors) return;
             var ts = Date.parse(entry.timestamp);
             if (!Number.isFinite(ts)) return;
-            var v = entry.values;
+            var v = entry.values || {};
             var vHttp = v.http || null;
             var vRaft = v.raft || null;
             var vStore = v.store || null;
             var vDb = v.db || null;
             var vRt = v.runtime || null;
-            var vMem = (vRt && vRt.memstats) || null;
-
-            if (vRaft) {
-                if (vRaft.role) meta.raftRole = String(vRaft.role);
-                if (vRaft.term != null) meta.raftTerm = String(vRaft.term);
-            }
+            var errs = entry.errors && typeof entry.errors === "object" ? entry.errors : null;
+            var errKeys = errs ? Object.keys(errs).filter(function (k) { return !!errs[k]; }) : [];
 
             samples.push({
                 t: ts,
+                rawTimestamp: entry.timestamp,
+                errors: errKeys.length ? errs : null,
                 d: {
                     // rqlite (HTTP / Raft / Store)
-                    http_queries: vHttp ? num(vHttp.queries) : null,
-                    http_executions: vHttp ? num(vHttp.executions) : null,
-                    http_queued: vHttp ? num(vHttp.queued_executions) : null,
-                    http_requests: vHttp ? num(vHttp.requests) : null,
-                    stmts_query: vHttp ? num(vHttp.query_stmts_rx) : null,
-                    stmts_exec: vHttp ? num(vHttp.execute_stmts_rx) + num(vHttp.queued_executions_num_stmts_rx) : null,
-                    stmts_req: vHttp ? num(vHttp.request_stmts_rx) : null,
+                    http_queries: vHttp ? numOrNull(vHttp.queries) : null,
+                    http_executions: vHttp ? numOrNull(vHttp.executions) : null,
+                    http_queued: vHttp ? numOrNull(vHttp.queued_executions) : null,
+                    http_requests: vHttp ? numOrNull(vHttp.requests) : null,
+                    stmts_query: vHttp ? numOrNull(vHttp.query_stmts_rx) : null,
+                    stmts_exec: vHttp ? sumOrNull(vHttp.execute_stmts_rx, vHttp.queued_executions_num_stmts_rx) : null,
+                    stmts_req: vHttp ? numOrNull(vHttp.request_stmts_rx) : null,
+                    raft_role: vRaft && vRaft.role ? String(vRaft.role) : null,
+                    raft_term: vRaft ? numOrNull(vRaft.term) : null,
                     raft_applied: vRaft ? numOrNull(vRaft.applied_index) : null,
                     raft_commit: vRaft ? numOrNull(vRaft.commit_index) : null,
-                    fsm_apply_us: vStore ? num(vStore.fsm_apply_duration_us) : null,
-                    snapshots: vStore ? num(vStore.num_snapshots) : null,
-                    snapshots_full: vStore ? num(vStore.num_snapshots_full) : null,
-                    snapshots_inc: vStore ? num(vStore.num_snapshots_incremental) : null,
-                    auth_fail: vHttp ? num(vHttp.auth_fail) : null,
-                    leader_not_found: vHttp ? num(vHttp.leader_not_found) : null,
-                    queued_fail: vHttp ? num(vHttp.queued_executions_failed) : null,
-                    verify_leader_fail: vStore ? num(vStore.num_verify_leader_failed) : null,
+                    fsm_apply_us: vStore ? numOrNull(vStore.fsm_apply_duration_us) : null,
+                    snapshots: vStore ? numOrNull(vStore.num_snapshots) : null,
+                    snapshots_full: vStore ? numOrNull(vStore.num_snapshots_full) : null,
+                    snapshots_inc: vStore ? numOrNull(vStore.num_snapshots_incremental) : null,
+                    auth_fail: vHttp ? numOrNull(vHttp.auth_fail) : null,
+                    leader_not_found: vHttp ? numOrNull(vHttp.leader_not_found) : null,
+                    queued_fail: vHttp ? numOrNull(vHttp.queued_executions_failed) : null,
+                    verify_leader_fail: vStore ? numOrNull(vStore.num_verify_leader_failed) : null,
 
                     // SQLite (db)
-                    db_queries: vDb ? num(vDb.queries) : null,
-                    db_executions: vDb ? num(vDb.executions) : null,
-                    db_requests: vDb ? num(vDb.requests) : null,
-                    db_errors: vDb ? num(vDb.query_errors) + num(vDb.execution_errors) : null,
-                    db_query_txns: vDb ? num(vDb.query_transactions) : null,
-                    db_exec_txns: vDb ? num(vDb.execute_transactions) : null,
-                    db_req_txns: vDb ? num(vDb.request_transactions) : null,
-                    checkpoints: vDb ? num(vDb.checkpoints) : null,
-                    checkpoint_ms: vDb ? num(vDb.checkpoint_duration_ms) : null,
-                    wal_compact_ms: vDb ? num(vDb.create_compacted_wal_duration_ms) : null,
-                    precompact_wal_size: vDb ? num(vDb.precompact_wal_size) : null,
-                    compacted_wal_size: vDb ? num(vDb.compacted_wal_size) : null,
-                    wal_truncated: vDb ? num(vDb.checkpoint_wal_truncated) : null,
-                    checkpointed_moves: vDb ? num(vDb.checkpointed_moves) : null,
-                    checkpoint_err: vDb ? num(vDb.checkpoint_errors) + num(vDb.checkpoint_busy_errors) : null,
-                    preupdates: vDb ? num(vDb.preupdates) : null,
-                    open_duration_ms: vDb ? num(vDb.open_duration_ms) : null,
+                    db_queries: vDb ? numOrNull(vDb.queries) : null,
+                    db_executions: vDb ? numOrNull(vDb.executions) : null,
+                    db_requests: vDb ? numOrNull(vDb.requests) : null,
+                    db_errors: vDb ? sumOrNull(vDb.query_errors, vDb.execution_errors) : null,
+                    db_query_txns: vDb ? numOrNull(vDb.query_transactions) : null,
+                    db_exec_txns: vDb ? numOrNull(vDb.execute_transactions) : null,
+                    db_req_txns: vDb ? numOrNull(vDb.request_transactions) : null,
+                    checkpoints: vDb ? numOrNull(vDb.checkpoints) : null,
+                    checkpoint_ms: vDb ? numOrNull(vDb.checkpoint_duration_ms) : null,
+                    wal_compact_ms: vDb ? numOrNull(vDb.create_compacted_wal_duration_ms) : null,
+                    precompact_wal_size: vDb ? numOrNull(vDb.precompact_wal_size) : null,
+                    compacted_wal_size: vDb ? numOrNull(vDb.compacted_wal_size) : null,
+                    wal_truncated: vDb ? numOrNull(vDb.checkpoint_wal_truncated) : null,
+                    checkpointed_moves: vDb ? numOrNull(vDb.checkpointed_moves) : null,
+                    checkpoint_err: vDb ? sumOrNull(vDb.checkpoint_errors, vDb.checkpoint_busy_errors) : null,
+                    preupdates: vDb ? numOrNull(vDb.preupdates) : null,
+                    open_duration_ms: vDb ? numOrNull(vDb.open_duration_ms) : null,
 
-                    // Go Runtime
-                    heap_alloc: vMem ? num(vMem.HeapAlloc) : null,
-                    heap_released: vMem ? num(vMem.HeapReleased) : null,
-                    stack_inuse: vMem ? num(vMem.StackInuse) : null,
-                    sys_bytes: vMem ? num(vMem.Sys) : null,
-                    total_alloc: vMem ? num(vMem.TotalAlloc) : null,
-                    heap_objects: vMem ? num(vMem.HeapObjects) : null,
-                    num_gc: vMem ? num(vMem.NumGC) : null,
-                    next_gc: vMem ? num(vMem.NextGC) : null,
-                    goroutines: vRt ? num(vRt.num_goroutine) : null,
-                    num_cpu: vRt ? num(vRt.num_cpu) : null,
-                    gomaxprocs: vRt ? num(vRt.GOMAXPROCS) : null
+                    // Go Runtime (memstats.* are literal dotted keys inside runtime)
+                    heap_alloc: vRt ? numOrNull(vRt["memstats.HeapAlloc"]) : null,
+                    heap_released: vRt ? numOrNull(vRt["memstats.HeapReleased"]) : null,
+                    stack_inuse: vRt ? numOrNull(vRt["memstats.StackInuse"]) : null,
+                    sys_bytes: vRt ? numOrNull(vRt["memstats.Sys"]) : null,
+                    total_alloc: vRt ? numOrNull(vRt["memstats.TotalAlloc"]) : null,
+                    heap_objects: vRt ? numOrNull(vRt["memstats.HeapObjects"]) : null,
+                    num_gc: vRt ? numOrNull(vRt["memstats.NumGC"]) : null,
+                    next_gc: vRt ? numOrNull(vRt["memstats.NextGC"]) : null,
+                    goroutines: vRt ? numOrNull(vRt.num_goroutine) : null,
+                    num_cpu: vRt ? numOrNull(vRt.num_cpu) : null,
+                    gomaxprocs: vRt ? numOrNull(vRt.GOMAXPROCS) : null
                 }
             });
         });
 
-        samples.sort(function (a, b) { return a.t - b.t; });
+        samples.sort(compareSamples);
         return { samples: samples, meta: meta };
     }
 
-    function estimateGapMs(samples) {
-        if (!samples || samples.length < 2) return 60000;
+    function estimateGapMs(samples, collectionIntervalMs) {
+        var minGap = 60000;
+        if (typeof collectionIntervalMs === "number" && Number.isFinite(collectionIntervalMs) && collectionIntervalMs > 0) {
+            minGap = Math.max(collectionIntervalMs * 3.5, 25000);
+        }
+        if (!samples || samples.length < 2) return minGap;
         var deltas = [];
         for (var i = 1; i < samples.length; i++) {
             var dt = samples[i].t - samples[i - 1].t;
             if (dt > 0) deltas.push(dt);
         }
-        if (!deltas.length) return 60000;
+        if (!deltas.length) return minGap;
         deltas.sort(function (a, b) { return a - b; });
         var median = deltas[Math.floor(deltas.length / 2)];
-        return Math.max(median * 3.5, 60000);
+        return Math.max(median * 3.5, minGap);
     }
 
     // Computes series points aligned to samples: [{ t, v, gap }]
@@ -239,6 +341,14 @@
         return null;
     }
 
+    function latestStr(samples, key) {
+        for (var i = samples.length - 1; i >= 0; i--) {
+            var v = samples[i] && samples[i].d ? samples[i].d[key] : null;
+            if (typeof v === "string" && v) return v;
+        }
+        return "";
+    }
+
     var FORMATTERS = {
         rate: formatRate,
         count: formatCount,
@@ -249,7 +359,12 @@
     };
 
     var api = {
-        parseHistory: parseHistory,
+        parseSamples: parseSamples,
+        mergeSamples: mergeSamples,
+        buildSamplesUrl: buildSamplesUrl,
+        parseDurationMs: parseDurationMs,
+        compareTimestamps: compareTimestamps,
+        shouldResetWindow: shouldResetWindow,
         estimateGapMs: estimateGapMs,
         computeSeries: computeSeries,
         niceMax: niceMax,
@@ -275,6 +390,7 @@
     var chartsEl = document.getElementById("monitoring-charts");
     var countersEl = document.getElementById("monitoring-counters");
     var subtitleEl = document.getElementById("monitoring-subtitle");
+    var footnoteEl = document.getElementById("monitoring-footnote");
     var errorEl = document.getElementById("monitoring-error");
     var livePill = document.getElementById("monitoring-live-pill");
     var liveLabel = document.getElementById("monitoring-live-label");
@@ -285,7 +401,9 @@
 
     var GROUPS = {
         rqlite: {
-            kpis: function (samples, meta) {
+            kpis: function (samples) {
+                var role = latestStr(samples, "raft_role");
+                var term = latestVal(samples, "raft_term");
                 var applied = latestVal(samples, "raft_applied");
                 var commit = latestVal(samples, "raft_commit");
                 var q = latestVal(samples, "http_queries");
@@ -299,8 +417,8 @@
                 return [
                     {
                         label: "Raft State",
-                        value: meta.raftRole || "—",
-                        sub: meta.raftTerm !== "" ? "Term " + meta.raftTerm : "Waiting for raft metrics"
+                        value: role || "—",
+                        sub: term !== null ? "Term " + term : "Waiting for raft metrics"
                     },
                     {
                         label: "Applied Index",
@@ -367,10 +485,10 @@
                 var queuedFail = latestVal(samples, "queued_fail");
                 var verifyFail = latestVal(samples, "verify_leader_fail");
                 return [
-                    { label: "Auth failures", value: authFail !== null ? authFail.toLocaleString() : "0", alert: authFail > 0 },
-                    { label: "Leader not found", value: noLeader !== null ? noLeader.toLocaleString() : "0", alert: noLeader > 0 },
-                    { label: "Queued write failures", value: queuedFail !== null ? queuedFail.toLocaleString() : "0", alert: queuedFail > 0 },
-                    { label: "Verify leader failures", value: verifyFail !== null ? verifyFail.toLocaleString() : "0", alert: verifyFail > 0 }
+                    { label: "Auth failures", value: authFail !== null ? authFail.toLocaleString() : "—", alert: authFail !== null && authFail > 0 },
+                    { label: "Leader not found", value: noLeader !== null ? noLeader.toLocaleString() : "—", alert: noLeader !== null && noLeader > 0 },
+                    { label: "Queued write failures", value: queuedFail !== null ? queuedFail.toLocaleString() : "—", alert: queuedFail !== null && queuedFail > 0 },
+                    { label: "Verify leader failures", value: verifyFail !== null ? verifyFail.toLocaleString() : "—", alert: verifyFail !== null && verifyFail > 0 }
                 ];
             }
         },
@@ -459,10 +577,10 @@
                 var dbErr = latestVal(samples, "db_errors");
                 var cpErr = latestVal(samples, "checkpoint_err");
                 return [
-                    { label: "Checkpointed frames", value: moves !== null ? moves.toLocaleString() : "0", alert: false },
-                    { label: "CDC preupdate hooks", value: preupdates !== null ? preupdates.toLocaleString() : "0", alert: false },
-                    { label: "SQL errors", value: dbErr !== null ? dbErr.toLocaleString() : "0", alert: dbErr > 0 },
-                    { label: "Checkpoint errors", value: cpErr !== null ? cpErr.toLocaleString() : "0", alert: cpErr > 0 }
+                    { label: "Checkpointed frames", value: moves !== null ? moves.toLocaleString() : "—", alert: false },
+                    { label: "CDC preupdate hooks", value: preupdates !== null ? preupdates.toLocaleString() : "—", alert: false },
+                    { label: "SQL errors", value: dbErr !== null ? dbErr.toLocaleString() : "—", alert: dbErr !== null && dbErr > 0 },
+                    { label: "Checkpoint errors", value: cpErr !== null ? cpErr.toLocaleString() : "—", alert: cpErr !== null && cpErr > 0 }
                 ];
             }
         },
@@ -564,11 +682,13 @@
         hasError: false,
         loadedOnce: false,
         samples: [],
+        lastTimestamp: "",
         meta: {
             nodeId: "",
+            serverTimeStr: "",
             serverTime: NaN,
-            raftRole: "",
-            raftTerm: ""
+            collectionInterval: "",
+            collectionIntervalMs: null
         }
     };
 
@@ -610,15 +730,22 @@
     function updateHeaderStatus() {
         var n = state.samples.length;
         var nodeLabel = state.meta.nodeId ? "Node " + state.meta.nodeId : "This node";
+        var latestErrors = n && state.samples[n - 1].errors ? Object.keys(state.samples[n - 1].errors) : [];
+        var partialSuffix = latestErrors.length ? " · partial (" + latestErrors.join(", ") + ")" : "";
         if (n >= 2) {
             var span = formatSpan(state.samples[n - 1].t - state.samples[0].t);
-            subtitleEl.textContent = nodeLabel + " · " + n + " samples (" + span + ") · Updated " + formatTime(state.samples[n - 1].t);
+            subtitleEl.textContent = nodeLabel + " · " + n + " samples (" + span + ") · Updated " + formatTime(state.samples[n - 1].t) + partialSuffix;
         } else if (n === 1) {
-            subtitleEl.textContent = nodeLabel + " · 1 sample in buffer — waiting for next server sample to calculate rates…";
+            subtitleEl.textContent = nodeLabel + " · 1 sample in buffer — waiting for next server sample to calculate rates…" + partialSuffix;
         } else if (state.loadedOnce) {
-            subtitleEl.textContent = nodeLabel + " · No samples recorded in /metrics/history yet.";
+            subtitleEl.textContent = nodeLabel + " · No samples recorded in /metrics/samples yet.";
         } else {
-            subtitleEl.textContent = "Loading metrics history from this node…";
+            subtitleEl.textContent = "Loading metrics samples from this node…";
+        }
+        if (footnoteEl) {
+            footnoteEl.textContent = state.meta.collectionInterval
+                ? "Powered by /metrics/samples (in-memory buffer on this node, sampled every " + state.meta.collectionInterval + ")."
+                : "Powered by /metrics/samples (in-memory buffer on this node).";
         }
 
         livePill.className = "monitoring-live-pill " +
@@ -964,7 +1091,7 @@
     function render() {
         updateHeaderStatus();
         var groupDef = GROUPS[state.group] || GROUPS.rqlite;
-        var maxGapMs = estimateGapMs(state.samples);
+        var maxGapMs = estimateGapMs(state.samples, state.meta.collectionIntervalMs);
 
         // KPI strip
         var kpis = groupDef.kpis(state.samples, state.meta);
@@ -1004,6 +1131,14 @@
         }
     }
 
+    function fetchSamples(since, signal) {
+        var url = buildSamplesUrl(since);
+        return fetch(url, { signal: signal }).then(function (resp) {
+            if (!resp.ok) throw new Error("HTTP " + resp.status + " from " + url);
+            return resp.json();
+        });
+    }
+
     function poll(force) {
         if (state.busy || (!force && (!isActive() || state.paused))) return;
         state.busy = true;
@@ -1014,20 +1149,54 @@
         }
         var controller = new AbortController();
         var timeout = setTimeout(function () { controller.abort(); }, 8000);
-        fetch("/metrics/history", { signal: controller.signal }).then(function (resp) {
-            if (!resp.ok) throw new Error("HTTP " + resp.status + " from /metrics/history");
-            return resp.json();
-        }).then(function (payload) {
-            var parsed = parseHistory(payload);
-            state.samples = parsed.samples;
-            state.meta = parsed.meta;
+        var usedSince = state.lastTimestamp;
+
+        fetchSamples(usedSince, controller.signal).then(function (payload) {
+            var parsed = parseSamples(payload);
+            var needsFullRefresh = Boolean(usedSince) && shouldResetWindow(state.meta, parsed.meta);
+            if (!needsFullRefresh) {
+                return { parsed: parsed, full: !usedSince };
+            }
+            return fetchSamples("", controller.signal).then(function (fullPayload) {
+                return { parsed: parseSamples(fullPayload), full: true };
+            });
+        }).then(function (result) {
+            var parsed = result.parsed;
+            var hadError = state.hasError;
+            var prevLoaded = state.loadedOnce;
+            var prevNodeId = state.meta.nodeId;
+            var prevInterval = state.meta.collectionInterval;
+            if (result.full) {
+                state.samples = mergeSamples([], parsed.samples);
+                state.meta = parsed.meta;
+            } else {
+                state.samples = mergeSamples(state.samples, parsed.samples);
+                state.meta = {
+                    nodeId: parsed.meta.nodeId || state.meta.nodeId,
+                    serverTimeStr: parsed.meta.serverTimeStr,
+                    serverTime: parsed.meta.serverTime,
+                    collectionInterval: parsed.meta.collectionInterval || state.meta.collectionInterval,
+                    collectionIntervalMs: parsed.meta.collectionIntervalMs || state.meta.collectionIntervalMs
+                };
+            }
+            state.lastTimestamp = state.samples.length
+                ? state.samples[state.samples.length - 1].rawTimestamp
+                : "";
             state.loadedOnce = true;
             state.hasError = false;
             errorEl.hidden = true;
-            if (section.classList.contains("active")) render();
+            if (section.classList.contains("active")) {
+                var changed = result.full || parsed.samples.length > 0 || !prevLoaded ||
+                    state.meta.nodeId !== prevNodeId || state.meta.collectionInterval !== prevInterval;
+                if (changed) {
+                    render();
+                } else if (hadError) {
+                    updateHeaderStatus();
+                }
+            }
         }).catch(function (err) {
             state.hasError = true;
-            errorEl.textContent = "Unable to load /metrics/history: " +
+            errorEl.textContent = "Unable to load /metrics/samples: " +
                 (err.name === "AbortError" ? "request timed out" : err.message);
             errorEl.hidden = false;
             if (section.classList.contains("active")) updateHeaderStatus();

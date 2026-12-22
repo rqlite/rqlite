@@ -218,10 +218,10 @@
                                     <span id="monitoring-live-label">Live</span>
                                 </span>
                             </div>
-                            <p id="monitoring-subtitle" class="page-subtitle">Loading metrics history from this node…</p>
+                            <p id="monitoring-subtitle" class="page-subtitle">Loading metrics samples from this node…</p>
                         </div>
                         <div class="monitoring-controls">
-                            <label class="monitoring-interval" title="Polling interval for /metrics/history">
+                            <label class="monitoring-interval" title="Polling interval for /metrics/samples">
                                 Refresh
                                 <select id="monitoring-interval">
                                     <option value="5000">5s</option>
@@ -242,7 +242,7 @@
                     <div id="monitoring-kpis" class="monitoring-kpis"></div>
                     <div id="monitoring-charts" class="monitoring-charts"></div>
                     <div id="monitoring-counters" class="monitoring-counters"></div>
-                    <p id="monitoring-footnote" class="monitoring-footnote">Powered by /metrics/history (in-memory ring buffer on this node).</p>
+                    <p id="monitoring-footnote" class="monitoring-footnote">Powered by /metrics/samples (in-memory buffer on this node).</p>
                 </section>
 
                 <section id="backup" class="tab-content">
