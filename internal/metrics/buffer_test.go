@@ -122,7 +122,8 @@ func TestBufferConcurrentAccess(t *testing.T) {
 	}
 	wg.Wait()
 
-	// The newest timestamps must survive regardless of which writer finished last.
+	// Only samples from goroutines assigned timestamps in the final 10 ms
+	// should survive, regardless of the order in which the goroutines ran.
 	all := buf.all()
 	if len(all) != capacity {
 		t.Fatalf("got %d samples, want %d", len(all), capacity)
