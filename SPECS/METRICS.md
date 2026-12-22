@@ -10,14 +10,16 @@ authentication enabled, both require the `status` permission.
 
 ## GET /metrics/samples
 
-The response contains the node ID, the time the node generated the response,
-the collection interval, and a `values` array of samples in timestamp order,
-oldest first. Each sample's `timestamp` is the UTC start of its collection pass.
+The response contains the node ID, the HTTP service's UTC startup time
+(`start_time`), the response time (`time`), the collection interval, and a
+`values` array of samples in timestamp order, oldest first. Each sample's
+`timestamp` is the UTC start of its collection pass.
 Here is a response with one sample and a subset of the fields.
 
 ```json
 {
   "id": "node-1",
+  "start_time": "2026-12-22T11:59:59Z",
   "time": "2026-12-22T12:00:01Z",
   "collection_interval": "10s",
   "values": [
@@ -63,10 +65,16 @@ curl -sSG http://localhost:4001/metrics/samples \
   --data-urlencode 'since=2026-12-22T12:00:00.123456789Z'
 ```
 
-Keep the previous timestamp on an empty poll. If the timestamp predates
-the oldest retained sample, the response contains the whole available window.
-A clock adjustment backwards can put new readings at or before the last
-timestamp. Refresh the full window after a clock rollback or node change.
+Keep the previous timestamp on an empty poll. Expire displayed samples older
+than 30 minutes relative to the response time, even on empty polls. If the
+timestamp predates the oldest retained sample, the response contains the
+whole available window.
+
+Refresh the full window whenever `id` or `start_time` changes, including a
+restart with the same node ID. A clock adjustment backwards can put new
+readings at or before the last timestamp. If `time` moves backwards, refresh
+the full window. While any retained timestamp is later than `time`, omit
+future readings from the display and keep fetching the full window.
 
 ## GET /metrics/metadata
 

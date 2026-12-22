@@ -64,6 +64,7 @@
         if (prevMeta.nodeId && nextMeta.nodeId && prevMeta.nodeId !== nextMeta.nodeId) {
             return true;
         }
+        if (prevMeta.startTime !== nextMeta.startTime) return true;
         if (prevMeta.serverTimeStr && nextMeta.serverTimeStr) {
             var cmp = compareTimestamps(nextMeta.serverTimeStr, prevMeta.serverTimeStr);
             if (cmp !== null && cmp < 0) return true;
@@ -71,7 +72,7 @@
         return false;
     }
 
-    function mergeSamples(existing, incoming, maxSamples, maxAgeMs) {
+    function mergeSamples(existing, incoming, maxSamples, maxAgeMs, meta) {
         var limit = typeof maxSamples === "number" && maxSamples > 0 ? maxSamples : MAX_SAMPLES;
         var ageMs = typeof maxAgeMs === "number" && maxAgeMs > 0 ? maxAgeMs : MAX_AGE_MS;
         var byTs = Object.create(null);
@@ -93,18 +94,20 @@
 
         out.sort(compareSamples);
 
-        if (out.length) {
-            var cutoff = out[out.length - 1].t - ageMs;
-            var firstKeep = 0;
-            while (firstKeep < out.length && out[firstKeep].t < cutoff) {
-                firstKeep++;
-            }
-            if (firstKeep > 0) out = out.slice(firstKeep);
+        if (!out.length) return out;
+        // Match server-side expiration on reads, even when collection has stopped.
+        var now = meta && Number.isFinite(meta.serverTime)
+            ? { t: meta.serverTime, rawTimestamp: meta.serverTimeStr }
+            : out[out.length - 1];
+        var cutoff = now.t - ageMs;
+        var first = 0;
+        var end = out.length;
+        while (first < end && out[first].t <= cutoff) {
+            if (out[first].t === cutoff && subMsNanos(out[first].rawTimestamp) >= subMsNanos(now.rawTimestamp)) break;
+            first++;
         }
-        if (out.length > limit) {
-            out = out.slice(out.length - limit);
-        }
-        return out;
+        while (end > first && compareSamples(out[end - 1], now) > 0) end--;
+        return out.slice(Math.max(first, end - limit), end);
     }
 
     function parseSamples(payload) {
@@ -115,6 +118,7 @@
         var serverTimeStr = typeof data.time === "string" ? data.time : "";
         var meta = {
             nodeId: data.id != null ? String(data.id) : "",
+            startTime: typeof data.start_time === "string" ? data.start_time : "",
             serverTimeStr: serverTimeStr,
             serverTime: serverTimeStr ? Date.parse(serverTimeStr) : NaN,
             collectionInterval: intervalStr,
@@ -201,20 +205,17 @@
     }
 
     function estimateGapMs(samples, collectionIntervalMs) {
-        var minGap = 60000;
-        if (typeof collectionIntervalMs === "number" && Number.isFinite(collectionIntervalMs) && collectionIntervalMs > 0) {
-            minGap = Math.max(collectionIntervalMs * 3.5, 25000);
-        }
-        if (!samples || samples.length < 2) return minGap;
+        // Allow scheduling jitter without inferring a slower cadence from an outage.
+        if (Number.isFinite(collectionIntervalMs) && collectionIntervalMs > 0) return collectionIntervalMs * 1.5;
+        if (!samples || samples.length < 2) return 60000;
         var deltas = [];
         for (var i = 1; i < samples.length; i++) {
             var dt = samples[i].t - samples[i - 1].t;
             if (dt > 0) deltas.push(dt);
         }
-        if (!deltas.length) return minGap;
+        if (!deltas.length) return 60000;
         deltas.sort(function (a, b) { return a - b; });
-        var median = deltas[Math.floor(deltas.length / 2)];
-        return Math.max(median * 3.5, minGap);
+        return deltas[Math.floor((deltas.length - 1) / 2)] * 1.5;
     }
 
     // Computes series points aligned to samples: [{ t, v, gap }]
@@ -334,19 +335,13 @@
     }
 
     function latestVal(samples, key) {
-        for (var i = samples.length - 1; i >= 0; i--) {
-            var v = samples[i] && samples[i].d ? samples[i].d[key] : null;
-            if (typeof v === "number" && Number.isFinite(v)) return v;
-        }
-        return null;
+        var latest = samples[samples.length - 1];
+        return latest ? numOrNull(latest.d[key]) : null;
     }
 
     function latestStr(samples, key) {
-        for (var i = samples.length - 1; i >= 0; i--) {
-            var v = samples[i] && samples[i].d ? samples[i].d[key] : null;
-            if (typeof v === "string" && v) return v;
-        }
-        return "";
+        var latest = samples[samples.length - 1];
+        return latest && typeof latest.d[key] === "string" ? latest.d[key] : "";
     }
 
     var FORMATTERS = {
@@ -536,7 +531,7 @@
                         { key: "db_queries", label: "Queries", mode: "rate", color: "var(--chart-blue)" },
                         { key: "db_executions", label: "Executions", mode: "rate", color: "var(--chart-green)" },
                         { key: "db_requests", label: "Unified", mode: "rate", color: "var(--chart-amber)" },
-                        { key: "db_errors", label: "Errors", mode: "rate", color: "var(--chart-red)" }
+                        { key: "db_errors", label: "Errors", mode: "rate", color: "var(--chart-red)", includeInTotal: false }
                     ]
                 },
                 {
@@ -685,6 +680,7 @@
         lastTimestamp: "",
         meta: {
             nodeId: "",
+            startTime: "",
             serverTimeStr: "",
             serverTime: NaN,
             collectionInterval: "",
@@ -772,29 +768,23 @@
 
         var primaryPts = computed[0].points;
         var primaryVals = primaryPts.filter(function (p) { return typeof p.v === "number"; }).map(function (p) { return p.v; });
-        var latestPrimary = primaryVals.length ? primaryVals[primaryVals.length - 1] : null;
+        var latestPrimary = primaryPts.length ? primaryPts[primaryPts.length - 1].v : null;
         var maxPrimary = primaryVals.length ? Math.max.apply(null, primaryVals) : null;
         var avgPrimary = primaryVals.length ? primaryVals.reduce(function (a, b) { return a + b; }, 0) / primaryVals.length : null;
 
-        // If multi-series rate chart, show summed latest rate and peak of summed total rate
+        // Only complete intervals contribute to the total or its peak.
         var headlineValue = latestPrimary;
         var multiRatePeak = null;
-        if (chartDef.series.length > 1 && chartDef.kind === "rate" && samples.length) {
-            var totals = [];
+        var multiRate = chartDef.series.length > 1 && chartDef.kind === "rate";
+        if (multiRate) {
+            var contributors = computed.filter(function (s) { return s.def.includeInTotal !== false; });
             for (var ti = 0; ti < samples.length; ti++) {
-                var tSum = 0;
-                var tAny = false;
-                computed.forEach(function (s) {
-                    var v = s.points[ti] && s.points[ti].v;
-                    if (typeof v === "number") { tSum += v; tAny = true; }
-                });
-                if (tAny) totals.push(tSum);
-            }
-            if (totals.length) {
-                headlineValue = totals[totals.length - 1];
-                multiRatePeak = Math.max.apply(null, totals);
-            } else {
-                headlineValue = null;
+                headlineValue = contributors.reduce(function (total, s) {
+                    return sumOrNull(total, s.points[ti].v);
+                }, 0);
+                if (headlineValue !== null && (multiRatePeak === null || headlineValue > multiRatePeak)) {
+                    multiRatePeak = headlineValue;
+                }
             }
         }
 
@@ -806,8 +796,8 @@
         var statsText = "";
         if (chartDef.series.length === 1 && maxPrimary !== null) {
             statsText = "Peak " + fmt(maxPrimary) + " · Avg " + fmt(avgPrimary);
-        } else if (multiRatePeak !== null) {
-            statsText = "Peak total " + fmt(multiRatePeak);
+        } else if (multiRate) {
+            statsText = multiRatePeak !== null ? "Peak total " + fmt(multiRatePeak) : "Waiting for complete samples";
         } else if (allValues.length) {
             statsText = "Peak " + fmt(Math.max.apply(null, allValues));
         } else {
@@ -1073,10 +1063,7 @@
         var legend = document.createElement("div");
         legend.className = "mon-chart-legend";
         legend.innerHTML = computed.map(function (series) {
-            var val = null;
-            for (var j = series.points.length - 1; j >= 0; j--) {
-                if (typeof series.points[j].v === "number") { val = series.points[j].v; break; }
-            }
+            var val = series.points.length ? series.points[series.points.length - 1].v : null;
             return '<span class="mon-legend-item">' +
                 '<i class="mon-swatch" style="background:' + series.def.color + '" aria-hidden="true"></i>' +
                 '<span>' + escapeHTML(series.def.label) + '</span>' +
@@ -1157,6 +1144,8 @@
             if (!needsFullRefresh) {
                 return { parsed: parsed, full: !usedSince };
             }
+            // A failed replacement request must retry the full window.
+            state.lastTimestamp = "";
             return fetchSamples("", controller.signal).then(function (fullPayload) {
                 return { parsed: parseSamples(fullPayload), full: true };
             });
@@ -1166,27 +1155,36 @@
             var prevLoaded = state.loadedOnce;
             var prevNodeId = state.meta.nodeId;
             var prevInterval = state.meta.collectionInterval;
+            var prevCount = state.samples.length;
+            state.samples = mergeSamples(result.full ? [] : state.samples, parsed.samples,
+                MAX_SAMPLES, MAX_AGE_MS, parsed.meta);
             if (result.full) {
-                state.samples = mergeSamples([], parsed.samples);
                 state.meta = parsed.meta;
             } else {
-                state.samples = mergeSamples(state.samples, parsed.samples);
                 state.meta = {
                     nodeId: parsed.meta.nodeId || state.meta.nodeId,
+                    startTime: parsed.meta.startTime,
                     serverTimeStr: parsed.meta.serverTimeStr,
                     serverTime: parsed.meta.serverTime,
                     collectionInterval: parsed.meta.collectionInterval || state.meta.collectionInterval,
                     collectionIntervalMs: parsed.meta.collectionIntervalMs || state.meta.collectionIntervalMs
                 };
             }
-            state.lastTimestamp = state.samples.length
-                ? state.samples[state.samples.length - 1].rawTimestamp
-                : "";
+            // After rollback, the buffer can still contain pre-rollback samples
+            // ahead of the server clock. Reconcile until the clock catches up.
+            var newest = parsed.samples[parsed.samples.length - 1];
+            if (newest && compareTimestamps(newest.rawTimestamp, parsed.meta.serverTimeStr) > 0) {
+                state.lastTimestamp = "";
+            } else if (newest) {
+                state.lastTimestamp = newest.rawTimestamp;
+            } else if (result.full) {
+                state.lastTimestamp = "";
+            }
             state.loadedOnce = true;
             state.hasError = false;
             errorEl.hidden = true;
             if (section.classList.contains("active")) {
-                var changed = result.full || parsed.samples.length > 0 || !prevLoaded ||
+                var changed = result.full || parsed.samples.length > 0 || state.samples.length !== prevCount || !prevLoaded ||
                     state.meta.nodeId !== prevNodeId || state.meta.collectionInterval !== prevInterval;
                 if (changed) {
                     render();

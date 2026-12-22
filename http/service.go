@@ -1880,6 +1880,7 @@ func (s *Service) handleMetricsSamples(w http.ResponseWriter, r *http.Request, q
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	s.writeJSON(w, qp, map[string]any{
 		"id":                  s.MetricsSampler.NodeID(),
+		"start_time":          s.start.UTC(),
 		"time":                time.Now().UTC(),
 		"collection_interval": s.MetricsSampler.Interval().String(),
 		"values":              samples,

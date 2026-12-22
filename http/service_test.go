@@ -4480,6 +4480,7 @@ func fetchSamples(t *testing.T, s *Service, query string) []metrics.Sample {
 	}
 	var resp struct {
 		ID       string           `json:"id"`
+		Start    time.Time        `json:"start_time"`
 		Time     time.Time        `json:"time"`
 		Interval string           `json:"collection_interval"`
 		Values   []metrics.Sample `json:"values"`
@@ -4487,7 +4488,8 @@ func fetchSamples(t *testing.T, s *Service, query string) []metrics.Sample {
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 		t.Fatal(err)
 	}
-	if resp.ID != s.MetricsSampler.NodeID() || resp.Interval != s.MetricsSampler.Interval().String() || !resp.Time.Equal(time.Now()) || resp.Values == nil {
+	if !resp.Start.Equal(s.start) || resp.ID != s.MetricsSampler.NodeID() || resp.Interval != s.MetricsSampler.Interval().String() ||
+		!resp.Time.Equal(time.Now()) || resp.Values == nil {
 		t.Fatalf("unexpected samples response: %s", w.Body)
 	}
 	return resp.Values

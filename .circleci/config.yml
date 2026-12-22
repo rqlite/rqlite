@@ -320,6 +320,7 @@ jobs:
       - run: node http/console/tests/schema.test.js
       - run: node http/console/tests/api.test.js
       - run: node http/console/tests/cluster.test.js
+      - run: node http/console/tests/monitoring.test.js
     resource_class: large
 
 workflows:
