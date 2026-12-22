@@ -2,7 +2,6 @@ package backup
 
 import (
 	"context"
-	"expvar"
 	"fmt"
 	"io"
 	"log"
@@ -12,6 +11,7 @@ import (
 
 	"github.com/rqlite/rqlite/v10/db/humanize"
 	"github.com/rqlite/rqlite/v10/internal/fsutil"
+	"github.com/rqlite/rqlite/v10/internal/metrics"
 	"github.com/rqlite/rqlite/v10/internal/progress"
 )
 
@@ -43,34 +43,21 @@ type DataProvider interface {
 	Provide(w io.Writer) error
 }
 
-// stats captures stats for the Uploader service.
-var stats *expvar.Map
+var (
+	stats = metrics.NewMap("uploader")
 
-const (
-	numUploadsOK        = "num_uploads_ok"
-	numUploadsFail      = "num_uploads_fail"
-	numUploadsSkipped   = "num_uploads_skipped"
-	numUploadsSkippedID = "num_uploads_skipped_id"
-	numSumGetFail       = "num_sum_get_fail"
-	totalUploadBytes    = "total_upload_bytes"
-	lastUploadBytes     = "last_upload_bytes"
+	numUploadsOK        = stats.Counter("num_uploads_ok", metrics.Count, "Successful backup uploads.")
+	numUploadsFail      = stats.Counter("num_uploads_fail", metrics.Count, "Upload attempts that returned an error from storage.")
+	numUploadsSkipped   = stats.Counter("num_uploads_skipped", metrics.Count, "Uploads skipped because the local index had not advanced.")
+	numUploadsSkippedID = stats.Counter("num_uploads_skipped_id", metrics.Count, "Uploads skipped because the stored backup already had the current index.")
+	numSumGetFail       = stats.Counter("num_sum_get_fail", metrics.Count, "Failed lookups of the stored backup ID.")
+	totalUploadBytes    = stats.Counter("total_upload_bytes", metrics.Bytes, "Bytes read by storage during successful uploads.")
+	lastUploadBytes     = stats.Gauge("last_upload_bytes", metrics.Bytes, "Bytes read by storage during the last successful upload.")
 )
-
-func init() {
-	stats = expvar.NewMap("uploader")
-	ResetStats()
-}
 
 // ResetStats resets the expvar stats for this module. Mostly for test purposes.
 func ResetStats() {
-	stats.Init()
-	stats.Add(numUploadsOK, 0)
-	stats.Add(numUploadsFail, 0)
-	stats.Add(numUploadsSkipped, 0)
-	stats.Add(numUploadsSkippedID, 0)
-	stats.Add(numSumGetFail, 0)
-	stats.Add(totalUploadBytes, 0)
-	stats.Add(lastUploadBytes, 0)
+	stats.Reset()
 }
 
 // Uploader is a service that periodically uploads data to a storage service.
@@ -149,7 +136,7 @@ func (u *Uploader) upload(ctx context.Context) error {
 		return err
 	}
 	if li <= u.lastIndex {
-		stats.Add(numUploadsSkipped, 1)
+		numUploadsSkipped.Add(1)
 		return nil
 	}
 
@@ -185,10 +172,10 @@ func (u *Uploader) upload(ctx context.Context) error {
 		// uploader started. Double-check that we really need to upload.
 		currID, err := u.storageClient.CurrentID(ctx)
 		if err != nil {
-			stats.Add(numSumGetFail, 1)
+			numSumGetFail.Add(1)
 			u.logger.Printf("failed to get current ID from %s: %v", u.storageClient, err)
 		} else if currID == strconv.FormatUint(li, 10) {
-			stats.Add(numUploadsSkippedID, 1)
+			numUploadsSkippedID.Add(1)
 			return nil
 		}
 	}
@@ -200,15 +187,15 @@ func (u *Uploader) upload(ctx context.Context) error {
 	startTime := time.Now()
 	err = u.storageClient.Upload(ctx, cr, strconv.FormatUint(li, 10))
 	if err != nil {
-		stats.Add(numUploadsFail, 1)
+		numUploadsFail.Add(1)
 		return err
 	}
 
 	// Successful upload!
 	u.lastIndex = li
-	stats.Add(numUploadsOK, 1)
-	stats.Add(totalUploadBytes, cr.Count())
-	stats.Get(lastUploadBytes).(*expvar.Int).Set(cr.Count())
+	numUploadsOK.Add(1)
+	totalUploadBytes.Add(cr.Count())
+	lastUploadBytes.Set(cr.Count())
 	u.lastUploadTime = time.Now()
 	u.lastUploadDuration = time.Since(startTime)
 	u.logger.Printf("completed auto upload of %s to %s in %s",

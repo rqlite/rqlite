@@ -72,7 +72,7 @@ func (e *Executor) RemoveAll(path string) error {
 // checkpoint before processing the remaining WALs.
 func (e *Executor) Checkpoint(dbPath string, wals []string) (int, error) {
 	startT := time.Now()
-	defer recordDuration(checkpointDuration, startT)
+	defer checkpointDuration.Since(startT)
 
 	walPath := dbPath + "-wal"
 
@@ -170,7 +170,7 @@ func (e *Executor) CopyFile(src, dst string) error {
 // the sidecar with the current checksum.
 func (e *Executor) CalcCRC32(dataPath, crcPath string) error {
 	startT := time.Now()
-	defer recordDuration(calcCRC32Duration, startT)
+	defer calcCRC32Duration.Since(startT)
 
 	sum, err := rsum.CRC32(dataPath)
 	if err != nil {

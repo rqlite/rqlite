@@ -6,7 +6,6 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"expvar"
 	"fmt"
 	"io"
 	"io/fs"
@@ -22,6 +21,7 @@ import (
 	command "github.com/rqlite/rqlite/v10/command/proto"
 	"github.com/rqlite/rqlite/v10/db/humanize"
 	"github.com/rqlite/rqlite/v10/internal/fsutil"
+	"github.com/rqlite/rqlite/v10/internal/metrics"
 	"github.com/rqlite/rqlite/v10/internal/rsum"
 )
 
@@ -41,40 +41,44 @@ const (
 	durToOpenLog          = 2 * time.Second
 )
 
-const (
-	openDuration                 = "open_duration_ms"
-	numCheckpoints               = "checkpoints"
-	numCheckpointErrors          = "checkpoint_errors"
-	numCheckpointedMoves         = "checkpointed_moves"
-	checkpointDuration           = "checkpoint_duration_ms"
-	createCompactedWALDuration   = "create_compacted_wal_duration_ms"
-	preCompactWALSize            = "precompact_wal_size"
-	compactedWALSize             = "compacted_wal_size"
-	numCheckpointTotal           = "checkpoint_total"
-	numCheckpointBusyErrors      = "checkpoint_busy_errors"
-	numCheckpointInvariantErrors = "checkpoint_invariant_errors"
-	numCheckpointPartial         = "checkpoint_partial"
-	numCheckpointWALTruncated    = "checkpoint_wal_truncated"
-	numExecutions                = "executions"
-	numExecutionErrors           = "execution_errors"
-	numExecutionsForceQueries    = "executions_force_queries"
-	numQueries                   = "queries"
-	numQueryErrors               = "query_errors"
-	numRequests                  = "requests"
-	numETx                       = "execute_transactions"
-	numQTx                       = "query_transactions"
-	numRTx                       = "request_transactions"
-	numBackupStepErrors          = "backup_step_errors"
-	numBackupStepDones           = "backup_step_dones"
-	numBackupSleeps              = "backup_sleeps"
-	numPreupdates                = "preupdates"
-	numPreupdatesErrors          = "preupdates_errors"
-	numPreupdatesCBErrors        = "preupdates_callback_errors"
-	numUpdateHooks               = "update_hooks"
-	numUpdateHooksCBErrors       = "update_hooks_callback_errors"
-	numUpdateHooksErrors         = "update_hooks_errors"
-	numCommitHooks               = "commit_hooks"
-	cdcDroppedEvents             = "dropped_cdc_events"
+var (
+	stats = metrics.NewMap("db")
+
+	openDuration                 = stats.Duration("open_duration_ms", time.Millisecond, "Duration of the most recent database open.")
+	numCheckpoints               = stats.Counter("checkpoints", metrics.Count, "Database checkpoint calls that returned without an error.")
+	numCheckpointErrors          = stats.Counter("checkpoint_errors", metrics.Count, "Database checkpoint calls that returned an error.")
+	numCheckpointedMoves         = stats.Counter("checkpointed_moves", metrics.Count, "Sum of checkpointed frame counts reported by SQLite, including previously checkpointed frames.")
+	checkpointDuration           = stats.Duration("checkpoint_duration_ms", time.Millisecond, "Duration of the last database checkpoint call that returned without an error.")
+	createCompactedWALDuration   = stats.Duration("create_compacted_wal_duration_ms", time.Millisecond, "Duration of the most recent successful WAL compaction.")
+	preCompactWALSize            = stats.Gauge("precompact_wal_size", metrics.Bytes, "Size of the source WAL at the most recent checkpoint manager size check.")
+	compactedWALSize             = stats.Gauge("compacted_wal_size", metrics.Bytes, "Bytes written in the most recent WAL compaction.")
+	numCheckpointTotal           = stats.Counter("checkpoint_total", metrics.Count, "Calls to the WAL checkpoint manager.")
+	numCheckpointBusyErrors      = stats.Counter("checkpoint_busy_errors", metrics.Count, "Busy checkpoints where the checkpoint manager could not use the WAL.")
+	numCheckpointInvariantErrors = stats.Counter("checkpoint_invariant_errors", metrics.Count, "Checkpoint results inconsistent with the checkpoint manager's expected WAL state.")
+	numCheckpointPartial         = stats.Counter("checkpoint_partial", metrics.Count, "Checkpoints where frames were copied but the manager had to track the untruncated WAL.")
+	numCheckpointWALTruncated    = stats.Counter("checkpoint_wal_truncated", metrics.Count, "Checkpoint manager operations that wrote a compacted WAL and truncated the source WAL.")
+	numExecutions                = stats.Counter("executions", metrics.Count, "Statements submitted to the database execute path.")
+	numExecutionErrors           = stats.Counter("execution_errors", metrics.Count, "Errors during SQL statement execution on the execute path.")
+	numExecutionsForceQueries    = stats.Counter("executions_force_queries", metrics.Count, "Executed statements explicitly forced through the query path to return rows.")
+	numQueries                   = stats.Counter("queries", metrics.Count, "Statements submitted to the database query path, including internal queries.")
+	numQueryErrors               = stats.Counter("query_errors", metrics.Count, "Errors recorded while running database queries.")
+	numRequests                  = stats.Counter("requests", metrics.Count, "Statements submitted to the unified database request path.")
+	numETx                       = stats.Counter("execute_transactions", metrics.Count, "Database execute requests that requested a transaction.")
+	numQTx                       = stats.Counter("query_transactions", metrics.Count, "Database query requests that requested a transaction.")
+	numRTx                       = stats.Counter("request_transactions", metrics.Count, "Unified database requests that requested a transaction.")
+	numBackupStepErrors          = stats.Counter("backup_step_errors", metrics.Count, "Errors reported by SQLite backup steps.")
+	numBackupStepDones           = stats.Counter("backup_step_dones", metrics.Count, "SQLite backup steps that reported completion.")
+	numBackupSleeps              = stats.Counter("backup_sleeps", metrics.Count, "Waits between steps of SQLite online backups.")
+	numPreupdates                = stats.Counter("preupdates", metrics.Count, "SQLite preupdate hook invocations.")
+	numPreupdatesErrors          = stats.Counter("preupdates_errors", metrics.Count, "Errors constructing changes from SQLite preupdate events.")
+	numPreupdatesCBErrors        = stats.Counter("preupdates_callback_errors", metrics.Count, "Errors returned by registered preupdate callbacks.")
+	numUpdateHooks               = stats.Counter("update_hooks", metrics.Count, "SQLite update hook invocations.")
+	numUpdateHooksCBErrors       = stats.Counter("update_hooks_callback_errors", metrics.Count, "Errors returned by registered update callbacks.")
+	numUpdateHooksErrors         = stats.Counter("update_hooks_errors", metrics.Count, "Errors constructing changes from SQLite update events.")
+	numCommitHooks               = stats.Counter("commit_hooks", metrics.Count, "SQLite commit hook invocations.")
+
+	// Keep the legacy field in /debug/vars even though it has no writers.
+	_ = stats.Counter("dropped_cdc_events", metrics.Count, "Reserved database counter for dropped change events.")
 )
 
 var (
@@ -124,55 +128,13 @@ type IntegrityResult struct {
 // DBVersion is the SQLite version.
 var DBVersion string
 
-// stats captures stats for the DB layer.
-var stats *expvar.Map
-
 func init() {
 	DBVersion, _, _ = sqlite3.Version()
-	stats = expvar.NewMap("db")
-	ResetStats()
-}
-
-func recordDuration(stat string, startT time.Time) {
-	stats.Get(stat).(*expvar.Int).Set(time.Since(startT).Milliseconds())
 }
 
 // ResetStats resets the expvar stats for this module. Mostly for test purposes.
 func ResetStats() {
-	stats.Init()
-	stats.Add(openDuration, 0)
-	stats.Add(numCheckpoints, 0)
-	stats.Add(numCheckpointErrors, 0)
-	stats.Add(numCheckpointedMoves, 0)
-	stats.Add(checkpointDuration, 0)
-	stats.Add(createCompactedWALDuration, 0)
-	stats.Add(preCompactWALSize, 0)
-	stats.Add(compactedWALSize, 0)
-	stats.Add(numCheckpointTotal, 0)
-	stats.Add(numCheckpointBusyErrors, 0)
-	stats.Add(numCheckpointInvariantErrors, 0)
-	stats.Add(numCheckpointPartial, 0)
-	stats.Add(numCheckpointWALTruncated, 0)
-	stats.Add(numExecutions, 0)
-	stats.Add(numExecutionErrors, 0)
-	stats.Add(numExecutionsForceQueries, 0)
-	stats.Add(numQueries, 0)
-	stats.Add(numQueryErrors, 0)
-	stats.Add(numRequests, 0)
-	stats.Add(numETx, 0)
-	stats.Add(numQTx, 0)
-	stats.Add(numRTx, 0)
-	stats.Add(numBackupStepErrors, 0)
-	stats.Add(numBackupStepDones, 0)
-	stats.Add(numBackupSleeps, 0)
-	stats.Add(numPreupdates, 0)
-	stats.Add(numPreupdatesErrors, 0)
-	stats.Add(numPreupdatesCBErrors, 0)
-	stats.Add(numUpdateHooks, 0)
-	stats.Add(numUpdateHooksCBErrors, 0)
-	stats.Add(numUpdateHooksErrors, 0)
-	stats.Add(numCommitHooks, 0)
-	stats.Add(cdcDroppedEvents, 0)
+	stats.Reset()
 }
 
 // Config describes how a database is opened: one connection policy for the
@@ -290,7 +252,7 @@ func OpenWithConfig(dbPath string, cfg *Config) (retDB *DB, retErr error) {
 		if dur := time.Since(startTime); dur > durToOpenLog {
 			logger.Printf("opened database %s in %s", dbPath, dur)
 		}
-		recordDuration(openDuration, startTime)
+		openDuration.Since(startTime)
 	}()
 
 	writer, err := openWriter(&cfg.Writer, dbPath, cfg.WAL, logger)
@@ -528,10 +490,10 @@ func (db *DB) CheckpointTruncateWithTimeout(dur time.Duration) (err error) {
 	start := time.Now()
 	defer func() {
 		if err != nil {
-			stats.Add(numCheckpointErrors, 1)
+			numCheckpointErrors.Add(1)
 		} else {
-			recordDuration(checkpointDuration, start)
-			stats.Add(numCheckpoints, 1)
+			checkpointDuration.Since(start)
+			numCheckpoints.Add(1)
 		}
 	}()
 
@@ -574,7 +536,7 @@ func (db *DB) CheckpointTruncateWithTimeout(dur time.Duration) (err error) {
 	if !meta.Success() {
 		return fmt.Errorf("checkpoint did not complete within %s", dur)
 	}
-	stats.Add(numCheckpointedMoves, int64(meta.Moved))
+	numCheckpointedMoves.Add(int64(meta.Moved))
 	return nil
 }
 
@@ -589,10 +551,10 @@ func (db *DB) CheckpointWithTimeout(mode CheckpointMode, dur time.Duration) (met
 	start := time.Now()
 	defer func() {
 		if err != nil {
-			stats.Add(numCheckpointErrors, 1)
+			numCheckpointErrors.Add(1)
 		} else {
-			recordDuration(checkpointDuration, start)
-			stats.Add(numCheckpoints, 1)
+			checkpointDuration.Since(start)
+			numCheckpoints.Add(1)
 		}
 	}()
 
@@ -636,7 +598,7 @@ func (db *DB) CheckpointWithTimeout(mode CheckpointMode, dur time.Duration) (met
 	if err != nil {
 		return nil, fmt.Errorf("error checkpointing WAL: %s", err.Error())
 	}
-	stats.Add(numCheckpointedMoves, int64(meta.Moved))
+	numCheckpointedMoves.Add(int64(meta.Moved))
 	return meta, nil
 }
 
@@ -926,7 +888,7 @@ func (db *DB) ExecuteWithContext(ctx context.Context, req *command.Request, xTim
 		ctx, cancel = context.WithTimeout(ctx, time.Duration(req.DbTimeout))
 		defer cancel()
 	}
-	stats.Add(numExecutions, int64(len(req.Statements)))
+	numExecutions.Add(int64(len(req.Statements)))
 	conn, err := db.AcquireWriter(ctx)
 	if err != nil {
 		return nil, err
@@ -979,7 +941,7 @@ func (db *DB) QueryWithContext(ctx context.Context, req *command.Request, xTime 
 		ctx, cancel = context.WithTimeout(ctx, time.Duration(req.DbTimeout))
 		defer cancel()
 	}
-	stats.Add(numQueries, int64(len(req.Statements)))
+	numQueries.Add(int64(len(req.Statements)))
 	conn, err := db.AcquireReader(ctx)
 	if err != nil {
 		return nil, err
@@ -1029,7 +991,7 @@ func (db *DB) RequestWithContext(ctx context.Context, req *command.Request, xTim
 		ctx, cancel = context.WithTimeout(ctx, time.Duration(req.DbTimeout))
 		defer cancel()
 	}
-	stats.Add(numRequests, int64(len(req.Statements)))
+	numRequests.Add(int64(len(req.Statements)))
 	conn, err := db.AcquireWriter(ctx)
 	if err != nil {
 		return nil, err

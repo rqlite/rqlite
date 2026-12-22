@@ -82,10 +82,7 @@ func NewWriter(r WALIterator) (*Writer, error) {
 
 // WriteTo writes the frames from the WALIterator to the given io.Writer.
 func (w *Writer) WriteTo(ww io.Writer) (n int64, retErr error) {
-	startT := time.Now()
-	defer func() {
-		recordDuration(compactWriteDuration, startT)
-	}()
+	defer compactWriteDuration.Since(time.Now())
 
 	nn, err := w.writeWALHeader(ww)
 	if err != nil {

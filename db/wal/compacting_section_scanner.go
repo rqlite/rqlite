@@ -2,7 +2,6 @@ package wal
 
 import (
 	"encoding/binary"
-	"expvar"
 	"fmt"
 	"io"
 	"maps"
@@ -91,14 +90,14 @@ func NewCompactingFrameScanner(r io.ReadSeeker, startFrame int64, fullScan bool)
 	startT := time.Now()
 	n, err := s.scan()
 	if err != nil {
-		stats.Add(compactScanErrors, 1)
+		compactScanErrors.Add(1)
 		return nil, err
 	}
-	recordDuration(compactScanDuration, startT)
-	stats.Get(compactFramesOutput).(*expvar.Int).Set(int64(len(s.frames)))
+	compactScanDuration.Since(startT)
+	compactFramesOutput.Set(int64(len(s.frames)))
 	if len(s.frames) > 0 {
 		r := math.Round(float64(n)/float64(len(s.frames))*10) / 10
-		stats.Get(compactFramesRatio).(*expvar.Float).Set(r)
+		compactFramesRatio.Set(r)
 	}
 	return s, nil
 }
@@ -237,7 +236,7 @@ func (s *CompactingFrameScanner) scan() (int64, error) {
 		maps.Copy(frames, txFrames)
 		clear(txFrames)
 	}
-	stats.Get(compactFramesInput).(*expvar.Int).Set(framesInput)
+	compactFramesInput.Set(framesInput)
 
 	// Any frames still in txFrames follow the last commit frame. They were
 	// written by a transaction that was rolled back, or by one that was in

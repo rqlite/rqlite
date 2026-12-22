@@ -7,12 +7,12 @@ package proxy
 import (
 	"context"
 	"errors"
-	"expvar"
 	"sync"
 	"time"
 
 	clstrPB "github.com/rqlite/rqlite/v10/cluster/proto"
 	"github.com/rqlite/rqlite/v10/command/proto"
+	"github.com/rqlite/rqlite/v10/internal/metrics"
 	"github.com/rqlite/rqlite/v10/store"
 )
 
@@ -34,42 +34,25 @@ var (
 	ErrUnauthorized = errors.New("unauthorized")
 )
 
-// stats captures stats for the proxy package.
-var stats *expvar.Map
+var (
+	stats = metrics.NewMap("proxy")
 
-const (
-	numRemoteRemoveNode       = "remote_remove_node"
-	numRemoteDemoteNode       = "remote_demote_node"
-	numRemotePromoteNode      = "remote_promote_node"
-	numRemoteLoads            = "remote_loads"
-	numRemoteStepdowns        = "remote_stepdowns"
-	numRemoteExecutions       = "remote_executions"
-	numRemoteExecutionsFailed = "remote_executions_failed"
-	numRemoteQueries          = "remote_queries"
-	numRemoteQueriesFailed    = "remote_queries_failed"
-	numRemoteRequests         = "remote_requests"
-	numRemoteRequestsFailed   = "remote_requests_failed"
+	numRemoteRemoveNode       = stats.Counter("remote_remove_node", metrics.Count, "Successful node removal requests forwarded to the leader.")
+	numRemoteDemoteNode       = stats.Counter("remote_demote_node", metrics.Count, "Successful node demotion requests forwarded to the leader.")
+	numRemotePromoteNode      = stats.Counter("remote_promote_node", metrics.Count, "Successful node promotion requests forwarded to the leader.")
+	numRemoteLoads            = stats.Counter("remote_loads", metrics.Count, "Successful database loads forwarded to the leader.")
+	numRemoteStepdowns        = stats.Counter("remote_stepdowns", metrics.Count, "Successful stepdown requests forwarded to the leader.")
+	numRemoteExecutions       = stats.Counter("remote_executions", metrics.Count, "Successful execute requests forwarded to the leader.")
+	numRemoteExecutionsFailed = stats.Counter("remote_executions_failed", metrics.Count, "Failed execute requests forwarded to the leader.")
+	numRemoteQueries          = stats.Counter("remote_queries", metrics.Count, "Successful queries forwarded to the leader.")
+	numRemoteQueriesFailed    = stats.Counter("remote_queries_failed", metrics.Count, "Failed queries forwarded to the leader.")
+	numRemoteRequests         = stats.Counter("remote_requests", metrics.Count, "Successful unified requests forwarded to the leader.")
+	numRemoteRequestsFailed   = stats.Counter("remote_requests_failed", metrics.Count, "Failed unified requests forwarded to the leader.")
 )
-
-func init() {
-	stats = expvar.NewMap("proxy")
-	ResetStats()
-}
 
 // ResetStats resets the expvar stats for this module. Mostly for test purposes.
 func ResetStats() {
-	stats.Init()
-	stats.Add(numRemoteRemoveNode, 0)
-	stats.Add(numRemoteDemoteNode, 0)
-	stats.Add(numRemotePromoteNode, 0)
-	stats.Add(numRemoteLoads, 0)
-	stats.Add(numRemoteStepdowns, 0)
-	stats.Add(numRemoteExecutions, 0)
-	stats.Add(numRemoteExecutionsFailed, 0)
-	stats.Add(numRemoteQueries, 0)
-	stats.Add(numRemoteQueriesFailed, 0)
-	stats.Add(numRemoteRequests, 0)
-	stats.Add(numRemoteRequestsFailed, 0)
+	stats.Reset()
 }
 
 // Store defines the local database operations needed by the proxy.
@@ -145,10 +128,10 @@ func (p *Proxy) Execute(ctx context.Context, er *proto.ExecuteRequest, creds *cl
 		}
 		results, raftIndex, err = p.cluster.Execute(ctx, er, addr, creds, timeout, retries)
 		if err != nil {
-			stats.Add(numRemoteExecutionsFailed, 1)
+			numRemoteExecutionsFailed.Add(1)
 			return nil, 0, "", wrapIfUnauthorized(err)
 		}
-		stats.Add(numRemoteExecutions, 1)
+		numRemoteExecutions.Add(1)
 		return results, raftIndex, addr, nil
 	}
 	return results, raftIndex, p.GetAPIAddr(), err
@@ -171,10 +154,10 @@ func (p *Proxy) Query(ctx context.Context, qr *proto.QueryRequest, creds *clstrP
 		}
 		results, raftIndex, err = p.cluster.Query(ctx, qr, addr, creds, timeout, retries)
 		if err != nil {
-			stats.Add(numRemoteQueriesFailed, 1)
+			numRemoteQueriesFailed.Add(1)
 			return nil, 0, "", wrapIfUnauthorized(err)
 		}
-		stats.Add(numRemoteQueries, 1)
+		numRemoteQueries.Add(1)
 		return results, raftIndex, addr, nil
 	}
 	return results, raftIndex, p.GetAPIAddr(), err
@@ -197,10 +180,10 @@ func (p *Proxy) Request(ctx context.Context, eqr *proto.ExecuteQueryRequest, cre
 		}
 		results, seq, raftIndex, err = p.cluster.Request(ctx, eqr, addr, creds, timeout, retries)
 		if err != nil {
-			stats.Add(numRemoteRequestsFailed, 1)
+			numRemoteRequestsFailed.Add(1)
 			return nil, 0, 0, "", wrapIfUnauthorized(err)
 		}
-		stats.Add(numRemoteRequests, 1)
+		numRemoteRequests.Add(1)
 		return results, seq, raftIndex, addr, nil
 	}
 	return results, seq, raftIndex, p.GetAPIAddr(), err
@@ -225,7 +208,7 @@ func (p *Proxy) Load(ctx context.Context, lr *proto.LoadRequest, creds *clstrPB.
 		if err != nil {
 			return "", wrapIfUnauthorized(err)
 		}
-		stats.Add(numRemoteLoads, 1)
+		numRemoteLoads.Add(1)
 		return addr, nil
 	}
 	return p.GetAPIAddr(), err
@@ -250,7 +233,7 @@ func (p *Proxy) Remove(ctx context.Context, rn *proto.RemoveNodeRequest, creds *
 		if err != nil {
 			return "", wrapIfUnauthorized(err)
 		}
-		stats.Add(numRemoteRemoveNode, 1)
+		numRemoteRemoveNode.Add(1)
 		return addr, nil
 	}
 	return p.GetAPIAddr(), err
@@ -275,7 +258,7 @@ func (p *Proxy) Demote(ctx context.Context, dn *proto.DemoteNodeRequest, creds *
 		if err != nil {
 			return "", wrapRemoteNodeError(err)
 		}
-		stats.Add(numRemoteDemoteNode, 1)
+		numRemoteDemoteNode.Add(1)
 		return addr, nil
 	}
 	return p.GetAPIAddr(), err
@@ -300,7 +283,7 @@ func (p *Proxy) Promote(ctx context.Context, pn *proto.PromoteNodeRequest, creds
 		if err != nil {
 			return "", wrapRemoteNodeError(err)
 		}
-		stats.Add(numRemotePromoteNode, 1)
+		numRemotePromoteNode.Add(1)
 		return addr, nil
 	}
 	return p.GetAPIAddr(), err
@@ -332,7 +315,7 @@ func (p *Proxy) Stepdown(ctx context.Context, wait bool, id string, creds *clstr
 		if err != nil {
 			return "", wrapRemoteNodeError(err)
 		}
-		stats.Add(numRemoteStepdowns, 1)
+		numRemoteStepdowns.Add(1)
 		return addr, nil
 	}
 	return p.GetAPIAddr(), err

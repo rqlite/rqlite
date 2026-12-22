@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"errors"
-	"expvar"
 	"fmt"
 	"net"
 	"path/filepath"
@@ -1925,8 +1924,8 @@ func Test_MultiNodeStoreAutoRestoreBootstrap(t *testing.T) {
 		t.Fatalf("an auto-restore file was not removed")
 	}
 
-	numAuto := stats.Get(numAutoRestores).(*expvar.Int).Value()
-	numAutoSkipped := stats.Get(numAutoRestoresSkipped).(*expvar.Int).Value()
+	numAuto := numAutoRestores.Value()
+	numAutoSkipped := numAutoRestoresSkipped.Value()
 	if exp, got := int64(1), numAuto; exp != got {
 		t.Fatalf("unexpected number of auto-restores\nexp: %d\ngot: %d", exp, got)
 	}
@@ -2650,7 +2649,7 @@ func Test_MultiNodeStoreLogTruncation(t *testing.T) {
 		t.Fatalf("Error waiting for leader: %s", err)
 	}
 
-	nSnaps := stats.Get(numSnapshots).String()
+	nSnaps := numSnapshots.Value()
 
 	// Write more than s.SnapshotThreshold statements.
 	queries := []string{
@@ -2670,7 +2669,7 @@ func Test_MultiNodeStoreLogTruncation(t *testing.T) {
 
 	// Wait for the snapshot to happen and log to be truncated.
 	f := func() bool {
-		return stats.Get(numSnapshots).String() != nSnaps
+		return numSnapshots.Value() != nSnaps
 	}
 	testPoll(t, f, 100*time.Millisecond, 2*time.Second)
 

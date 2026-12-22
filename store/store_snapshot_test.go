@@ -328,7 +328,7 @@ func Test_SingleNode_WALTriggeredSnapshot(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to execute on single node: %s", err.Error())
 	}
-	nSnaps := stats.Get(numWALSnapshots).String()
+	nSnaps := numWALSnapshots.Value()
 
 	for range 100 {
 		_, _, err := s.Execute(context.Background(), executeRequestFromString(`INSERT INTO foo(name) VALUES("fiona")`, false, false))
@@ -342,7 +342,7 @@ func Test_SingleNode_WALTriggeredSnapshot(t *testing.T) {
 	// 2*SnapshotInterval), and the snapshot itself takes time, so allow
 	// a generous timeout.
 	f := func() bool {
-		return stats.Get(numWALSnapshots).String() != nSnaps
+		return numWALSnapshots.Value() != nSnaps
 	}
 	testPoll(t, f, 100*time.Millisecond, 5*time.Second)
 

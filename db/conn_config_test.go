@@ -3,7 +3,6 @@ package db
 import (
 	"context"
 	"database/sql"
-	"expvar"
 	"regexp"
 	"testing"
 
@@ -280,9 +279,9 @@ func Test_ConnConfig_PreUpdateHookOptions(t *testing.T) {
 // hookStats returns the current values of the hook invocation stats.
 func hookStats() [3]int64 {
 	return [3]int64{
-		stats.Get(numPreupdates).(*expvar.Int).Value(),
-		stats.Get(numUpdateHooks).(*expvar.Int).Value(),
-		stats.Get(numCommitHooks).(*expvar.Int).Value(),
+		numPreupdates.Value(),
+		numUpdateHooks.Value(),
+		numCommitHooks.Value(),
 	}
 }
 

@@ -3,7 +3,6 @@ package cdc
 import (
 	"encoding/binary"
 	"errors"
-	"expvar"
 	"fmt"
 	"slices"
 	"sync"
@@ -92,9 +91,7 @@ func NewQueue(path string) (*Queue, error) {
 		if innerErr != nil {
 			return fmt.Errorf("failed to get highest key: %w", innerErr)
 		}
-		u := new(expvar.Int)
-		u.Set(int64(bucketSize(tx, bucketName)))
-		stats.Set(fifoSize, u)
+		fifoSize.Set(int64(bucketSize(tx, bucketName)))
 		return nil
 	}); err != nil {
 		db.Close()
@@ -299,7 +296,7 @@ func (q *Queue) run(highestKey uint64) {
 		case req := <-q.enqueueChan:
 			if req.idx <= highestKey {
 				req.respChan <- enqueueResp{err: nil}
-				stats.Add(numFIFOEnqueueIgnored, 1)
+				numFIFOEnqueueIgnored.Add(1)
 				continue
 			}
 			key := uint64tob(req.idx)
@@ -312,7 +309,7 @@ func (q *Queue) run(highestKey uint64) {
 						return err
 					}
 					highestKey = req.idx
-					stats.Add(fifoSize, 1)
+					fifoSize.Add(1)
 				}
 				return nil
 			})
@@ -347,7 +344,7 @@ func (q *Queue) run(highestKey uint64) {
 						return derr
 					}
 				}
-				stats.Add(fifoSize, -int64(len(keysToDelete)))
+				fifoSize.Add(-int64(len(keysToDelete)))
 				return nil
 			})
 			// Ensure cursor moves past deleted range
