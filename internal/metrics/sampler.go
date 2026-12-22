@@ -63,6 +63,7 @@ type Sampler struct {
 	sources []Source
 	runCAS  rsync.CheckAndSet
 	buffer  buffer
+	logger  *log.Logger
 }
 
 // NewSampler prepares a sampler and restores any saved history for this node.
@@ -96,8 +97,9 @@ func NewSampler(cfg Config, sources ...Source) (*Sampler, error) {
 		s.sources[i].Fields = slices.Clone(src.Fields)
 	}
 	s.buffer = newBuffer(cfg.Capacity, cfg.MaxAge)
+	s.logger = log.New(os.Stderr, "[metrics-sampler] ", log.LstdFlags)
 	if err := s.restore(); err != nil {
-		log.Printf("failed to restore metrics samples: %s", err)
+		s.logger.Printf("failed to restore metrics samples: %s", err)
 	}
 	return s, nil
 }
@@ -143,7 +145,7 @@ func (s *Sampler) Run(ctx context.Context) error {
 	for ctx.Err() == nil {
 		s.buffer.add(s.collect())
 		if err := s.persist(); err != nil {
-			log.Printf("failed to persist metrics samples: %s", err)
+			s.logger.Printf("failed to persist metrics samples: %s", err)
 		}
 		select {
 		case <-ctx.Done():
