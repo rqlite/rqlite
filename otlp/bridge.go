@@ -30,6 +30,8 @@ func NewBridge() *Bridge {
 
 // Produce reads the current values of registered metrics on each call.
 // Only explicit declarations in internal/metrics are exported.
+// Produce never returns an error because doing so would suppress the export
+// of all other metrics gathered in the same collection cycle.
 func (b *Bridge) Produce(_ context.Context) ([]metricdata.ScopeMetrics, error) {
 	now := time.Now()
 	var out []metricdata.Metrics
