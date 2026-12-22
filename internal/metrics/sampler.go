@@ -32,8 +32,8 @@ type Source struct {
 	Namespace string
 	// Fields are relative to Namespace.
 	Fields []Definition
-	// Read returns a fresh set of values keyed by field name. The source
-	// must not modify the returned values after the call.
+	// Read returns a fresh map keyed by each field's exact Name, including
+	// any dots. The source must not modify the values after returning.
 	Read func() (map[string]any, error)
 }
 

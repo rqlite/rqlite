@@ -1,25 +1,16 @@
 package metrics
 
-import (
-	"strings"
-	"testing"
-)
+import "testing"
 
 func TestRuntimeMetrics(t *testing.T) {
 	s, err := NewSampler(Config{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	first := s.collect()
-	fields := first.Values["runtime"]
-	mem, ok := fields["memstats"].(map[string]uint64)
-	if !ok || len(mem) != 8 || mem["HeapAlloc"] == 0 || mem["TotalAlloc"] < mem["HeapAlloc"] {
-		t.Fatalf("unexpected memory measurements: %v, errors: %v", fields, first.Errors)
-	}
-	for _, name := range []string{"num_cpu", "num_goroutine", "GOMAXPROCS"} {
-		if v, ok := fields[name].(int); !ok || v < 1 {
-			t.Errorf("unexpected runtime value %s: %v", name, fields[name])
-		}
+	sample := s.collect()
+	fields := sample.Values["runtime"]
+	if len(fields) != 11 {
+		t.Fatalf("got %d runtime fields, want 11, errors: %v", len(fields), sample.Errors)
 	}
 	count := 0
 	for _, d := range s.Definitions() {
@@ -27,15 +18,21 @@ func TestRuntimeMetrics(t *testing.T) {
 			continue
 		}
 		count++
-		if key, ok := strings.CutPrefix(d.Name, "memstats."); ok {
-			if _, ok := mem[key]; !ok {
-				t.Errorf("missing memory metric %s", key)
-			}
-		} else if _, ok := fields[d.Name]; !ok {
-			t.Errorf("missing runtime metric %s", d.Name)
+		if _, ok := sample.Values[d.Namespace][d.Name]; !ok {
+			t.Errorf("missing runtime metric %q", d.Name)
 		}
 	}
-	if count != 11 {
-		t.Errorf("got %d runtime definitions, want 11", count)
+	if count != len(fields) {
+		t.Errorf("got %d definitions for %d runtime fields", count, len(fields))
+	}
+	heap, heapOK := fields["memstats.HeapAlloc"].(uint64)
+	total, totalOK := fields["memstats.TotalAlloc"].(uint64)
+	if !heapOK || !totalOK || heap == 0 || total < heap {
+		t.Fatalf("unexpected memory measurements: %v", fields)
+	}
+	for _, name := range []string{"num_cpu", "num_goroutine", "GOMAXPROCS"} {
+		if v, ok := fields[name].(int); !ok || v < 1 {
+			t.Errorf("unexpected runtime value %s: %v", name, fields[name])
+		}
 	}
 }

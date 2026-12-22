@@ -12,14 +12,14 @@ var memoryMetrics = [...]struct {
 	path  string
 	field Definition
 }{
-	{"/memory/classes/heap/objects:bytes", Definition{Name: "HeapAlloc", Type: Gauge, Unit: Bytes, Description: "Bytes in allocated Go heap objects."}},
-	{"/gc/heap/objects:objects", Definition{Name: "HeapObjects", Type: Gauge, Description: "Number of allocated Go heap objects."}},
-	{"/memory/classes/heap/released:bytes", Definition{Name: "HeapReleased", Type: Gauge, Unit: Bytes, Description: "Physical memory returned to the OS from idle heap spans."}},
-	{"/gc/heap/goal:bytes", Definition{Name: "NextGC", Type: Gauge, Unit: Bytes, Description: "Target heap size for the next garbage collection."}},
-	{"/gc/cycles/total:gc-cycles", Definition{Name: "NumGC", Type: Counter, Description: "Completed garbage collection cycles."}},
-	{"/memory/classes/heap/stacks:bytes", Definition{Name: "StackInuse", Type: Gauge, Unit: Bytes, Description: "Memory in stack spans."}},
-	{"/memory/classes/total:bytes", Definition{Name: "Sys", Type: Gauge, Unit: Bytes, Description: "Memory obtained from the OS by the Go runtime, including reserved virtual memory."}},
-	{"/gc/heap/allocs:bytes", Definition{Name: "TotalAlloc", Type: Counter, Unit: Bytes, Description: "Heap bytes allocated since process start, including objects subsequently freed."}},
+	{"/memory/classes/heap/objects:bytes", Definition{Name: "memstats.HeapAlloc", Type: Gauge, Unit: Bytes, Description: "Bytes in allocated Go heap objects."}},
+	{"/gc/heap/objects:objects", Definition{Name: "memstats.HeapObjects", Type: Gauge, Description: "Number of allocated Go heap objects."}},
+	{"/memory/classes/heap/released:bytes", Definition{Name: "memstats.HeapReleased", Type: Gauge, Unit: Bytes, Description: "Physical memory returned to the OS from idle heap spans."}},
+	{"/gc/heap/goal:bytes", Definition{Name: "memstats.NextGC", Type: Gauge, Unit: Bytes, Description: "Target heap size for the next garbage collection."}},
+	{"/gc/cycles/total:gc-cycles", Definition{Name: "memstats.NumGC", Type: Counter, Description: "Completed garbage collection cycles."}},
+	{"/memory/classes/heap/stacks:bytes", Definition{Name: "memstats.StackInuse", Type: Gauge, Unit: Bytes, Description: "Memory in stack spans."}},
+	{"/memory/classes/total:bytes", Definition{Name: "memstats.Sys", Type: Gauge, Unit: Bytes, Description: "Memory obtained from the OS by the Go runtime, including reserved virtual memory."}},
+	{"/gc/heap/allocs:bytes", Definition{Name: "memstats.TotalAlloc", Type: Counter, Unit: Bytes, Description: "Heap bytes allocated since process start, including objects subsequently freed."}},
 }
 
 func runtimeSource() Source {
@@ -27,7 +27,6 @@ func runtimeSource() Source {
 		goroutines = "num_goroutine"
 		cpus       = "num_cpu"
 		maxProcs   = "GOMAXPROCS"
-		memStats   = "memstats"
 	)
 	fields := []Definition{
 		{Name: goroutines, Type: Gauge, Description: "Goroutines currently in the process."},
@@ -35,40 +34,35 @@ func runtimeSource() Source {
 		{Name: maxProcs, Type: Gauge, Description: "Maximum number of CPUs that may execute Go code simultaneously."},
 	}
 	for _, m := range memoryMetrics {
-		d := m.field
-		d.Name = memStats + "." + d.Name
-		fields = append(fields, d)
+		fields = append(fields, m.field)
 	}
 	return Source{
 		Namespace: "runtime",
 		Fields:    fields,
 		Read: func() (map[string]any, error) {
-			mem, err := readMemory()
-			if err != nil {
+			values := make(map[string]any, len(fields))
+			if err := readMemory(values); err != nil {
 				return nil, err
 			}
-			return map[string]any{
-				goroutines: runtime.NumGoroutine(),
-				cpus:       runtime.NumCPU(),
-				maxProcs:   runtime.GOMAXPROCS(0),
-				memStats:   mem,
-			}, nil
+			values[goroutines] = runtime.NumGoroutine()
+			values[cpus] = runtime.NumCPU()
+			values[maxProcs] = runtime.GOMAXPROCS(0)
+			return values, nil
 		},
 	}
 }
 
-func readMemory() (map[string]uint64, error) {
+func readMemory(values map[string]any) error {
 	var samples [len(memoryMetrics)]runtimemetrics.Sample
 	for i, m := range memoryMetrics {
 		samples[i].Name = m.path
 	}
 	runtimemetrics.Read(samples[:])
-	mem := make(map[string]uint64, len(samples))
 	for i, sample := range samples {
 		if sample.Value.Kind() != runtimemetrics.KindUint64 {
-			return nil, fmt.Errorf("expected uint64 for runtime metric %s", sample.Name)
+			return fmt.Errorf("expected uint64 for runtime metric %s", sample.Name)
 		}
-		mem[memoryMetrics[i].field.Name] = sample.Value.Uint64()
+		values[memoryMetrics[i].field.Name] = sample.Value.Uint64()
 	}
-	return mem, nil
+	return nil
 }
