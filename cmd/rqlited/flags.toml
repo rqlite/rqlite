@@ -711,7 +711,7 @@ section = "Observability and profiling"
 type = "time.Duration"
 short_help = "Period between OTLP metric exports"
 long_help = """
-The interval at which rqlite periodically pushes its metrics, in OTLP format over gRPC, to the OpenTelemetry Collector. rqlite generates the metrics by walking all expvar metrics and emitting those values as the metrics.
+The interval at which rqlite sends registered rqlite metrics and Go runtime metrics to the OpenTelemetry Collector using OTLP over gRPC.
 """
 default = "30s"
 hide = true

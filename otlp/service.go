@@ -1,8 +1,5 @@
-// Package otlp provides OpenTelemetry metrics reporting for rqlite. It
-// bridges rqlite's expvar metrics to the OpenTelemetry metrics data model,
-// and periodically pushes them, along with Go runtime metrics, in OTLP
-// format over gRPC to an OpenTelemetry Collector. The expvar metrics
-// themselves are not modified in any way by this package.
+// Package otlp periodically pushes registered rqlite metrics and Go runtime
+// metrics to an OpenTelemetry Collector using OTLP over gRPC.
 package otlp
 
 import (

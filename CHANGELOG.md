@@ -10,6 +10,7 @@
 - [PR #3173](https://github.com/rqlite/rqlite/pull/3173): Add a package which opens a URL in the default browser.
 - [PR #3171](https://github.com/rqlite/rqlite/pull/3171): Fix timeouts when requesting compressed backups through a follower. Fixes issue [#3168](https://github.com/rqlite/rqlite/issues/3168). Thanks @Raghav-Code-dt
 - [PR #3179](https://github.com/rqlite/rqlite/pull/3179): Define expvar metrics once in their owning packages.
+- [PR #3180](https://github.com/rqlite/rqlite/pull/3180): Use registered metric definitions for OTLP exports, including types, units, and descriptions.
 
 ## v10.10.2 (December 15th 2026)
 This release removes another potential source of non-determinism across a cluster, due to the previously asynchronous nature of automatic `ANALYZE`. The `ANALYZE` operation is now sent through the Raft log, with a specific set of tables analyzed each time. Previously certain, very specific, SQL statements (`INSERT` with a sub-`SELECT` and no `ORDER BY`) **could** have resulted in different rows on each node.
