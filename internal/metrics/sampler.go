@@ -15,8 +15,8 @@ import (
 // Default sampling interval and retention limits.
 const (
 	DefaultInterval = 10 * time.Second
-	DefaultCapacity = 90
-	DefaultMaxAge   = 15 * time.Minute
+	DefaultMaxAge   = 30 * time.Minute
+	DefaultCapacity = int(DefaultMaxAge / DefaultInterval)
 )
 
 // Config controls a Sampler. Zero values select the defaults.
