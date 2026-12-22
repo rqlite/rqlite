@@ -278,9 +278,9 @@ func OpenWithConfig(dbPath string, cfg *Config) (retDB *DB, retErr error) {
 	}, nil
 }
 
-// SetMaxReadOnlyConns sets the maximum number of read-only connections to the
-// database. See https://pkg.go.dev/database/sql#DB.SetMaxIdleConns for full
-// details.
+// SetMaxReadOnlyConns sets the maximum number of open read-only connections
+// to the database. See https://pkg.go.dev/database/sql#DB.SetMaxOpenConns
+// for full details.
 func (db *DB) SetMaxReadOnlyConns(n int) {
 	db.readers.setMaxConns(n)
 }
