@@ -30,6 +30,7 @@ import (
 	"github.com/rqlite/rqlite/v10/db/extensions"
 	"github.com/rqlite/rqlite/v10/db/querylog"
 	httpd "github.com/rqlite/rqlite/v10/http"
+	"github.com/rqlite/rqlite/v10/internal/metrics"
 	"github.com/rqlite/rqlite/v10/internal/rarchive"
 	"github.com/rqlite/rqlite/v10/internal/rtls"
 	"github.com/rqlite/rqlite/v10/otlp"
@@ -211,12 +212,25 @@ func main() {
 	pxy := proxy.New(str, clstrClient)
 	pxy.SetAPIAddr(cfg.HTTPAdv)
 
+	// Start sampling before opening the store so slow startups are visible.
+	sampler, err := metrics.NewSampler(metrics.Config{NodeID: cfg.NodeID}, str.RaftMetrics())
+	if err != nil {
+		log.Fatalf("failed to create metrics sampler: %s", err)
+	}
+	samplerDone := make(chan struct{})
+	go func() {
+		defer close(samplerDone)
+		if err := sampler.Run(mainCtx); err != nil {
+			log.Printf("metrics sampler stopped: %s", err)
+		}
+	}()
+
 	// Create the HTTP service.
 	//
 	// We want to start the HTTP server as soon as possible, so the node is responsive and external
 	// systems can see that it's running. We still have to open the Store though, so the node won't
 	// be able to do much until that happens however.
-	httpServ, err := startHTTPService(cfg, str, clstrClient, credStr, pxy)
+	httpServ, err := startHTTPService(cfg, str, clstrClient, credStr, pxy, sampler)
 	if err != nil {
 		log.Fatalf("failed to start HTTP server: %s", err.Error())
 	}
@@ -311,6 +325,8 @@ func main() {
 		log.Printf("failed to close mux during shutdown: %s", err.Error())
 	}
 
+	// Let any in-flight Raft metrics read finish before closing the store.
+	<-samplerDone
 	if err := str.Close(true); err != nil {
 		log.Printf("failed to close store: %s", err.Error())
 	}
@@ -508,13 +524,14 @@ func createDiscoService(cfg *Config, str *store.Store) (*disco.Service, error) {
 	return disco.NewService(c, str, disco.VoterSuffrage(!cfg.RaftNonVoter)), nil
 }
 
-func startHTTPService(cfg *Config, str *store.Store, cltr *cluster.Client, credStr *auth.CredentialsStore, pxy *proxy.Proxy) (*httpd.Service, error) {
+func startHTTPService(cfg *Config, str *store.Store, cltr *cluster.Client, credStr *auth.CredentialsStore, pxy *proxy.Proxy, sampler *metrics.Sampler) (*httpd.Service, error) {
 	// Create HTTP server and load authentication information.
 	var cs httpd.CredentialStore
 	if credStr != nil {
 		cs = credStr
 	}
 	s := httpd.New(cfg.HTTPAddr, str, cltr, pxy, cs)
+	s.Sampler = sampler
 
 	s.CACertFile = cfg.HTTPx509CACert
 	s.CertFile = cfg.HTTPx509Cert

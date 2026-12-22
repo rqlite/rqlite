@@ -42,9 +42,9 @@ type Source struct {
 // Values and Errors are keyed by namespace. Readers share these maps with
 // the sampler and must treat them as read-only.
 type Sample struct {
-	Timestamp time.Time
-	Values    map[string]map[string]any
-	Errors    map[string]string
+	Timestamp time.Time                 `json:"timestamp"`
+	Values    map[string]map[string]any `json:"values"`
+	Errors    map[string]string         `json:"errors,omitempty"`
 }
 
 // Sampler periodically records all registered metrics, Go runtime metrics,
@@ -110,6 +110,9 @@ func (s *Sampler) Interval() time.Duration { return s.cfg.Interval }
 
 // All returns the retained samples in timestamp order, oldest first.
 func (s *Sampler) All() []Sample { return s.buffer.all() }
+
+// Since returns retained samples strictly newer than t, oldest first.
+func (s *Sampler) Since(t time.Time) []Sample { return s.buffer.since(t) }
 
 // AtOrBefore returns the newest retained sample at or before t.
 func (s *Sampler) AtOrBefore(t time.Time) (Sample, bool) { return s.buffer.atOrBefore(t) }
