@@ -28,7 +28,7 @@ func (s *buffer) add(sample Sample) {
 	}
 
 	// Replace a duplicate in place so it never evicts a different sample.
-	pos := s.upperBound(sample.Timestamp)
+	pos := s.insertionPosition(sample.Timestamp)
 	if pos > 0 && s.samples[s.slot(pos-1)].Timestamp.Equal(sample.Timestamp) {
 		s.samples[s.slot(pos-1)] = sample
 		return
@@ -60,7 +60,8 @@ func (s *buffer) atOrBefore(t time.Time) (Sample, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.expire()
-	pos := s.upperBound(t)
+	// The sample just before the insertion point is the last one at or before t.
+	pos := s.insertionPosition(t)
 	if pos == 0 {
 		return Sample{}, false
 	}
@@ -80,17 +81,19 @@ func (s *buffer) all() []Sample {
 	return samples
 }
 
-// slot maps a position in timestamp order to its backing array index.
-// This lets callers count from the oldest sample even after the ring wraps.
+// slot maps a logical position in timestamp order to an index in the
+// buffer's backing array. Position 0 maps to s.oldest. As positions
+// increase, the array index wraps from the last element back to 0.
 func (s *buffer) slot(pos int) int {
 	return (s.oldest + pos) % len(s.samples)
 }
 
-// upperBound returns the position after the last sample at or before t.
-// This is where a new sample at t belongs. The preceding position, if any,
-// holds the sample that atOrBefore should return. Start at the newest
-// sample so an in-order append needs only one comparison here.
-func (s *buffer) upperBound(t time.Time) int {
+// insertionPosition returns the logical position immediately after all
+// samples at or before t. It ranges from 0 (before the oldest sample)
+// to s.count (after the newest), inclusive. Logical positions never wrap.
+// Use slot to convert a position to an array index.
+func (s *buffer) insertionPosition(t time.Time) int {
+	// Search backwards so an in-order append needs only one comparison.
 	pos := s.count
 	for pos > 0 && s.samples[s.slot(pos-1)].Timestamp.After(t) {
 		pos--
