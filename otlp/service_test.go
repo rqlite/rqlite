@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rqlite/rqlite/v10/internal/metrics"
 	collectormetricspb "go.opentelemetry.io/proto/otlp/collector/metrics/v1"
 	"google.golang.org/grpc"
 )
@@ -33,26 +34,10 @@ func (f *fakeCollector) requests() []*collectormetricspb.ExportMetricsServiceReq
 	return append([]*collectormetricspb.ExportMetricsServiceRequest(nil), f.reqs...)
 }
 
-// startFakeCollector starts an OTLP gRPC metrics collector on a random
-// local port, returning it along with its address.
-func startFakeCollector(t *testing.T) (*fakeCollector, string) {
-	t.Helper()
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("failed to listen: %s", err)
-	}
-	fc := &fakeCollector{}
-	srv := grpc.NewServer()
-	collectormetricspb.RegisterMetricsServiceServer(srv, fc)
-	go srv.Serve(ln)
-	t.Cleanup(srv.Stop)
-	return fc, ln.Addr().String()
-}
-
 func Test_ServiceReportsMetrics(t *testing.T) {
 	m, name := newTestMap()
-	m.Add("num_events", 10)
-	wantMetric := "rqlite." + name + ".num_events"
+	m.Counter("payload", metrics.Bytes, "Bytes sent.").Add(10)
+	wantMetric := "rqlite." + name + ".payload"
 
 	fc, addr := startFakeCollector(t)
 	srv := NewService(Config{
@@ -87,6 +72,9 @@ func Test_ServiceReportsMetrics(t *testing.T) {
 				for _, sm := range rm.GetScopeMetrics() {
 					for _, metric := range sm.GetMetrics() {
 						if metric.GetName() == wantMetric {
+							if metric.GetUnit() != "By" || metric.GetDescription() != "Bytes sent." {
+								t.Fatalf("unexpected metric metadata: %v", metric)
+							}
 							gotMetric = true
 						}
 						if strings.HasPrefix(metric.GetName(), "go.") {
@@ -115,7 +103,7 @@ func Test_ServiceReportsMetrics(t *testing.T) {
 
 func Test_ServiceShutdownFlush(t *testing.T) {
 	m, _ := newTestMap()
-	m.Add("num_writes", 1)
+	m.Counter("num_writes", metrics.Count, "Writes.").Add(1)
 
 	fc, addr := startFakeCollector(t)
 	srv := NewService(Config{
@@ -140,4 +128,20 @@ func Test_ServiceStartInvalidConfig(t *testing.T) {
 	if err := srv.Start(); err == nil {
 		t.Fatalf("expected error starting service with invalid config")
 	}
+}
+
+// startFakeCollector starts an OTLP gRPC metrics collector on a random
+// local port, returning it along with its address.
+func startFakeCollector(t *testing.T) (*fakeCollector, string) {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("failed to listen: %s", err)
+	}
+	fc := &fakeCollector{}
+	srv := grpc.NewServer()
+	collectormetricspb.RegisterMetricsServiceServer(srv, fc)
+	go srv.Serve(ln)
+	t.Cleanup(srv.Stop)
+	return fc, ln.Addr().String()
 }
