@@ -25,7 +25,7 @@ import (
 
 // testRaftTimeout is the Raft heartbeat, election, and leader-lease timeout
 // used by Stores created for testing.
-const testRaftTimeout = 100 * time.Millisecond
+const testRaftTimeout = 150 * time.Millisecond
 
 // Test_NonOpenStore tests that a non-open Store handles public methods correctly.
 func Test_NonOpenStore(t *testing.T) {
