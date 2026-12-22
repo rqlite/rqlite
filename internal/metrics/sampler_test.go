@@ -56,6 +56,7 @@ func TestSamplerRegisteredMetrics(t *testing.T) {
 	counter.Add(count)
 	ratio := m.FloatGauge("ratio", Ratio, "Ratio.")
 	ratio.Set(0.75)
+	// expvar keeps this gauge registered, so restore a finite value for later tests.
 	defer ratio.Set(0)
 
 	// Only registered fields should appear, with a distinct "reads" value per namespace.
