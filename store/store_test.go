@@ -546,6 +546,11 @@ func Test_StoreSingleNodeNotOpen(t *testing.T) {
 		t.Fatalf("stats fetch returned error for non-open store: %s", err)
 	}
 
+	// Sampling can begin before the store has created its Raft instance.
+	if values, err := s.RaftMetrics().Read(); err != ErrNotOpen || values != nil {
+		t.Fatalf("Raft metrics before Open: got %v, %v", values, err)
+	}
+
 	// Check key methods handle being called when Store is not open.
 
 	if err := s.Join(joinRequest("id", "localhost", true)); err != ErrNotOpen {

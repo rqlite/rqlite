@@ -1,6 +1,6 @@
-// Package metrics declares rqlite metrics and publishes their values through
-// expvar. Packages declare their metrics once, during initialization, and
-// update the returned handles directly.
+// Package metrics declares and samples rqlite metrics. Packages register
+// expvar metrics during initialization and update the returned handles
+// directly. Samplers can also read values from node-local sources.
 package metrics
 
 import (
@@ -15,6 +15,7 @@ type Type string
 const (
 	Counter Type = "counter"
 	Gauge   Type = "gauge"
+	Info    Type = "info" // Descriptive state, such as a Raft role.
 )
 
 // Units use UCUM codes. Plain counts have no unit.
@@ -24,7 +25,7 @@ const (
 	Ratio = "1"
 )
 
-// Definition describes a metric in an expvar namespace.
+// Definition describes a metric in a namespace.
 type Definition struct {
 	Namespace   string
 	Name        string

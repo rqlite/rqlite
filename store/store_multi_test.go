@@ -294,6 +294,18 @@ func Test_MultiNodeSimple(t *testing.T) {
 		t.Fatalf("unexpectedly waited successfully for commit index")
 	}
 
+	// Both nodes should report the replicated index, each with its own Raft role.
+	for node, role := range map[*Store]string{s0: "Leader", s1: "Follower"} {
+		values, err := node.RaftMetrics().Read()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if values["role"] != role || values["term"] != node.raft.CurrentTerm() ||
+			values["commit_index"] != ci || values["applied_index"] != idx {
+			t.Fatalf("unexpected Raft metrics for %s: %v", role, values)
+		}
+	}
+
 	// Now, do a NONE consistency query on each node, to actually confirm the data
 	// has been replicated.
 	testFn1 := func(t *testing.T, s *Store) {
