@@ -296,7 +296,7 @@ type Service struct {
 
 	BuildInfo map[string]any
 
-	Sampler *metrics.Sampler // Local node metrics, set before Start.
+	MetricsSampler *metrics.Sampler // Local node metrics, set before Start.
 
 	EnablePprof bool // Whether pprof information is served over HTTP.
 
@@ -1836,7 +1836,7 @@ func (s *Service) checkMetricsRequest(w http.ResponseWriter, r *http.Request) bo
 		w.WriteHeader(http.StatusMethodNotAllowed)
 		return false
 	}
-	if s.Sampler == nil {
+	if s.MetricsSampler == nil {
 		http.Error(w, "metrics sampler unavailable", http.StatusServiceUnavailable)
 		return false
 	}
@@ -1864,7 +1864,7 @@ func (s *Service) handleMetricsSamples(w http.ResponseWriter, r *http.Request, q
 			http.Error(w, "at must be an RFC3339 timestamp", http.StatusBadRequest)
 			return
 		}
-		sample, ok := s.Sampler.AtOrBefore(t)
+		sample, ok := s.MetricsSampler.AtOrBefore(t)
 		if !ok {
 			http.Error(w, "no retained sample at or before the requested time", http.StatusNotFound)
 			return
@@ -1876,16 +1876,16 @@ func (s *Service) handleMetricsSamples(w http.ResponseWriter, r *http.Request, q
 			http.Error(w, "since must be an RFC3339 timestamp", http.StatusBadRequest)
 			return
 		}
-		samples = s.Sampler.Since(t)
+		samples = s.MetricsSampler.Since(t)
 	default:
-		samples = s.Sampler.All()
+		samples = s.MetricsSampler.All()
 	}
 
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	s.writeJSON(w, qp, map[string]any{
-		"id":                  s.Sampler.NodeID(),
+		"id":                  s.MetricsSampler.NodeID(),
 		"time":                time.Now().UTC(),
-		"collection_interval": s.Sampler.Interval().String(),
+		"collection_interval": s.MetricsSampler.Interval().String(),
 		"values":              samples,
 	})
 }
@@ -1902,7 +1902,7 @@ func (s *Service) handleMetricsMetadata(w http.ResponseWriter, r *http.Request, 
 		Description string       `json:"description"`
 	}
 	defs := make(map[string]map[string]field)
-	for _, d := range s.Sampler.Definitions() {
+	for _, d := range s.MetricsSampler.Definitions() {
 		if defs[d.Namespace] == nil {
 			defs[d.Namespace] = make(map[string]field)
 		}

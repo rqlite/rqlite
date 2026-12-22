@@ -327,6 +327,8 @@ func main() {
 
 	// Let any in-flight Raft metrics read finish before closing the store.
 	<-samplerDone
+
+	// Shutdown the store.
 	if err := str.Close(true); err != nil {
 		log.Printf("failed to close store: %s", err.Error())
 	}
@@ -531,7 +533,7 @@ func startHTTPService(cfg *Config, str *store.Store, cltr *cluster.Client, credS
 		cs = credStr
 	}
 	s := httpd.New(cfg.HTTPAddr, str, cltr, pxy, cs)
-	s.Sampler = sampler
+	s.MetricsSampler = sampler
 
 	s.CACertFile = cfg.HTTPx509CACert
 	s.CertFile = cfg.HTTPx509Cert
