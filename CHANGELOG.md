@@ -10,6 +10,7 @@
 - [PR #3173](https://github.com/rqlite/rqlite/pull/3173): Add a package which opens a URL in the default browser.
 - [PR #3171](https://github.com/rqlite/rqlite/pull/3171): Fix timeouts when requesting compressed backups through a follower. Fixes issue [#3168](https://github.com/rqlite/rqlite/issues/3168). Thanks @Raghav-Code-dt
 - [PR #3179](https://github.com/rqlite/rqlite/pull/3179): Define expvar metrics once in their owning packages.
+- [PR #3182](https://github.com/rqlite/rqlite/pull/3182): Web console shows friendly-form WAL size.
 - [PR #3180](https://github.com/rqlite/rqlite/pull/3180): Use registered metric definitions for OTLP exports, including types, units, and descriptions.
 
 ## v10.10.2 (December 15th 2026)
