@@ -34,7 +34,9 @@ async function dashboard(initial, group = "rqlite") {
         return elements.get(id);
     }
     const requests = [];
+    const timers = [];
     const replies = [initial];
+    let now = 0;
     const tick = () => new Promise(resolve => setImmediate(resolve));
     vm.runInNewContext(fs.readFileSync(require.resolve("../static/js/monitoring.js"), "utf8"), {
         window: {}, AbortController,
@@ -43,7 +45,8 @@ async function dashboard(initial, group = "rqlite") {
             createElementNS: element, createDocumentFragment: element
         },
         localStorage: { getItem: () => JSON.stringify({ group }) },
-        setTimeout() {}, clearTimeout() {},
+        performance: { now: () => now },
+        setTimeout(fn, ms) { timers.push(ms); }, clearTimeout() {},
         async fetch(url) {
             requests.push(url);
             const body = replies.shift();
@@ -52,7 +55,8 @@ async function dashboard(initial, group = "rqlite") {
     });
     await tick();
     return {
-        get, requests,
+        get, requests, timers,
+        advance(ms) { now += ms; },
         async refresh(...responses) {
             replies.push(...responses);
             get("monitoring-refresh-btn").events.click();
@@ -128,6 +132,25 @@ test("missing namespaces and resets clear current values but retain historical p
     assert.match(ui.card(2).header, /mon-chart-current">—.*Peak 1\/s/);
     assert.match(ui.card(3).header, /mon-chart-current">—.*Peak 17 µs/);
     assert.match(ui.card(3).legend, /mon-legend-val">—/);
+});
+
+test("polls at the node's collection interval", async () => {
+    const ui = await dashboard({ ...response(1, sample(0, {})), collection_interval: "30s" });
+    assert.equal(ui.timers.at(-1), 30000);
+});
+
+test("a clock step back hidden by the gap between polls refetches the full window", async () => {
+    const ui = await dashboard(response(0, sample(0, {})));
+    // 30 seconds pass locally, but the node's clock only moves 10 seconds.
+    ui.advance(30000);
+    await ui.refresh(response(10), response(10, sample(5, {})));
+    assert.deepEqual(ui.requests, [endpoint, monitoring.buildSamplesUrl(time(0)), endpoint]);
+});
+
+test("a multi-series gauge chart reports the peak of its headline series", async () => {
+    const reading = (n, heap) => sample(n, { runtime: { "memstats.HeapAlloc": heap, "memstats.Sys": 900 } });
+    const ui = await dashboard(response(11, reading(0, 200), reading(10, 100)), "runtime");
+    assert.match(ui.card(0).header, /mon-chart-current">100 B.*Heap alloc peak 200 B/);
 });
 
 test("the reported cadence bounds gaps even in a sparse window", () => {

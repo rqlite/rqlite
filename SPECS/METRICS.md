@@ -73,8 +73,11 @@ whole available window.
 Refresh the full window whenever `id` or `start_time` changes, including a
 restart with the same node ID. A clock adjustment backwards can put new
 readings at or before the last timestamp. If `time` moves backwards, refresh
-the full window. While any retained timestamp is later than `time`, omit
-future readings from the display and keep fetching the full window.
+the full window. A step smaller than the gap between polls leaves `time`
+moving forwards, so also refresh when `time` advances by less than the time
+measured locally between receiving one response and sending the next request.
+While any retained timestamp is later than `time`, omit future readings from
+the display and keep fetching the full window.
 
 ## GET /metrics/metadata
 

@@ -70,35 +70,6 @@
     flex-wrap: wrap;
 }
 
-.monitoring-interval {
-    display: inline-flex;
-    align-items: center;
-    gap: 0.45rem;
-    font-size: 0.8125rem;
-    font-weight: 500;
-    color: var(--text-secondary);
-}
-
-.monitoring-interval select {
-    background: var(--surface);
-    color: var(--text);
-    border: 1px solid var(--border);
-    border-radius: var(--radius-md);
-    padding: 0.42rem 0.65rem;
-    font-family: inherit;
-    font-size: 0.8125rem;
-    font-weight: 550;
-    cursor: pointer;
-    box-shadow: 0 1px 2px rgba(4, 22, 52, 0.04);
-    transition: border-color 0.15s, box-shadow 0.15s;
-}
-
-.monitoring-interval select:focus {
-    outline: none;
-    border-color: var(--accent);
-    box-shadow: 0 0 0 3px var(--accent-shadow);
-}
-
 /* Incus-style horizontal underline sub-tabs */
 .monitoring-subtabs {
     display: flex;

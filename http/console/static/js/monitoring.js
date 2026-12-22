@@ -7,6 +7,65 @@
     var MAX_SAMPLES = 180;
     var MAX_AGE_MS = 30 * 60 * 1000;
 
+    // Tolerates clock slewing when comparing the node's clock with local time.
+    var CLOCK_STEP_TOLERANCE_MS = 1000;
+
+    // Every reading the tab uses: [key, namespace, name, type]. Names are
+    // literal keys, dots included. TestMetricsMetadata checks these rows
+    // against the node's metric definitions, so keep the array valid JSON.
+    var FIELDS = [
+        ["http_queries", "http", "queries", "counter"],
+        ["http_executions", "http", "executions", "counter"],
+        ["http_queued", "http", "queued_executions", "counter"],
+        ["http_requests", "http", "requests", "counter"],
+        ["stmts_query", "http", "query_stmts_rx", "counter"],
+        ["stmts_execute", "http", "execute_stmts_rx", "counter"],
+        ["stmts_queued", "http", "queued_executions_num_stmts_rx", "counter"],
+        ["stmts_req", "http", "request_stmts_rx", "counter"],
+        ["auth_fail", "http", "auth_fail", "counter"],
+        ["leader_not_found", "http", "leader_not_found", "counter"],
+        ["queued_fail", "http", "queued_executions_failed", "counter"],
+        ["raft_role", "raft", "role", "info"],
+        ["raft_term", "raft", "term", "gauge"],
+        ["raft_applied", "raft", "applied_index", "gauge"],
+        ["raft_commit", "raft", "commit_index", "gauge"],
+        ["fsm_apply_us", "store", "fsm_apply_duration_us", "gauge"],
+        ["snapshots", "store", "num_snapshots", "counter"],
+        ["snapshots_full", "store", "num_snapshots_full", "counter"],
+        ["snapshots_inc", "store", "num_snapshots_incremental", "counter"],
+        ["verify_leader_fail", "store", "num_verify_leader_failed", "counter"],
+        ["db_queries", "db", "queries", "counter"],
+        ["db_executions", "db", "executions", "counter"],
+        ["db_requests", "db", "requests", "counter"],
+        ["db_query_errors", "db", "query_errors", "counter"],
+        ["db_execution_errors", "db", "execution_errors", "counter"],
+        ["db_query_txns", "db", "query_transactions", "counter"],
+        ["db_exec_txns", "db", "execute_transactions", "counter"],
+        ["db_req_txns", "db", "request_transactions", "counter"],
+        ["checkpoints", "db", "checkpoints", "counter"],
+        ["checkpoint_ms", "db", "checkpoint_duration_ms", "gauge"],
+        ["wal_compact_ms", "db", "create_compacted_wal_duration_ms", "gauge"],
+        ["precompact_wal_size", "db", "precompact_wal_size", "gauge"],
+        ["compacted_wal_size", "db", "compacted_wal_size", "gauge"],
+        ["wal_truncated", "db", "checkpoint_wal_truncated", "counter"],
+        ["checkpointed_moves", "db", "checkpointed_moves", "counter"],
+        ["checkpoint_errors", "db", "checkpoint_errors", "counter"],
+        ["checkpoint_busy_errors", "db", "checkpoint_busy_errors", "counter"],
+        ["preupdates", "db", "preupdates", "counter"],
+        ["open_duration_ms", "db", "open_duration_ms", "gauge"],
+        ["heap_alloc", "runtime", "memstats.HeapAlloc", "gauge"],
+        ["heap_released", "runtime", "memstats.HeapReleased", "gauge"],
+        ["stack_inuse", "runtime", "memstats.StackInuse", "gauge"],
+        ["sys_bytes", "runtime", "memstats.Sys", "gauge"],
+        ["total_alloc", "runtime", "memstats.TotalAlloc", "counter"],
+        ["heap_objects", "runtime", "memstats.HeapObjects", "gauge"],
+        ["num_gc", "runtime", "memstats.NumGC", "counter"],
+        ["next_gc", "runtime", "memstats.NextGC", "gauge"],
+        ["goroutines", "runtime", "num_goroutine", "gauge"],
+        ["num_cpu", "runtime", "num_cpu", "gauge"],
+        ["gomaxprocs", "runtime", "GOMAXPROCS", "gauge"]
+    ];
+
     function numOrNull(value) {
         return typeof value === "number" && Number.isFinite(value) ? value : null;
     }
@@ -69,6 +128,12 @@
             var cmp = compareTimestamps(nextMeta.serverTimeStr, prevMeta.serverTimeStr);
             if (cmp !== null && cmp < 0) return true;
         }
+        // A step back smaller than the gap between polls leaves the node's
+        // time moving forwards, so also compare its advance with local time.
+        var elapsed = nextMeta.sentAt - prevMeta.receivedAt;
+        var advanced = nextMeta.serverTime - prevMeta.serverTime;
+        if (Number.isFinite(elapsed) && Number.isFinite(advanced) &&
+            elapsed - advanced > CLOCK_STEP_TOLERANCE_MS) return true;
         return false;
     }
 
@@ -131,72 +196,24 @@
             var ts = Date.parse(entry.timestamp);
             if (!Number.isFinite(ts)) return;
             var v = entry.values || {};
-            var vHttp = v.http || null;
-            var vRaft = v.raft || null;
-            var vStore = v.store || null;
-            var vDb = v.db || null;
-            var vRt = v.runtime || null;
             var errs = entry.errors && typeof entry.errors === "object" ? entry.errors : null;
             var errKeys = errs ? Object.keys(errs).filter(function (k) { return !!errs[k]; }) : [];
+            var d = {};
+            FIELDS.forEach(function (f) {
+                var ns = v[f[1]];
+                var raw = ns ? ns[f[2]] : null;
+                d[f[0]] = f[3] === "info" ? (raw ? String(raw) : null) : numOrNull(raw);
+            });
+            // A sum is missing unless both of its readings are present.
+            d.stmts_exec = sumOrNull(d.stmts_execute, d.stmts_queued);
+            d.db_errors = sumOrNull(d.db_query_errors, d.db_execution_errors);
+            d.checkpoint_err = sumOrNull(d.checkpoint_errors, d.checkpoint_busy_errors);
 
             samples.push({
                 t: ts,
                 rawTimestamp: entry.timestamp,
                 errors: errKeys.length ? errs : null,
-                d: {
-                    // rqlite (HTTP / Raft / Store)
-                    http_queries: vHttp ? numOrNull(vHttp.queries) : null,
-                    http_executions: vHttp ? numOrNull(vHttp.executions) : null,
-                    http_queued: vHttp ? numOrNull(vHttp.queued_executions) : null,
-                    http_requests: vHttp ? numOrNull(vHttp.requests) : null,
-                    stmts_query: vHttp ? numOrNull(vHttp.query_stmts_rx) : null,
-                    stmts_exec: vHttp ? sumOrNull(vHttp.execute_stmts_rx, vHttp.queued_executions_num_stmts_rx) : null,
-                    stmts_req: vHttp ? numOrNull(vHttp.request_stmts_rx) : null,
-                    raft_role: vRaft && vRaft.role ? String(vRaft.role) : null,
-                    raft_term: vRaft ? numOrNull(vRaft.term) : null,
-                    raft_applied: vRaft ? numOrNull(vRaft.applied_index) : null,
-                    raft_commit: vRaft ? numOrNull(vRaft.commit_index) : null,
-                    fsm_apply_us: vStore ? numOrNull(vStore.fsm_apply_duration_us) : null,
-                    snapshots: vStore ? numOrNull(vStore.num_snapshots) : null,
-                    snapshots_full: vStore ? numOrNull(vStore.num_snapshots_full) : null,
-                    snapshots_inc: vStore ? numOrNull(vStore.num_snapshots_incremental) : null,
-                    auth_fail: vHttp ? numOrNull(vHttp.auth_fail) : null,
-                    leader_not_found: vHttp ? numOrNull(vHttp.leader_not_found) : null,
-                    queued_fail: vHttp ? numOrNull(vHttp.queued_executions_failed) : null,
-                    verify_leader_fail: vStore ? numOrNull(vStore.num_verify_leader_failed) : null,
-
-                    // SQLite (db)
-                    db_queries: vDb ? numOrNull(vDb.queries) : null,
-                    db_executions: vDb ? numOrNull(vDb.executions) : null,
-                    db_requests: vDb ? numOrNull(vDb.requests) : null,
-                    db_errors: vDb ? sumOrNull(vDb.query_errors, vDb.execution_errors) : null,
-                    db_query_txns: vDb ? numOrNull(vDb.query_transactions) : null,
-                    db_exec_txns: vDb ? numOrNull(vDb.execute_transactions) : null,
-                    db_req_txns: vDb ? numOrNull(vDb.request_transactions) : null,
-                    checkpoints: vDb ? numOrNull(vDb.checkpoints) : null,
-                    checkpoint_ms: vDb ? numOrNull(vDb.checkpoint_duration_ms) : null,
-                    wal_compact_ms: vDb ? numOrNull(vDb.create_compacted_wal_duration_ms) : null,
-                    precompact_wal_size: vDb ? numOrNull(vDb.precompact_wal_size) : null,
-                    compacted_wal_size: vDb ? numOrNull(vDb.compacted_wal_size) : null,
-                    wal_truncated: vDb ? numOrNull(vDb.checkpoint_wal_truncated) : null,
-                    checkpointed_moves: vDb ? numOrNull(vDb.checkpointed_moves) : null,
-                    checkpoint_err: vDb ? sumOrNull(vDb.checkpoint_errors, vDb.checkpoint_busy_errors) : null,
-                    preupdates: vDb ? numOrNull(vDb.preupdates) : null,
-                    open_duration_ms: vDb ? numOrNull(vDb.open_duration_ms) : null,
-
-                    // Go Runtime (memstats.* are literal dotted keys inside runtime)
-                    heap_alloc: vRt ? numOrNull(vRt["memstats.HeapAlloc"]) : null,
-                    heap_released: vRt ? numOrNull(vRt["memstats.HeapReleased"]) : null,
-                    stack_inuse: vRt ? numOrNull(vRt["memstats.StackInuse"]) : null,
-                    sys_bytes: vRt ? numOrNull(vRt["memstats.Sys"]) : null,
-                    total_alloc: vRt ? numOrNull(vRt["memstats.TotalAlloc"]) : null,
-                    heap_objects: vRt ? numOrNull(vRt["memstats.HeapObjects"]) : null,
-                    num_gc: vRt ? numOrNull(vRt["memstats.NumGC"]) : null,
-                    next_gc: vRt ? numOrNull(vRt["memstats.NextGC"]) : null,
-                    goroutines: vRt ? numOrNull(vRt.num_goroutine) : null,
-                    num_cpu: vRt ? numOrNull(vRt.num_cpu) : null,
-                    gomaxprocs: vRt ? numOrNull(vRt.GOMAXPROCS) : null
-                }
+                d: d
             });
         });
 
@@ -389,10 +406,15 @@
     var errorEl = document.getElementById("monitoring-error");
     var livePill = document.getElementById("monitoring-live-pill");
     var liveLabel = document.getElementById("monitoring-live-label");
-    var intervalSelect = document.getElementById("monitoring-interval");
     var pauseBtn = document.getElementById("monitoring-pause-btn");
     var refreshBtn = document.getElementById("monitoring-refresh-btn");
     var subtabs = Array.from(section.querySelectorAll(".monitoring-subtab"));
+
+    var DEFAULT_POLL_MS = 10000;
+    var MIN_POLL_MS = 1000;
+
+    // The chart under the pointer, kept so its tooltip survives a re-render.
+    var hover = null;
 
     var GROUPS = {
         rqlite: {
@@ -458,8 +480,10 @@
                 {
                     id: "rqlite-raft-rate",
                     title: "Raft Applied Rate",
-                    desc: "Raft log entries applied to SQLite per second",
+                    desc: "Raft log entries sent to the state machine per second",
                     kind: "rate",
+                    // The applied index is a gauge that only moves forwards
+                    // while the node runs, so its rate is the apply throughput.
                     series: [
                         { key: "raft_applied", label: "Applied/s", mode: "rate", color: "var(--chart-blue)" }
                     ]
@@ -670,7 +694,6 @@
 
     var state = {
         group: "rqlite",
-        intervalMs: 10000,
         paused: false,
         busy: false,
         timer: null,
@@ -699,19 +722,14 @@
             var raw = JSON.parse(localStorage.getItem(PREFS_KEY));
             if (raw && typeof raw === "object") {
                 if (raw.group && GROUPS[raw.group]) state.group = raw.group;
-                if ([5000, 10000, 30000].indexOf(raw.intervalMs) !== -1) state.intervalMs = raw.intervalMs;
             }
         } catch (_) { /* ignore */ }
-        intervalSelect.value = String(state.intervalMs);
         updateSubtabButtons();
     }
 
     function savePrefs() {
         try {
-            localStorage.setItem(PREFS_KEY, JSON.stringify({
-                group: state.group,
-                intervalMs: state.intervalMs
-            }));
+            localStorage.setItem(PREFS_KEY, JSON.stringify({ group: state.group }));
         } catch (_) { /* ignore */ }
     }
 
@@ -798,8 +816,9 @@
             statsText = "Peak " + fmt(maxPrimary) + " · Avg " + fmt(avgPrimary);
         } else if (multiRate) {
             statsText = multiRatePeak !== null ? "Peak total " + fmt(multiRatePeak) : "Waiting for complete samples";
-        } else if (allValues.length) {
-            statsText = "Peak " + fmt(Math.max.apply(null, allValues));
+        } else if (maxPrimary !== null) {
+            // The headline is the first series, so its peak must be too.
+            statsText = chartDef.series[0].label + " peak " + fmt(maxPrimary);
         } else {
             statsText = "Waiting for samples";
         }
@@ -1005,10 +1024,10 @@
             hit.setAttribute("class", "mon-hover-layer");
             svg.appendChild(hit);
 
-            hit.addEventListener("mousemove", function (event) {
+            var showHover = function (clientX) {
                 var rect = svg.getBoundingClientRect();
                 if (!rect.width) return;
-                var svgX = ((event.clientX - rect.left) / rect.width) * W;
+                var svgX = ((clientX - rect.left) / rect.width) * W;
                 var bestIdx = firstIdx;
                 var bestDist = Infinity;
                 for (var i = firstIdx; i < samples.length; i++) {
@@ -1047,12 +1066,32 @@
                     tooltip.style.left = "auto";
                     tooltip.style.right = "1rem";
                 }
-            });
+            };
 
-            hit.addEventListener("mouseleave", function () {
+            var hideHover = function () {
                 crosshair.style.display = "none";
                 hoverDots.forEach(function (dot) { dot.style.display = "none"; });
                 tooltip.hidden = true;
+            };
+
+            // This card replaces the one the pointer was resting on.
+            if (hover && hover.chartId === chartDef.id) {
+                hover.hit = hit;
+                hover.show = showHover;
+                hover.hide = hideHover;
+            }
+
+            hit.addEventListener("mousemove", function (event) {
+                hover = {
+                    chartId: chartDef.id, x: event.clientX, y: event.clientY,
+                    hit: hit, show: showHover, hide: hideHover
+                };
+                showHover(event.clientX);
+            });
+
+            hit.addEventListener("mouseleave", function () {
+                if (hover && hover.hit === hit) hover = null;
+                hideHover();
             });
         }
 
@@ -1097,6 +1136,12 @@
         });
         chartsEl.replaceChildren(frag);
 
+        // Rebuilding the cards took the tooltip from under a resting pointer.
+        if (hover) {
+            if (document.elementFromPoint(hover.x, hover.y) === hover.hit) hover.show(hover.x);
+            else hover = null;
+        }
+
         // Secondary counters strip
         var counters = groupDef.counters(state.samples);
         countersEl.innerHTML = counters.map(function (c) {
@@ -1111,10 +1156,16 @@
         return section.classList.contains("active") && !document.hidden;
     }
 
+    // Poll at the node's collection interval. Polling faster only returns
+    // empty responses, and polling slower gives a clock step room to hide.
+    function pollIntervalMs() {
+        return Math.max(MIN_POLL_MS, state.meta.collectionIntervalMs || DEFAULT_POLL_MS);
+    }
+
     function schedule() {
         clearTimeout(state.timer);
         if (isActive() && !state.paused && !state.busy) {
-            state.timer = setTimeout(function () { poll(false); }, state.intervalMs);
+            state.timer = setTimeout(function () { poll(false); }, pollIntervalMs());
         }
     }
 
@@ -1137,9 +1188,12 @@
         var controller = new AbortController();
         var timeout = setTimeout(function () { controller.abort(); }, 8000);
         var usedSince = state.lastTimestamp;
+        var sentAt = performance.now();
 
         fetchSamples(usedSince, controller.signal).then(function (payload) {
             var parsed = parseSamples(payload);
+            parsed.meta.sentAt = sentAt;
+            parsed.meta.receivedAt = performance.now();
             var needsFullRefresh = Boolean(usedSince) && shouldResetWindow(state.meta, parsed.meta);
             if (!needsFullRefresh) {
                 return { parsed: parsed, full: !usedSince };
@@ -1147,7 +1201,9 @@
             // A failed replacement request must retry the full window.
             state.lastTimestamp = "";
             return fetchSamples("", controller.signal).then(function (fullPayload) {
-                return { parsed: parseSamples(fullPayload), full: true };
+                var full = parseSamples(fullPayload);
+                full.meta.receivedAt = performance.now();
+                return { parsed: full, full: true };
             });
         }).then(function (result) {
             var parsed = result.parsed;
@@ -1166,6 +1222,7 @@
                     startTime: parsed.meta.startTime,
                     serverTimeStr: parsed.meta.serverTimeStr,
                     serverTime: parsed.meta.serverTime,
+                    receivedAt: parsed.meta.receivedAt,
                     collectionInterval: parsed.meta.collectionInterval || state.meta.collectionInterval,
                     collectionIntervalMs: parsed.meta.collectionIntervalMs || state.meta.collectionIntervalMs
                 };
@@ -1229,14 +1286,6 @@
         });
     });
 
-    intervalSelect.addEventListener("change", function () {
-        var val = parseInt(intervalSelect.value, 10);
-        if ([5000, 10000, 30000].indexOf(val) === -1) return;
-        state.intervalMs = val;
-        savePrefs();
-        schedule();
-    });
-
     pauseBtn.addEventListener("click", function () {
         state.paused = !state.paused;
         updateHeaderStatus();
@@ -1252,6 +1301,14 @@
             poll(true);
         });
     }
+
+    // A rebuilt chart never saw the pointer enter, so it may not see it leave.
+    document.addEventListener("mousemove", function (event) {
+        if (hover && event.target !== hover.hit) {
+            hover.hide();
+            hover = null;
+        }
+    });
 
     document.addEventListener("rqlite:tab-change", visibilityChanged);
     document.addEventListener("visibilitychange", visibilityChanged);

@@ -24,6 +24,7 @@ import (
 	cluster "github.com/rqlite/rqlite/v10/cluster/proto"
 	command "github.com/rqlite/rqlite/v10/command/proto"
 	"github.com/rqlite/rqlite/v10/db"
+	"github.com/rqlite/rqlite/v10/http/console"
 	"github.com/rqlite/rqlite/v10/internal/metrics"
 	"github.com/rqlite/rqlite/v10/proxy"
 	"github.com/rqlite/rqlite/v10/queue"
@@ -1498,6 +1499,24 @@ func TestMetricsMetadata(t *testing.T) {
 		f := defs[d.Namespace][d.Name]
 		if f["type"] != string(d.Type) || f["unit"] != d.Unit || f["description"] != d.Description {
 			t.Errorf("unexpected definition for %s.%s: %v", d.Namespace, d.Name, f)
+		}
+	}
+
+	// The console's Monitoring tab lists every reading it uses. A reading
+	// that is renamed or changes type would otherwise just show no data.
+	js, err := console.Assets.ReadFile("static/js/monitoring.js")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, table, _ := strings.Cut(string(js), "var FIELDS = ")
+	table, _, _ = strings.Cut(table, ";")
+	var fields [][4]string // key, namespace, name, type
+	if err := json.Unmarshal([]byte(table), &fields); err != nil || len(fields) == 0 {
+		t.Fatalf("failed to read the console's metric fields: %v", err)
+	}
+	for _, f := range fields {
+		if got := defs[f[1]][f[2]]["type"]; got != f[3] {
+			t.Errorf("console reads %s.%s as type %q, node defines it as %q", f[1], f[2], f[3], got)
 		}
 	}
 }
