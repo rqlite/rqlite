@@ -85,29 +85,25 @@ func (qp QueryParams) Pretty() bool {
 	return qp.HasKey("pretty")
 }
 
-const (
-	atParam    = "at"
-	sinceParam = "since"
-)
-
-// At reports whether the request includes an at parameter, even if empty.
-func (qp QueryParams) At() bool {
-	return qp.HasKey(atParam)
+// AtTime returns the timestamp for a point-in-time sample lookup.
+// The bool reports whether at was supplied, even if parsing failed.
+func (qp QueryParams) AtTime() (time.Time, bool, error) {
+	return qp.timestamp("at")
 }
 
-// AtTime parses the timestamp for a point-in-time sample lookup.
-func (qp QueryParams) AtTime() (time.Time, error) {
-	return time.Parse(time.RFC3339Nano, qp[atParam])
+// SinceTime returns the timestamp of the last sample received by the client.
+// The bool reports whether since was supplied, even if parsing failed.
+func (qp QueryParams) SinceTime() (time.Time, bool, error) {
+	return qp.timestamp("since")
 }
 
-// Since reports whether the request includes a since parameter, even if empty.
-func (qp QueryParams) Since() bool {
-	return qp.HasKey(sinceParam)
-}
-
-// SinceTime parses the timestamp of the last sample received by the client.
-func (qp QueryParams) SinceTime() (time.Time, error) {
-	return time.Parse(time.RFC3339Nano, qp[sinceParam])
+func (qp QueryParams) timestamp(key string) (time.Time, bool, error) {
+	v, ok := qp[key]
+	if !ok {
+		return time.Time{}, false, nil
+	}
+	t, err := time.Parse(time.RFC3339Nano, v)
+	return t, true, err
 }
 
 // Bypass returns true if the query parameters indicate bypass mode.

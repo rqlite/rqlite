@@ -1851,31 +1851,28 @@ func (s *Service) handleMetricsSamples(w http.ResponseWriter, r *http.Request, q
 
 	// An empty poll can return new data on the very next request to the same URL.
 	w.Header().Set("Cache-Control", "no-store")
-	hasAt, hasSince := qp.At(), qp.Since()
+	at, hasAt, atErr := qp.AtTime()
+	since, hasSince, sinceErr := qp.SinceTime()
 	var samples []metrics.Sample
 	switch {
 	case hasAt && hasSince:
 		http.Error(w, "at and since are mutually exclusive", http.StatusBadRequest)
 		return
+	case atErr != nil:
+		http.Error(w, "at must be an RFC3339 timestamp", http.StatusBadRequest)
+		return
+	case sinceErr != nil:
+		http.Error(w, "since must be an RFC3339 timestamp", http.StatusBadRequest)
+		return
 	case hasAt:
-		t, err := qp.AtTime()
-		if err != nil {
-			http.Error(w, "at must be an RFC3339 timestamp", http.StatusBadRequest)
-			return
-		}
-		sample, ok := s.MetricsSampler.AtOrBefore(t)
+		sample, ok := s.MetricsSampler.AtOrBefore(at)
 		if !ok {
 			http.Error(w, "no retained sample at or before the requested time", http.StatusNotFound)
 			return
 		}
 		samples = []metrics.Sample{sample}
 	case hasSince:
-		t, err := qp.SinceTime()
-		if err != nil {
-			http.Error(w, "since must be an RFC3339 timestamp", http.StatusBadRequest)
-			return
-		}
-		samples = s.MetricsSampler.Since(t)
+		samples = s.MetricsSampler.Since(since)
 	default:
 		samples = s.MetricsSampler.All()
 	}
