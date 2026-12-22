@@ -397,6 +397,8 @@ func (db *DB) Stats() (map[string]any, error) {
 	if db.cfg.WAL {
 		if stats["wal_size"], err = db.WALSize(); err != nil {
 			return nil, err
+		} else {
+			stats["wal_size_friendly"] = humanize.Bytes(uint64(stats["wal_size"].(int64)))
 		}
 	}
 	return stats, nil

@@ -768,7 +768,7 @@
                 rows: [
                     ["Version", sqlite.version],
                     ["DB Size", sqlite.db_size_friendly],
-                    ["WAL Size", sqlite.wal_size],
+                    ["WAL Size", sqlite.wal_size_friendly],
                     ["Path", sqlite.path],
                     ["Last Modified", sqlite.last_modified],
                     ["Page Size", sqlite.mem_stats ? sqlite.mem_stats.page_size : undefined],
