@@ -58,7 +58,7 @@ func TestSamplerRegisteredMetrics(t *testing.T) {
 	ratio.Set(0.75)
 	defer ratio.Set(0)
 
-	// Add an unregistered field and reuse the counter name in another namespace.
+	// Only registered fields should appear, with a distinct "reads" value per namespace.
 	expvar.Get(m.namespace).(*expvar.Map).Add("extra", 1)
 	other := newTestMap()
 	gauge := other.Gauge("reads", Count, "Pending reads.")
@@ -68,7 +68,7 @@ func TestSamplerRegisteredMetrics(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Change the live values after taking the first sample.
+	// Later updates must leave the first sample unchanged.
 	first := s.collect()
 	counter.Add(1)
 	gauge.Set(0)
@@ -135,7 +135,7 @@ func TestSamplerCollection(t *testing.T) {
 			t.Fatalf("recovered source: %+v", all[2])
 		}
 
-		// Stop sampling and let the last sample age out.
+		// Samples must still expire after the ticker stops.
 		cancel()
 		if err := <-done; err != nil {
 			t.Fatal(err)

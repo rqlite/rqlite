@@ -6,8 +6,8 @@ import (
 	runtimemetrics "runtime/metrics"
 )
 
-// Read only the scalar memory and GC metrics we retain, without a full
-// runtime.ReadMemStats. Each Go metric is paired with its sample definition.
+// Use runtime/metrics to avoid reading all of runtime.MemStats on every pass.
+// Pair each path with its definition so reads and field names stay in sync.
 var memoryMetrics = [...]struct {
 	path  string
 	field Definition

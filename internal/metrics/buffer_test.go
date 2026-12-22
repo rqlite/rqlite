@@ -21,7 +21,7 @@ func TestBufferOrderAndLookup(t *testing.T) {
 			t.Fatal("found a sample in empty buffer")
 		}
 
-		// Overfill the ring out of order. Only seconds 3, 4 and 5 should remain.
+		// The final write for second 2 must not displace seconds 3, 4 or 5.
 		for _, sec := range []int{1, 3, 2, 5, 4, 2} {
 			buf.add(Sample{Timestamp: at(sec)})
 		}
@@ -41,7 +41,7 @@ func TestBufferOrderAndLookup(t *testing.T) {
 			t.Fatal("adding the same timestamp did not replace its value")
 		}
 
-		// Look up times before, between and after the retained samples.
+		// A lookup between samples must never return a future reading.
 		for _, tc := range []struct {
 			query time.Time
 			want  int
@@ -58,7 +58,7 @@ func TestBufferOrderAndLookup(t *testing.T) {
 			}
 		}
 
-		// Editing the returned slice and advancing the ring must be independent.
+		// The caller's copy must survive slot reuse, and edits must stay local.
 		all[2] = Sample{}
 		buf.add(Sample{Timestamp: at(6)})
 		if s, ok := buf.atOrBefore(at(5)); !ok || !s.Timestamp.Equal(at(5)) {
@@ -84,7 +84,7 @@ func TestBufferExpiry(t *testing.T) {
 			t.Fatalf("at the age boundary: got %d samples, want 2", got)
 		}
 
-		// Advance past the cutoff without writing another sample.
+		// With no new writes, the reads themselves must enforce the cutoff.
 		time.Sleep(time.Nanosecond)
 		if _, ok := buf.atOrBefore(now.Add(-age)); ok {
 			t.Fatal("lookup returned expired sample")

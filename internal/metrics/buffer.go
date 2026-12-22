@@ -19,7 +19,6 @@ func newBuffer(capacity int, maxAge time.Duration) buffer {
 }
 
 // add stores a sample, replacing any sample with the same timestamp.
-// An out-of-order sample is possible if the system clock moves backwards.
 func (s *buffer) add(sample Sample) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -28,14 +27,15 @@ func (s *buffer) add(sample Sample) {
 		return
 	}
 
-	// If the timestamp already exists, replace that sample in place.
+	// Replace a duplicate in place so it never evicts a different sample.
 	pos := s.upperBound(sample.Timestamp)
 	if pos > 0 && s.samples[s.slot(pos-1)].Timestamp.Equal(sample.Timestamp) {
 		s.samples[s.slot(pos-1)] = sample
 		return
 	}
 
-	// A full buffer can only accept a sample newer than its oldest entry.
+	// Keep the newest samples by timestamp. If the incoming sample is
+	// the oldest, discard it instead of evicting a newer one.
 	if s.count == len(s.samples) {
 		if pos == 0 {
 			return
@@ -44,7 +44,8 @@ func (s *buffer) add(sample Sample) {
 		pos-- // Removing the oldest sample shifts the insertion point back one.
 	}
 
-	// In normal collection order pos == count, so this is a ring append.
+	// If the clock moved backwards, shift newer samples to make room.
+	// Normally samples arrive in timestamp order and this loop does nothing.
 	for i := s.count; i > pos; i-- {
 		s.samples[s.slot(i)] = s.samples[s.slot(i-1)]
 	}
@@ -87,7 +88,8 @@ func (s *buffer) slot(pos int) int {
 
 // upperBound returns the position after the last sample at or before t.
 // This is where a new sample at t belongs. The preceding position, if any,
-// holds the sample that atOrBefore should return.
+// holds the sample that atOrBefore should return. Start at the newest
+// sample so an in-order append needs only one comparison here.
 func (s *buffer) upperBound(t time.Time) int {
 	pos := s.count
 	for pos > 0 && s.samples[s.slot(pos-1)].Timestamp.After(t) {
@@ -97,11 +99,14 @@ func (s *buffer) upperBound(t time.Time) int {
 }
 
 func (s *buffer) dropOldest() {
+	// Clear the slot so it no longer keeps the evicted sample's maps alive.
 	s.samples[s.oldest] = Sample{}
 	s.oldest = s.slot(1)
 	s.count--
 }
 
+// expire runs on reads as well as writes so stale samples disappear even
+// when collection has stopped.
 func (s *buffer) expire() time.Time {
 	cutoff := time.Now().Add(-s.maxAge)
 	for s.count > 0 && s.samples[s.oldest].Timestamp.Before(cutoff) {

@@ -33,12 +33,14 @@ type Source struct {
 	// Fields are relative to Namespace.
 	Fields []Definition
 	// Read returns a fresh map keyed by each field's exact Name, including
-	// any dots. The source must not modify the values after returning.
+	// any dots. The sampler retains the map directly, so the source must
+	// leave the map and its values unchanged after returning.
 	Read func() (map[string]any, error)
 }
 
 // Sample holds one collection pass. Timestamp is the UTC start of the pass.
-// Values and Errors are keyed by namespace and must be treated as read-only.
+// Values and Errors are keyed by namespace. Readers share these maps with
+// the sampler and must treat them as read-only.
 type Sample struct {
 	Timestamp time.Time
 	Values    map[string]map[string]any
@@ -69,6 +71,8 @@ func NewSampler(cfg Config, sources ...Source) (*Sampler, error) {
 		cfg.MaxAge = DefaultMaxAge
 	}
 	s := &Sampler{cfg: cfg, sources: append([]Source{runtimeSource()}, sources...)}
+	// A source writes its entire namespace at once, so sharing a namespace
+	// would overwrite values collected earlier in the same pass.
 	seen := make(map[string]bool)
 	Do(func(d Definition, _ expvar.Var) { seen[d.Namespace] = true })
 	for i, src := range s.sources {
@@ -111,7 +115,8 @@ func (s *Sampler) All() []Sample { return s.buffer.all() }
 func (s *Sampler) AtOrBefore(t time.Time) (Sample, bool) { return s.buffer.atOrBefore(t) }
 
 // Run collects immediately, then once per interval until ctx is canceled.
-// Passes never overlap. An in-progress pass finishes before Run returns.
+// Passes never overlap, so a slow source never has to handle concurrent
+// reads from this sampler. An in-progress pass finishes before Run returns.
 func (s *Sampler) Run(ctx context.Context) error {
 	if err := s.runCAS.Begin("sampler"); err != nil {
 		return fmt.Errorf("metrics sampler is already running: %w", err)
@@ -157,6 +162,7 @@ func (s *Sampler) collect() Sample {
 	for _, src := range s.sources {
 		values, err := src.Read()
 		if err != nil {
+			// Keep the other namespaces usable when one source fails.
 			if sample.Errors == nil {
 				sample.Errors = make(map[string]string)
 			}
