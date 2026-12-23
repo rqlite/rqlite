@@ -205,7 +205,7 @@ func TestSamplerBlockedSource(t *testing.T) {
 // source errors and readings that would lose precision as floating point.
 func TestSamplerRestart(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		cfg := Config{Dir: filepath.Join(t.TempDir(), "metrics"), NodeID: "node1", Capacity: 3}
+		cfg := Config{Dir: filepath.Join(t.TempDir(), "metrics"), NodeID: "node1", Capacity: 3, ContinualPersist: true}
 		calls := 0
 		src := Source{
 			Namespace: "test",
@@ -338,7 +338,7 @@ func TestSamplerPersistFailure(t *testing.T) {
 func TestSamplerPersistenceRecovery(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		// A regular file prevents creation of the metrics directory.
-		cfg := Config{Dir: filepath.Join(t.TempDir(), "metrics")}
+		cfg := Config{Dir: filepath.Join(t.TempDir(), "metrics"), ContinualPersist: true}
 		if err := os.WriteFile(cfg.Dir, nil, 0600); err != nil {
 			t.Fatal(err)
 		}
