@@ -835,7 +835,7 @@
         var top = bounds.bottom + 4;
         if (top + chartMenu.offsetHeight > window.innerHeight - 8) top = bounds.top - chartMenu.offsetHeight - 4;
         chartMenu.style.top = Math.max(8, top) + "px";
-        chartMenu.style.left = Math.max(8, bounds.right - chartMenu.offsetWidth) + "px";
+        chartMenu.style.left = Math.max(8, Math.min(bounds.right - chartMenu.offsetWidth, window.innerWidth - chartMenu.offsetWidth - 8)) + "px";
         menuItems[0].focus();
     }
 
@@ -869,6 +869,7 @@
         document.getElementById(id).addEventListener("click", function () {
             var card = menuCard;
             closeChartMenu(true);
+            if (!card) return;
             if (id !== "mon-about" && !card.plot.series.length) {
                 notify("Show a series in the legend before exporting.");
                 return;
@@ -959,6 +960,17 @@
         render();
     });
 
+    [chartDialog, infoDialog].forEach(function (dialog) {
+        var backdropPressed = false;
+        dialog.addEventListener("pointerdown", function (event) {
+            backdropPressed = event.target === dialog;
+        });
+        dialog.addEventListener("click", function (event) {
+            if (backdropPressed && event.target === dialog) dialog.close();
+            backdropPressed = false;
+        });
+    });
+
     if (typeof ResizeObserver !== "undefined") {
         new ResizeObserver(function () {
             if (chartDialog.open) renderCharts();
@@ -972,31 +984,39 @@
             '<div class="mon-chart-desc">' + escapeHTML(def.desc) + '</div>';
 
         card.legend.replaceChildren();
-        def.series.forEach(function (series) {
+        card.legendValues = def.series.map(function (series) {
             var button = document.createElement("button");
             button.type = "button";
             button.className = "mon-legend-item";
-            button.setAttribute("aria-label", series.label);
+            var swatch = document.createElement("i");
+            swatch.className = "mon-swatch";
+            swatch.style.background = series.color;
+            swatch.setAttribute("aria-hidden", "true");
+            var label = document.createElement("span");
+            label.textContent = series.label;
+            var value = document.createElement("span");
+            value.className = "mon-legend-val";
+            button.appendChild(swatch);
+            button.appendChild(label);
+            button.appendChild(value);
             button.addEventListener("click", function () {
                 if (hiddenSeries.has(series)) hiddenSeries.delete(series);
                 else hiddenSeries.add(series);
                 renderCharts();
             });
             card.legend.appendChild(button);
+            return value;
         });
     }
 
     // Keep controls in place across samples so polling preserves focus.
     function createChartCard(el, def) {
         var card = { el: el };
-        ["header", "stage", "legend"].forEach(function (part) {
-            card[part] = document.createElement("div");
-            card[part].className = "mon-chart-" + part;
-            el.appendChild(card[part]);
-        });
+        card.header = document.createElement("div");
+        card.header.className = "mon-chart-header";
+        el.appendChild(card.header);
         if (def) {
             el.className = "mon-chart-card";
-            setChartDefinition(card, def);
 
             var maximize = document.createElement("button");
             maximize.type = "button";
@@ -1021,6 +1041,12 @@
             el.appendChild(trigger);
             card.trigger = trigger;
         }
+        ["stage", "legend"].forEach(function (part) {
+            card[part] = document.createElement("div");
+            card[part].className = "mon-chart-" + part;
+            el.appendChild(card[part]);
+        });
+        if (def) setChartDefinition(card, def);
         return card;
     }
 
@@ -1039,10 +1065,7 @@
             button.setAttribute("aria-pressed", String(visible));
             button.title = (visible ? "Hide " : "Show ") + s.label;
             var val = points.length ? points[points.length - 1].v : null;
-            button.innerHTML =
-                '<i class="mon-swatch" style="background:' + s.color + '" aria-hidden="true"></i>' +
-                '<span>' + escapeHTML(s.label) + '</span>' +
-                '<span class="mon-legend-val">' + escapeHTML(val !== null ? fmt(val) : "—") + '</span>';
+            card.legendValues[i].textContent = val !== null ? fmt(val) : "—";
         });
         samples = samples.slice(start);
 
@@ -1064,7 +1087,7 @@
             W = stage.clientWidth / scale;
             H = stage.clientHeight / scale;
         }
-        var pad = { top: 10, right: 12, bottom: 22, left: 54 };
+        var pad = { top: 10, right: 12, bottom: 22, left: 64 };
         var plotW = W - pad.left - pad.right;
         var plotH = H - pad.top - pad.bottom;
 
@@ -1121,22 +1144,15 @@
         });
 
         var hasPlottable = allValues.length > 0 && samples.length >= 1;
-        var firstIdx = 0;
         var allRate = chartDef.series.every(function (s) { return s.mode === "rate"; });
-        if (allRate && samples.length > 1) {
-            for (var fi = 0; fi < samples.length; fi++) {
-                if (computed.some(function (s) { return typeof s.points[fi].v === "number"; })) {
-                    firstIdx = fi;
-                    break;
-                }
-            }
-        }
+        // Skip only the buffer's first baseline sample; keep leading gaps in range.
+        var firstIdx = allRate && start === 0 ? Math.min(1, samples.length) : 0;
         // Exports share the plotted points, including gaps and the visible time window.
         card.plot = { svg: svg, series: computed, samples: samples, first: firstIdx };
-        var tMin = samples.length ? samples[firstIdx].t : 0;
-        var tMax = samples.length ? samples[samples.length - 1].t : 0;
+        var tMin = firstIdx < samples.length ? samples[firstIdx].t : 0;
+        var tMax = firstIdx < samples.length ? samples[samples.length - 1].t : 0;
         var tSpan = Math.max(1, tMax - tMin);
-        var visibleCount = samples.length - firstIdx;
+        var visibleCount = Math.max(0, samples.length - firstIdx);
 
         function xForIndex(i) {
             if (visibleCount <= 1) return pad.left + plotW;

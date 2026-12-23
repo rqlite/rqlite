@@ -52,11 +52,12 @@
         var height = source.viewBox.baseVal.height;
         var totalHeight = height + 60 + Math.ceil(card.plot.series.length / 2) * 17;
         var output = document.createElementNS(source.namespaceURI, "svg");
-        function add(tag, attrs, text) {
+        function add(tag, attrs, text, parent) {
             var el = document.createElementNS(source.namespaceURI, tag);
             Object.keys(attrs).forEach(function (key) { el.setAttribute(key, attrs[key]); });
             if (text !== undefined) el.textContent = text;
-            output.appendChild(el);
+            (parent || output).appendChild(el);
+            return el;
         }
         output.setAttribute("viewBox", "0 0 " + width + " " + totalHeight);
         output.setAttribute("width", width * 2);
@@ -69,11 +70,13 @@
         var samples = card.plot.samples;
         var latest = samples[samples.length - 1];
         var label = nodeId ? "Node " + nodeId : "rqlite";
-        if (latest) label += " · " + new Date(latest.t).toLocaleString() + " · " + Intl.DateTimeFormat().resolvedOptions().timeZone;
+        var tz = Intl.DateTimeFormat().resolvedOptions().timeZone;
+        if (latest) label += " · " + new Date(latest.t).toLocaleString() + (tz ? " · " + tz : "");
         add("text", { x: 15, y: 36, "font-size": 10 }, label);
         chart.setAttribute("y", 45);
         chart.setAttribute("width", width);
         chart.setAttribute("height", height);
+        chart.setAttribute("overflow", "visible");
         output.appendChild(chart);
         var swatches = card.legend.querySelectorAll('[aria-pressed="true"] .mon-swatch');
         card.plot.series.forEach(function (s, i) {
@@ -81,7 +84,9 @@
             var y = height + 62 + Math.floor(i / 2) * 17;
             var value = latest ? format(s.points[s.points.length - 1].v) : "—";
             add("rect", { x: x, y: y - 8, width: 8, height: 8, rx: 2, fill: getComputedStyle(swatches[i]).backgroundColor });
-            add("text", { x: x + 13, y: y, "font-size": 11 }, s.def.label + "   " + value);
+            var entry = add("text", { x: x + 13, y: y, "font-size": 11 });
+            add("tspan", {}, s.def.label, entry);
+            add("tspan", { dx: 6, "font-weight": 600 }, value, entry);
         });
         return new Blob([new XMLSerializer().serializeToString(output)], { type: "image/svg+xml" });
     }
@@ -91,7 +96,7 @@
         link.download = filename;
         link.href = URL.createObjectURL(blob);
         link.click();
-        setTimeout(function () { URL.revokeObjectURL(link.href); }, 1000);
+        setTimeout(function () { URL.revokeObjectURL(link.href); }, 60000);
     }
 
     async function png(blob) {

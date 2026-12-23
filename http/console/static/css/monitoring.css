@@ -214,6 +214,11 @@
     color: var(--text);
 }
 
+.mon-chart-action:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+}
+
 .mon-chart-menu {
     position: fixed;
     z-index: 100;
@@ -246,6 +251,11 @@
 .mon-chart-menu button:focus-visible {
     background: var(--accent-soft);
     color: var(--accent);
+}
+
+.mon-chart-menu button:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
 }
 
 .mon-chart-action svg,
