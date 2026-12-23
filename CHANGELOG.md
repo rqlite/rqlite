@@ -5,6 +5,7 @@
 - [PR #3183](https://github.com/rqlite/rqlite/pull/3183): Add `/metrics/samples` to query the last 30 minutes of node metrics and `/metrics/metadata` to look up metric definitions.
 - [PR #3184](https://github.com/rqlite/rqlite/pull/3184): Preserve up to 30 minutes of node metrics across restarts.
 - [PR #3185](https://github.com/rqlite/rqlite/pull/3185): Add `.web` to the rqlite shell to open the connected node's web console in the default browser.
+- [PR #3186](https://github.com/rqlite/rqlite/pull/3186): Add time ranges, maximization and exports to console monitoring charts.
 
 ### Implementation changes and bug fixes
 - [PR #3185](https://github.com/rqlite/rqlite/pull/3185): Default the rqlite shell to `localhost` to match the HTTP API's default bind address.
@@ -18,6 +19,7 @@
 - [PR #3182](https://github.com/rqlite/rqlite/pull/3182): Web console shows friendly-form WAL size.
 - [PR #3180](https://github.com/rqlite/rqlite/pull/3180): Use registered metric definitions for OTLP exports, including types, units, and descriptions.
 - [PR #3181](https://github.com/rqlite/rqlite/pull/3181): Add a periodic sampler for node metrics with an in-memory ring buffer.
+- [PR #3186](https://github.com/rqlite/rqlite/pull/3186): Add time ranges, maximization and exports to console monitoring charts.
 
 ## v10.10.2 (December 15th 2026)
 This release removes another potential source of non-determinism across a cluster, due to the previously asynchronous nature of automatic `ANALYZE`. The `ANALYZE` operation is now sent through the Raft log, with a specific set of tables analyzed each time. Previously certain, very specific, SQL statements (`INSERT` with a sub-`SELECT` and no `ORDER BY`) **could** have resulted in different rows on each node.
