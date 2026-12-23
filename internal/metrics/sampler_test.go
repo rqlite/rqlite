@@ -22,7 +22,7 @@ import (
 	"github.com/rqlite/rqlite/v10/internal/rsync"
 )
 
-// TestSamplerConfig checks sampling defaults and rejects invalid limits and sources.
+// TestSamplerConfig checks sampling defaults and rejects invalid limits.
 func TestSamplerConfig(t *testing.T) {
 	// Negative limits are invalid, but zero selects the defaults.
 	for _, cfg := range []Config{{Interval: -1}, {Capacity: -1}, {MaxAge: -1}} {
@@ -38,21 +38,6 @@ func TestSamplerConfig(t *testing.T) {
 	if s.NodeID() != "node1" || s.Interval() != DefaultInterval ||
 		len(s.buffer.samples) != DefaultCapacity || s.buffer.maxAge != DefaultMaxAge {
 		t.Fatalf("unexpected sampler config %+v", s.cfg)
-	}
-
-	// Register a counter so its namespace is already taken when the sampler starts.
-	existing := newTestMap()
-	existing.Counter("test", Count, "Test counter.")
-	read := func() (map[string]any, error) { return nil, nil }
-	for _, src := range []Source{
-		{Read: read},       // Missing namespace.
-		{Namespace: "nil"}, // Missing read function.
-		{Namespace: existing.namespace, Read: read}, // Conflicts with the registered counter.
-		{Namespace: "runtime", Read: read},          // Conflicts with the built-in runtime source.
-	} {
-		if _, err := NewSampler(Config{}, src); err == nil {
-			t.Errorf("accepted invalid source %q", src.Namespace)
-		}
 	}
 }
 
@@ -116,10 +101,11 @@ func TestSamplerCollection(t *testing.T) {
 				return map[string]any{"calls": calls}, nil
 			},
 		}
-		s, err := NewSampler(Config{}, source)
+		s, err := NewSampler(Config{})
 		if err != nil {
 			t.Fatal(err)
 		}
+		registerTestSource(t, source)
 
 		// Run should record a sample at startup, before the first tick.
 		start := time.Now()
@@ -173,7 +159,8 @@ func TestSamplerBlockedSource(t *testing.T) {
 			}
 			return map[string]any{"pass": calls}, nil
 		}}
-		s, err := NewSampler(Config{Interval: time.Second, Capacity: 1}, slow)
+		registerTestSource(t, slow)
+		s, err := NewSampler(Config{Interval: time.Second, Capacity: 1})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -229,7 +216,8 @@ func TestSamplerRestart(t *testing.T) {
 				"role":  "Follower",
 			}, nil
 		}}
-		s := newPersistenceSampler(t, cfg, src)
+		registerTestSource(t, src)
+		s := newPersistenceSampler(t, cfg)
 		cancel := runPersistenceSampler(t, s)
 		defer cancel()
 
@@ -423,9 +411,9 @@ func BenchmarkSamplerPersist(b *testing.B) {
 	b.ReportMetric(float64(size), "bytes/file")
 }
 
-func newPersistenceSampler(t testing.TB, cfg Config, sources ...Source) *Sampler {
+func newPersistenceSampler(t testing.TB, cfg Config) *Sampler {
 	t.Helper()
-	s, err := NewSampler(cfg, sources...)
+	s, err := NewSampler(cfg)
 	if err != nil {
 		t.Fatal(err)
 	}

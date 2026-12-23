@@ -2,7 +2,7 @@ package store
 
 import "github.com/rqlite/rqlite/v10/internal/metrics"
 
-// RaftMetrics returns a sampler source for local Raft progress. It does not
+// RaftMetrics returns a metric source for local Raft progress. It does not
 // query SQLite or contact other nodes and can be created before Open.
 func (s *Store) RaftMetrics() metrics.Source {
 	const (
