@@ -6,6 +6,7 @@
 - [PR #3184](https://github.com/rqlite/rqlite/pull/3184): Preserve up to 30 minutes of node metrics across restarts.
 - [PR #3185](https://github.com/rqlite/rqlite/pull/3185): Add `.web` to the rqlite shell to open the connected node's web console in the default browser.
 - [PR #3186](https://github.com/rqlite/rqlite/pull/3186): Add time ranges, maximization and exports to console monitoring charts.
+- [PR #3191](https://github.com/rqlite/rqlite/pull/3191): Enable OTLP metrics export from the rqlited command line.
 
 ### Implementation changes and bug fixes
 - [PR #3185](https://github.com/rqlite/rqlite/pull/3185): Default the rqlite shell to `localhost` to match the HTTP API's default bind address.
