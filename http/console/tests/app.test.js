@@ -265,3 +265,52 @@ test("schema includes both kinds of generated columns", async () => {
     assert.match(html, /Generated \(virtual\)/);
     assert.match(html, /Generated \(stored\)/);
 });
+
+test("breadcrumb group is clickable only under Workspace, not Operations or Nodes", () => {
+    const tabs = ["status", "query", "monitoring"].map(name => {
+        const el = element();
+        el.getAttribute = attr => attr === "data-tab" ? name : null;
+        el.removeAttribute = () => {};
+        return el;
+    });
+    const elements = new Map();
+    const get = id => elements.has(id) ? elements.get(id) : (elements.set(id, element()), elements.get(id));
+    const doc = {
+        ...element(), documentElement: element(), getElementById: get,
+        createElement: element, createTextNode: text => text,
+        querySelectorAll: sel => sel === ".tab" ? tabs : [],
+        dispatchEvent() {}
+    };
+    consoleApp({ document: doc, CustomEvent: function (type) { this.type = type; } });
+
+    const root = get("breadcrumb-root");
+    const group = get("breadcrumb-group");
+    const current = get("breadcrumb-current");
+    assert.equal(root.hidden, false);
+    assert.equal(group.hidden, true);
+    assert.equal(root.textContent, "Workspace");
+
+    // Operations -> Monitoring: static group label is shown, clickable root is hidden.
+    tabs[2].events.click();
+    assert.equal(root.hidden, true);
+    assert.equal(group.hidden, false);
+    assert.equal(group.textContent, "Operations");
+    assert.equal(current.textContent, "Monitoring");
+    root.events.click();
+    assert.equal(current.textContent, "Monitoring");
+
+    // Nodes -> This node: static group label is shown, clickable root is hidden.
+    doc.events["rqlite:show-node"]();
+    assert.equal(root.hidden, true);
+    assert.equal(group.hidden, false);
+    assert.equal(group.textContent, "Nodes");
+    assert.equal(current.textContent, "This node");
+
+    // Workspace -> Query: clickable Workspace root returns to Topology.
+    tabs[1].events.click();
+    assert.equal(root.hidden, false);
+    assert.equal(group.hidden, true);
+    assert.equal(current.textContent, "Query");
+    root.events.click();
+    assert.equal(current.textContent, "Topology");
+});
