@@ -25,6 +25,8 @@
 - [PR #3188](https://github.com/rqlite/rqlite/pull/3188): Collect registered metrics and source readings through `metrics.Collect`.
 - [PR #3189](https://github.com/rqlite/rqlite/pull/3189): Export registered metric sources through the OTLP bridge.
 - [PR #3190](https://github.com/rqlite/rqlite/pull/3190): Report OTLP metric export health in node status.
+- [PR #3192](https://github.com/rqlite/rqlite/pull/3192): Check that filepaths that are passed to rqlite actually exist.
+- [PR #3193](https://github.com/rqlite/rqlite/pull/3193): Check that TLS cert and key files parse and are paired correctly..
 
 ## v10.10.2 (December 15th 2026)
 This release removes another potential source of non-determinism across a cluster, due to the previously asynchronous nature of automatic `ANALYZE`. The `ANALYZE` operation is now sent through the Raft log, with a specific set of tables analyzed each time. Previously certain, very specific, SQL statements (`INSERT` with a sub-`SELECT` and no `ORDER BY`) **could** have resulted in different rows on each node.
