@@ -2,10 +2,11 @@ package otlp
 
 import (
 	"context"
-	"expvar"
+	"math"
 	"time"
 
 	"github.com/rqlite/rqlite/v10/internal/metrics"
+	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/sdk/instrumentation"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 )
@@ -35,12 +36,31 @@ func NewBridge() *Bridge {
 func (b *Bridge) Produce(_ context.Context) ([]metricdata.ScopeMetrics, error) {
 	now := time.Now()
 	var out []metricdata.Metrics
-	metrics.Do(func(d metrics.Definition, value expvar.Var) {
+	// A failed source is omitted for this pass. Keep exporting the others.
+	metrics.Collect(func(d metrics.Definition, value any) {
+		// The service already exports Go runtime metrics via OTel instrumentation.
+		if d.Namespace == "runtime" {
+			return
+		}
+		if d.Type == metrics.Info {
+			// Represent descriptive state as a gauge, e.g. raft.role{role="Leader"} = 1.
+			if state, ok := value.(string); ok {
+				out = append(out, newMetric(d, int64(1), b.startTime, now, attribute.String(d.Name, state)))
+			}
+			return
+		}
 		switch v := value.(type) {
-		case *expvar.Int:
-			out = append(out, newMetric(d, v.Value(), b.startTime, now))
-		case *expvar.Float:
-			out = append(out, newMetric(d, v.Value(), b.startTime, now))
+		case int:
+			out = append(out, newMetric(d, int64(v), b.startTime, now))
+		case int64:
+			out = append(out, newMetric(d, v, b.startTime, now))
+		case uint64:
+			// OTLP integers are signed. Never wrap a large index or lose precision.
+			if v <= math.MaxInt64 {
+				out = append(out, newMetric(d, int64(v), b.startTime, now))
+			}
+		case float64:
+			out = append(out, newMetric(d, v, b.startTime, now))
 		}
 	})
 	if len(out) == 0 {
@@ -56,17 +76,18 @@ func (b *Bridge) Produce(_ context.Context) ([]metricdata.ScopeMetrics, error) {
 
 // newMetric returns a single metric holding the given value, either as a
 // gauge, or as a monotonic cumulative sum starting at startTime.
-func newMetric[N int64 | float64](d metrics.Definition, value N, startTime, now time.Time) metricdata.Metrics {
+func newMetric[N int64 | float64](d metrics.Definition, value N, startTime, now time.Time, attrs ...attribute.KeyValue) metricdata.Metrics {
 	m := metricdata.Metrics{
 		Name:        "rqlite." + d.Namespace + "." + d.Name,
 		Unit:        d.Unit,
 		Description: d.Description,
 	}
 	dp := metricdata.DataPoint[N]{
-		Time:  now,
-		Value: value,
+		Attributes: attribute.NewSet(attrs...),
+		Time:       now,
+		Value:      value,
 	}
-	if d.Type == metrics.Gauge {
+	if d.Type != metrics.Counter {
 		m.Data = metricdata.Gauge[N]{
 			DataPoints: []metricdata.DataPoint[N]{dp},
 		}
