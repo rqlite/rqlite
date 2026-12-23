@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"crypto/tls"
 	"errors"
 	"flag"
 	"fmt"
@@ -57,7 +58,7 @@ func (c *Config) Validate() error {
 	}
 	c.DataPath = dataPath
 
-	err = c.CheckFilePaths()
+	err = c.CheckFilePathsExist()
 	if err != nil {
 		return err
 	}
@@ -218,6 +219,20 @@ func (c *Config) Validate() error {
 			DiscoModeConsulKV, DiscoModeEtcdKV, DiscoModeDNS, DiscoModeDNSSRV)
 	}
 
+	// Certs and keys ok?
+	for _, pair := range []struct{ cert, key string }{
+		{c.HTTPx509Cert, c.HTTPx509Key},
+		{c.NodeX509Cert, c.NodeX509Key},
+		{c.OTLPCert, c.OTLPKey},
+	} {
+		if pair.cert == "" && pair.key == "" {
+			continue
+		}
+		if _, err := tls.LoadX509KeyPair(pair.cert, pair.key); err != nil {
+			return fmt.Errorf("invalid keypair (%s, %s): %w", pair.cert, pair.key, err)
+		}
+	}
+
 	return nil
 }
 
@@ -273,9 +288,9 @@ func (c *Config) DiscoConfigReader() io.ReadCloser {
 	return rc
 }
 
-// CheckFilePaths checks that all file paths in the config exist.
+// CheckFilePathsExist checks that all file paths in the config exist.
 // Empty filepaths are ignored.
-func (c *Config) CheckFilePaths() error {
+func (c *Config) CheckFilePathsExist() error {
 	v := reflect.ValueOf(c).Elem()
 
 	// Iterate through the fields of the struct
