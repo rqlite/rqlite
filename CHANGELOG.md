@@ -4,10 +4,10 @@
 - [PR #3153](https://github.com/rqlite/rqlite/pull/3153): Add new Monitoring tab to the web console.
 - [PR #3183](https://github.com/rqlite/rqlite/pull/3183): Add `/metrics/samples` to query the last 30 minutes of node metrics and `/metrics/metadata` to look up metric definitions.
 - [PR #3184](https://github.com/rqlite/rqlite/pull/3184): Preserve up to 30 minutes of node metrics across restarts.
-- Add `.web` to the rqlite shell to open the connected node's web console in the default browser.
+- [PR #3185](https://github.com/rqlite/rqlite/pull/3185): Add `.web` to the rqlite shell to open the connected node's web console in the default browser.
 
 ### Implementation changes and bug fixes
-- Default the rqlite shell to `localhost` to match the HTTP API's default bind address. Use `-H 127.0.0.1` to specify IPv4 loopback explicitly.
+- [PR #3185](https://github.com/rqlite/rqlite/pull/3185): Default the rqlite shell to `localhost` to match the HTTP API's default bind address. Use `-H 127.0.0.1` to specify IPv4 loopback explicitly.
 - [PR #3162](https://github.com/rqlite/rqlite/pull/3162): Various web console fixes.
 - [PR #3163](https://github.com/rqlite/rqlite/pull/3163): Set ANALYZE limit to 1000.
 - [PR #3164](https://github.com/rqlite/rqlite/pull/3164): Disallow `PRAGMA OPTIMIZE`.
