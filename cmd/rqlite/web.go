@@ -46,9 +46,8 @@ func web(out io.Writer, client *httpcl.Client, open func(string) error) error {
 		return fmt.Errorf("web console at %s returned %s", u, resp.Status)
 	}
 
-	fmt.Fprintf(out, "Opening %s in your browser\n", u)
 	if err := open(u); err != nil {
-		fmt.Fprintf(out, "Could not open a browser: %v\n", err)
+		fmt.Fprintf(out, "Could not open a browser: %v\n%s\n", err, u)
 	}
 	return nil
 }

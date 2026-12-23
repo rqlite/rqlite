@@ -66,8 +66,11 @@ func Test_WebAfterFailover(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := node.URL + "/db/console/"
-	if opened != want || out.String() != "Opening "+want+" in your browser\n" {
-		t.Fatalf("expected only the current node URL %q, opened %q, printed %q", want, opened, out.String())
+	if opened != want {
+		t.Fatalf("opened %q, want %q", opened, want)
+	}
+	if out.Len() != 0 {
+		t.Fatalf("expected no output on success, got %q", out.String())
 	}
 }
 
