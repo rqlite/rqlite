@@ -66,9 +66,8 @@ type Source struct {
 	Namespace string
 	// Fields are relative to Namespace.
 	Fields []Definition
-	// Read returns a fresh map keyed by each field's exact Name, including
-	// any dots. The sampler retains the map directly, so the source must
-	// leave the map and its values unchanged after returning.
+	// Read returns values keyed by each field's exact Name, including any dots.
+	// Leave the map and its values unchanged after returning.
 	// Independent collectors may call Read concurrently.
 	Read func() (map[string]any, error)
 }
@@ -108,6 +107,39 @@ func registeredSources() []*Source {
 	mu.Lock()
 	defer mu.Unlock()
 	return slices.Clone(sources)
+}
+
+// Collect visits registered expvar metrics and the declared fields present
+// in each source's readings. It preserves the concrete types of the values.
+// Each source is read once. A failed read skips only that source and is
+// reported by namespace in the returned map, which is nil on success.
+func Collect(f func(Definition, any)) map[string]string {
+	Do(func(d Definition, v expvar.Var) {
+		switch v := v.(type) {
+		case *expvar.Int:
+			f(d, v.Value())
+		case *expvar.Float:
+			f(d, v.Value())
+		}
+	})
+
+	var errs map[string]string
+	for _, src := range registeredSources() {
+		values, err := src.Read()
+		if err != nil {
+			if errs == nil {
+				errs = make(map[string]string)
+			}
+			errs[src.Namespace] = err.Error()
+			continue
+		}
+		for _, d := range src.Fields {
+			if value, ok := values[d.Name]; ok {
+				f(d, value)
+			}
+		}
+	}
+	return errs
 }
 
 // Map groups metrics under one expvar namespace.
