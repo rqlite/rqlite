@@ -11,8 +11,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/rqlite/rqlite/v10/internal/metrics"
 	"github.com/rqlite/rqlite/v10/internal/rtls"
+	"github.com/rqlite/rqlite/v10/metrics"
 )
 
 const (

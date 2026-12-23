@@ -1,6 +1,6 @@
 package store
 
-import "github.com/rqlite/rqlite/v10/internal/metrics"
+import "github.com/rqlite/rqlite/v10/metrics"
 
 // RaftMetrics returns a metric source for local Raft progress. It does not
 // query SQLite or contact other nodes and can be created before Open.

@@ -12,7 +12,7 @@ import (
 
 	clstrPB "github.com/rqlite/rqlite/v10/cluster/proto"
 	"github.com/rqlite/rqlite/v10/command/proto"
-	"github.com/rqlite/rqlite/v10/internal/metrics"
+	"github.com/rqlite/rqlite/v10/metrics"
 	"github.com/rqlite/rqlite/v10/store"
 )
 

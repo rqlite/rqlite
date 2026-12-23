@@ -8,7 +8,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rqlite/rqlite/v10/internal/metrics"
+	"github.com/rqlite/rqlite/v10/metrics"
 	collectormetricspb "go.opentelemetry.io/proto/otlp/collector/metrics/v1"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"

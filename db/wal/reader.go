@@ -7,7 +7,7 @@ import (
 	"io"
 	"time"
 
-	"github.com/rqlite/rqlite/v10/internal/metrics"
+	"github.com/rqlite/rqlite/v10/metrics"
 )
 
 var (

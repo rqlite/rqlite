@@ -8,7 +8,7 @@ import (
 	"sync"
 
 	"github.com/rqlite/rqlite/v10/command/proto"
-	"github.com/rqlite/rqlite/v10/internal/metrics"
+	"github.com/rqlite/rqlite/v10/metrics"
 	pb "google.golang.org/protobuf/proto"
 )
 

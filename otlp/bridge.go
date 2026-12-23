@@ -5,7 +5,7 @@ import (
 	"math"
 	"time"
 
-	"github.com/rqlite/rqlite/v10/internal/metrics"
+	"github.com/rqlite/rqlite/v10/metrics"
 	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/sdk/instrumentation"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
@@ -30,7 +30,7 @@ func NewBridge() *Bridge {
 }
 
 // Produce reads the current values of registered metrics on each call.
-// Only explicit declarations in internal/metrics are exported.
+// Only metrics explicitly registered with the metrics package are exported.
 // Produce never returns an error because doing so would suppress the export
 // of all other metrics gathered in the same collection cycle.
 func (b *Bridge) Produce(_ context.Context) ([]metricdata.ScopeMetrics, error) {
