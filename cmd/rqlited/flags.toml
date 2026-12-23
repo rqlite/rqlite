@@ -697,80 +697,77 @@ name = "OTLPEndpoint"
 cli = "otlp-endpoint"
 section = "Observability and profiling"
 type = "string"
-short_help = "Address of OpenTelemetry Collector for metrics. If not set, OTLP reporting not enabled"
+short_help = "OpenTelemetry Collector address (host:port) for OTLP metrics over gRPC. Disabled if unset"
 long_help = """
-If set, rqlite periodically pushes its metrics, in OTLP format over gRPC, to the OpenTelemetry Collector at the given address. The address must be in host:port form e.g. localhost:4317, and must not include a protocol scheme.
+Set this to the Collector's OTLP gRPC address, for example <code>collector:4317</code>, without a URL scheme. Each node exports its own rqlite and Go runtime metrics. The connection uses TLS by default. Check <code>otlp_metrics</code> in <code>/status</code> for export counts and the most recent error.
 """
 default = ""
-hide = true
 
 [[flags]]
 name = "OTLPMetricsInterval"
 cli = "otlp-metrics-interval"
 section = "Observability and profiling"
 type = "time.Duration"
-short_help = "Period between OTLP metric exports"
+short_help = "Interval between OTLP metric exports"
 long_help = """
-The interval at which rqlite sends registered rqlite metrics and Go runtime metrics to the OpenTelemetry Collector using OTLP over gRPC.
+Set a positive duration such as <code>15s</code> or <code>1m</code>. This interval is independent of the web console's sampling interval.
 """
 default = "30s"
-hide = true
 
 [[flags]]
 name = "OTLPInsecure"
 cli = "otlp-insecure"
 section = "Observability and profiling"
 type = "bool"
-short_help = "Use plaintext gRPC when communicating with the OpenTelemetry Collector"
+short_help = "Use plaintext gRPC without TLS for the OpenTelemetry Collector"
 long_help = """
+Use this when the Collector accepts plaintext gRPC, for example on <code>localhost:4317</code>. This disables encryption and cannot be combined with OTLP TLS options.
 """
 default = false
-hide = true
 
 [[flags]]
 name = "OTLPNoVerify"
 cli = "otlp-no-verify"
 section = "Observability and profiling"
 type = "bool"
-short_help = "Skip verification of the OpenTelemetry Collector certificate"
+short_help = "Use TLS but skip verification of the OpenTelemetry Collector certificate"
 long_help = """
+The connection remains encrypted, but rqlite cannot verify the Collector's identity. For a private CA, use <code>-otlp-ca-cert</code> to enable verification.
 """
 default = false
-hide = true
 
 [[flags]]
 name = "OTLPCACert"
 cli = "otlp-ca-cert"
 section = "Observability and profiling"
 type = "string"
-short_help = "Path to X.509 CA certificate for verifying the OpenTelemetry Collector"
+short_help = "Path to the CA certificate file for verifying the OpenTelemetry Collector"
 long_help = """
-If not set, the operating system's CA certificates are used to verify the Collector's certificate.
+Supply a PEM file containing the trusted CA certificates. If unset, rqlite uses the operating system's trusted CAs.
 """
 default = ""
-hide = true
 
 [[flags]]
 name = "OTLPCert"
 cli = "otlp-cert"
 section = "Observability and profiling"
 type = "string"
-short_help = "Path to X.509 certificate for mutual TLS with the OpenTelemetry Collector"
+short_help = "Path to the client certificate for mutual TLS with the OpenTelemetry Collector"
 long_help = """
+Set this together with <code>-otlp-key</code> when the Collector requires a client certificate.
 """
 default = ""
-hide = true
 
 [[flags]]
 name = "OTLPKey"
 cli = "otlp-key"
 section = "Observability and profiling"
 type = "string"
-short_help = "Path to X.509 private key for mutual TLS with the OpenTelemetry Collector"
+short_help = "Path to the client private key for mutual TLS with the OpenTelemetry Collector"
 long_help = """
+Supply the private key matching the client certificate specified by <code>-otlp-cert</code>.
 """
 default = ""
-hide = true
 
 [[flags]]
 name = "CPUProfile"
