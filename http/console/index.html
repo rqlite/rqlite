@@ -221,6 +221,12 @@
                             <p id="monitoring-subtitle" class="page-subtitle">Loading metrics samples from this node…</p>
                         </div>
                         <div class="monitoring-controls">
+                            <select id="monitoring-range" class="btn-secondary" aria-label="Chart time range">
+                                <option value="1">Last minute</option>
+                                <option value="5">Last 5 minutes</option>
+                                <option value="15">Last 15 minutes</option>
+                                <option value="30" selected>Last 30 minutes</option>
+                            </select>
                             <button type="button" id="monitoring-pause-btn" class="btn-secondary">Pause</button>
                             <button type="button" id="monitoring-refresh-btn" class="btn-secondary">Refresh</button>
                         </div>
@@ -233,6 +239,37 @@
                     </div>
                     <div id="monitoring-kpis" class="monitoring-kpis"></div>
                     <div id="monitoring-charts" class="monitoring-charts"></div>
+                    <div id="mon-chart-menu" class="mon-chart-menu" role="menu" aria-label="Chart actions" hidden>
+                        <button id="mon-csv" type="button" role="menuitem" tabindex="-1">
+                            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 10h18M3 15h18M10 10v10"/></svg>
+                            Download CSV
+                        </button>
+                        <button id="mon-copy" type="button" role="menuitem" tabindex="-1">
+                            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M16 5V4a1 1 0 0 0-1-1H4a1 1 0 0 0-1 1v11a1 1 0 0 0 1 1h1"/></svg>
+                            Copy as image
+                        </button>
+                        <button id="mon-svg" type="button" role="menuitem" tabindex="-1">
+                            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>
+                            Download SVG
+                        </button>
+                        <button id="mon-about" type="button" role="menuitem" tabindex="-1" aria-haspopup="dialog">
+                            <svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v5m0-9v.5"/></svg>
+                            About this chart
+                        </button>
+                    </div>
+                    <p id="mon-feedback" class="node-action-feedback" role="status" hidden></p>
+                    <dialog id="mon-info" class="mon-info" aria-labelledby="mon-info-title">
+                        <h3 id="mon-info-title"></h3>
+                        <p id="mon-info-text"></p>
+                        <p id="mon-info-detail"></p>
+                        <img id="mon-preview" alt="" hidden>
+                        <form method="dialog"><button class="btn-secondary" autofocus>Close</button></form>
+                    </dialog>
+                    <dialog id="mon-chart-dialog" class="mon-chart-dialog">
+                        <button id="mon-restore" type="button" class="mon-chart-action" aria-label="Restore chart" title="Restore (Esc)" autofocus>
+                            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9h6V3m6 0v6h6M3 15h6v6m6 0v-6h6"/></svg>
+                        </button>
+                    </dialog>
                     <div id="monitoring-counters" class="monitoring-counters"></div>
                     <p id="monitoring-footnote" class="monitoring-footnote">Powered by /metrics/samples (in-memory buffer on this node).</p>
                 </section>
@@ -349,6 +386,7 @@
     <script src="/console/static/js/schema.js"></script>
     <script src="/console/static/js/app.js"></script>
     <script src="/console/static/js/cluster.js"></script>
+    <script src="/console/static/js/monitoring-export.js"></script>
     <script src="/console/static/js/monitoring.js"></script>
 </body>
 </html>
