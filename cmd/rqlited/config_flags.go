@@ -27,11 +27,11 @@ type Config struct {
 	// Enable serving of pprof profiling information over HTTP
 	HTTPPprof bool
 	// Path to HTTPS X.509 certificate
-	HTTPx509Cert string
+	HTTPx509Cert string `filepath:"true"`
 	// Path to HTTPS X.509 private key
-	HTTPx509Key string
+	HTTPx509Key string `filepath:"true"`
 	// Path to X.509 CA certificate for HTTPS
-	HTTPx509CACert string
+	HTTPx509CACert string `filepath:"true"`
 	// Enable mutual TLS for HTTPS
 	HTTPVerifyClient bool
 	// Required Common Name on client certificates. If not set, no Common Name required
@@ -39,11 +39,11 @@ type Config struct {
 	// Path to authentication and authorization file. If not set, not enabled
 	AuthFile string
 	// Path to X.509 certificate for node-to-node mutual authentication and encryption
-	NodeX509Cert string
+	NodeX509Cert string `filepath:"true"`
 	// Path to X.509 private key for node-to-node mutual authentication and encryption
-	NodeX509Key string
+	NodeX509Key string `filepath:"true"`
 	// Path to X.509 CA certificate for node-to-node encryption
-	NodeX509CACert string
+	NodeX509CACert string `filepath:"true"`
 	// Skip verification of any presented certificate
 	NoNodeVerify bool
 	// Enable mutual TLS for node-to-node communication
@@ -133,9 +133,9 @@ type Config struct {
 	// How many times to retry a queued write
 	WriteQueueRetry int
 	// Path to automatic backup configuration file. If not set, not enabled
-	AutoBackupFile string
+	AutoBackupFile string `filepath:"true"`
 	// Path to automatic restore configuration file. If not set, not enabled
-	AutoRestoreFile string
+	AutoRestoreFile string `filepath:"true"`
 	// Set CDC HTTP endpoint, or path to CDC config file. If not set, CDC not enabled
 	CDCConfig string
 	// Username in authentication file to perform internode CDC operations. If not set, performs CDC operations anonymously
@@ -149,11 +149,11 @@ type Config struct {
 	// Use TLS but skip verification of the OpenTelemetry Collector certificate
 	OTLPNoVerify bool
 	// Path to the CA certificate file for verifying the OpenTelemetry Collector
-	OTLPCACert string
+	OTLPCACert string `filepath:"true"`
 	// Path to the client certificate for mutual TLS with the OpenTelemetry Collector
-	OTLPCert string
+	OTLPCert string `filepath:"true"`
 	// Path to the client private key for mutual TLS with the OpenTelemetry Collector
-	OTLPKey string
+	OTLPKey string `filepath:"true"`
 	// Path to file for CPU profiling information
 	CPUProfile string
 	// Path to file for memory profiling information
