@@ -20,6 +20,10 @@
 - [PR #3180](https://github.com/rqlite/rqlite/pull/3180): Use registered metric definitions for OTLP exports, including types, units, and descriptions.
 - [PR #3181](https://github.com/rqlite/rqlite/pull/3181): Add a periodic sampler for node metrics with an in-memory ring buffer.
 - [PR #3186](https://github.com/rqlite/rqlite/pull/3186): Add time ranges, maximization and exports to console monitoring charts.
+- [PR #3187](https://github.com/rqlite/rqlite/pull/3187): Register runtime and Raft metric sources independently of the sampler.
+- [PR #3188](https://github.com/rqlite/rqlite/pull/3188): Collect registered metrics and source readings through `metrics.Collect`.
+- [PR #3189](https://github.com/rqlite/rqlite/pull/3189): Export registered metric sources through the OTLP bridge.
+- [PR #3190](https://github.com/rqlite/rqlite/pull/3190): Report OTLP metric export health in node status.
 
 ## v10.10.2 (December 15th 2026)
 This release removes another potential source of non-determinism across a cluster, due to the previously asynchronous nature of automatic `ANALYZE`. The `ANALYZE` operation is now sent through the Raft log, with a specific set of tables analyzed each time. Previously certain, very specific, SQL statements (`INSERT` with a sub-`SELECT` and no `ORDER BY`) **could** have resulted in different rows on each node.
