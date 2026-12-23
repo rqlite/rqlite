@@ -11,6 +11,8 @@ import (
 	"github.com/rqlite/rqlite/v10/internal/metrics"
 	collectormetricspb "go.opentelemetry.io/proto/otlp/collector/metrics/v1"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 )
 
 // fakeCollector is an in-process OTLP gRPC metrics collector.
@@ -19,13 +21,23 @@ type fakeCollector struct {
 
 	mu   sync.Mutex
 	reqs []*collectormetricspb.ExportMetricsServiceRequest
+	err  error
 }
 
 func (f *fakeCollector) Export(ctx context.Context, req *collectormetricspb.ExportMetricsServiceRequest) (*collectormetricspb.ExportMetricsServiceResponse, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.reqs = append(f.reqs, req)
+	if f.err != nil {
+		return nil, f.err
+	}
 	return &collectormetricspb.ExportMetricsServiceResponse{}, nil
+}
+
+func (f *fakeCollector) setError(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.err = err
 }
 
 func (f *fakeCollector) requests() []*collectormetricspb.ExportMetricsServiceRequest {
@@ -104,6 +116,56 @@ func Test_ServiceReportsMetrics(t *testing.T) {
 	srv.Stop() // Stopping a stopped service must be a no-op.
 }
 
+func Test_ServiceExportRecovery(t *testing.T) {
+	fc, addr := startFakeCollector(t)
+	// Drive exports explicitly so each status check observes one completed call.
+	srv := NewService(Config{Endpoint: addr, Interval: time.Hour, Insecure: true})
+	if err := srv.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer srv.Stop()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+
+	initial, _ := srv.Stats()
+	if initial["exports"] != int64(0) || initial["export_errors"] != int64(0) ||
+		initial["last_success"] != nil || initial["last_error"] != nil || initial["last_error_time"] != nil {
+		t.Fatalf("unexpected initial status: %v", initial)
+	}
+	okBefore, errorsBefore := numExports.Value(), numExportErrors.Value()
+	fc.setError(status.Error(codes.Unavailable, "collector offline"))
+	if err := srv.mp.ForceFlush(ctx); err == nil {
+		t.Fatal("expected export failure")
+	}
+	failed, _ := srv.Stats()
+	lastError, _ := failed["last_error"].(string)
+	errorTime, _ := failed["last_error_time"].(time.Time)
+	if failed["running"] != true || failed["exports"] != int64(0) || failed["export_errors"] != int64(1) ||
+		failed["last_success"] != nil || !strings.Contains(lastError, "collector offline") || errorTime.IsZero() {
+		t.Fatalf("unexpected failure status: %v", failed)
+	}
+
+	fc.setError(nil)
+	if err := srv.mp.ForceFlush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	recovered, _ := srv.Stats()
+	success, _ := recovered["last_success"].(time.Time)
+	if recovered["exports"] != int64(1) || recovered["export_errors"] != int64(1) ||
+		success.Before(errorTime) || recovered["last_error"] != lastError || recovered["last_error_time"] != errorTime {
+		t.Fatalf("unexpected recovery status: %v", recovered)
+	}
+	if len(fc.requests()) != 2 || numExports.Value() != okBefore+1 || numExportErrors.Value() != errorsBefore+1 {
+		t.Fatal("expected exactly one failed export and one successful export")
+	}
+	// A new service starts with empty status without resetting process totals.
+	fresh, _ := NewService(srv.cfg).Stats()
+	if fresh["exports"] != int64(0) || fresh["export_errors"] != int64(0) ||
+		numExports.Value() != okBefore+1 || numExportErrors.Value() != errorsBefore+1 {
+		t.Fatalf("unexpected counters after creating another service: %v", fresh)
+	}
+}
+
 func Test_ServiceShutdownFlush(t *testing.T) {
 	m, _ := newTestMap()
 	m.Counter("num_writes", metrics.Count, "Writes.").Add(1)
@@ -121,8 +183,9 @@ func Test_ServiceShutdownFlush(t *testing.T) {
 	}
 	srv.Stop()
 
-	if len(fc.requests()) == 0 {
-		t.Fatalf("expected a final export on shutdown, got none")
+	stats, _ := srv.Stats()
+	if len(fc.requests()) != 1 || stats["exports"] != int64(1) || stats["last_success"] == nil {
+		t.Fatalf("expected one successful export on shutdown, got %v", stats)
 	}
 }
 
