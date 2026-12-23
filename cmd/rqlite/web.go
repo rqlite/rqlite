@@ -46,8 +46,9 @@ func web(out io.Writer, client *httpcl.Client, open func(string) error) error {
 		return fmt.Errorf("web console at %s returned %s", u, resp.Status)
 	}
 
+	fmt.Fprintf(out, "Opening the rqlite web console at %s\n", u)
 	if err := open(u); err != nil {
-		fmt.Fprintf(out, "Could not open a browser: %v\n%s\n", err, u)
+		fmt.Fprintf(out, "Could not open a browser: %v\n", err)
 	}
 	return nil
 }

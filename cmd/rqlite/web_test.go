@@ -69,8 +69,8 @@ func Test_WebAfterFailover(t *testing.T) {
 	if opened != want {
 		t.Fatalf("opened %q, want %q", opened, want)
 	}
-	if out.Len() != 0 {
-		t.Fatalf("expected no output on success, got %q", out.String())
+	if wantMsg := "Opening the rqlite web console at " + want + "\n"; out.String() != wantMsg {
+		t.Fatalf("got %q, want %q", out.String(), wantMsg)
 	}
 }
 
@@ -113,7 +113,9 @@ func Test_WebNoDisplay(t *testing.T) {
 	if err := web(&out, client, func(string) error { return browser.ErrNoDisplay }); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(out.String(), node.URL+"/console/") || !strings.Contains(out.String(), browser.ErrNoDisplay.Error()) {
-		t.Fatalf("expected console URL and browser error, got %q", out.String())
+	want := "Opening the rqlite web console at " + node.URL + "/console/\n" +
+		"Could not open a browser: " + browser.ErrNoDisplay.Error() + "\n"
+	if out.String() != want {
+		t.Fatalf("got %q, want %q", out.String(), want)
 	}
 }
