@@ -83,6 +83,13 @@ $ rqlite -H localhost -p 8493
 localhost:8493>
 ```
 
+Use `.web` to open the connected node's console in your default browser. If the shell can't launch a browser, you can copy the URL it prints. The browser may ask you to sign in separately.
+
+```
+localhost:8493> .web
+Opening http://localhost:8493/console/ in your browser
+```
+
 ## Build
 
 ```sh
