@@ -321,6 +321,11 @@ func main() {
 		log.Printf("stepping down as Leader before shutdown")
 		str.Stepdown(true, "")
 	}
+
+	// Flush the final Raft readings before shutting down the Raft transport.
+	if otlpSrv != nil {
+		otlpSrv.Stop()
+	}
 	muxLn.Close()
 
 	// Close the mux, which force-closes any in-flight node-to-node connections
@@ -347,11 +352,6 @@ func main() {
 		if err := queryLogger.Close(); err != nil {
 			log.Printf("failed to close query logger: %s", err.Error())
 		}
-	}
-
-	// Stop OTLP metrics reporting, flushing any remaining metrics.
-	if otlpSrv != nil {
-		otlpSrv.Stop()
 	}
 
 	stopProfile()

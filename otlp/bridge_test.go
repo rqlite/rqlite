@@ -2,8 +2,10 @@ package otlp
 
 import (
 	"context"
+	"errors"
 	"expvar"
 	"fmt"
+	"math"
 	"sync/atomic"
 	"testing"
 
@@ -93,6 +95,111 @@ func Test_BridgeProduce(t *testing.T) {
 	}
 	if !sum2Data.DataPoints[0].StartTime.Equal(sumData.DataPoints[0].StartTime) {
 		t.Fatalf("start time changed between Produce calls")
+	}
+}
+
+func Test_BridgeRegisteredSource(t *testing.T) {
+	b := NewBridge()
+	m, name := newTestMap()
+	m.Counter("reads", metrics.Count, "Reads.").Add(1)
+
+	const index uint64 = 1<<53 + 1
+	reads := 0
+	unregister, err := metrics.RegisterSource(metrics.Source{
+		Namespace: "raft",
+		Fields: []metrics.Definition{
+			{Name: "role", Type: metrics.Info, Description: "Local Raft role."},
+			{Name: "term", Type: metrics.Gauge},
+			{Name: "commit_index", Type: metrics.Gauge},
+			{Name: "applied_index", Type: metrics.Gauge},
+		},
+		Read: func() (map[string]any, error) {
+			reads++
+			if reads == 1 {
+				return nil, errors.New("store not open")
+			}
+			return map[string]any{
+				"role":          "Leader",
+				"term":          uint64(3),
+				"commit_index":  index,
+				"applied_index": index - 1,
+			}, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(unregister)
+
+	// An unavailable source must not suppress other metrics.
+	sms, err := b.Produce(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	findMetric(t, sms, "rqlite."+name+".reads")
+	if hasMetric(sms, "rqlite.raft.role") {
+		t.Fatal("exported a role for an unavailable source")
+	}
+
+	sms, err = b.Produce(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for field, want := range map[string]int64{
+		"term":          3,
+		"commit_index":  int64(index),
+		"applied_index": int64(index - 1),
+	} {
+		m := findMetric(t, sms, "rqlite.raft."+field)
+		g, ok := m.Data.(metricdata.Gauge[int64])
+		if !ok || len(g.DataPoints) != 1 || g.DataPoints[0].Value != want {
+			t.Fatalf("%s = %+v, want integer gauge %d", field, m.Data, want)
+		}
+	}
+	role := findMetric(t, sms, "rqlite.raft.role")
+	g, ok := role.Data.(metricdata.Gauge[int64])
+	if !ok || len(g.DataPoints) != 1 || g.DataPoints[0].Value != 1 || role.Description != "Local Raft role." {
+		t.Fatalf("unexpected role metric: %+v", role)
+	}
+	if v, ok := g.DataPoints[0].Attributes.Value("role"); !ok || v.AsString() != "Leader" {
+		t.Fatalf("unexpected role attribute: %v", v)
+	}
+}
+
+func Test_BridgeIntegerRange(t *testing.T) {
+	unregister, err := metrics.RegisterSource(metrics.Source{
+		Namespace: "test.range",
+		Fields: []metrics.Definition{
+			{Name: "count", Type: metrics.Counter},
+			{Name: "max", Type: metrics.Gauge},
+			{Name: "overflow", Type: metrics.Gauge},
+		},
+		Read: func() (map[string]any, error) {
+			return map[string]any{
+				"count":    2,
+				"max":      uint64(math.MaxInt64),
+				"overflow": uint64(math.MaxInt64) + 1,
+			}, nil
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(unregister)
+	sms, err := NewBridge().Produce(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	count := findMetric(t, sms, "rqlite.test.range.count")
+	if sum, ok := count.Data.(metricdata.Sum[int64]); !ok || len(sum.DataPoints) != 1 || sum.DataPoints[0].Value != 2 {
+		t.Fatalf("unexpected counter: %+v", count)
+	}
+	maximum := findMetric(t, sms, "rqlite.test.range.max")
+	if g, ok := maximum.Data.(metricdata.Gauge[int64]); !ok || len(g.DataPoints) != 1 || g.DataPoints[0].Value != math.MaxInt64 {
+		t.Fatalf("unexpected maximum: %+v", maximum)
+	}
+	if hasMetric(sms, "rqlite.test.range.overflow") {
+		t.Fatal("exported a uint64 that does not fit in int64")
 	}
 }
 

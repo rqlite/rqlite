@@ -80,6 +80,9 @@ func Test_ServiceReportsMetrics(t *testing.T) {
 						if strings.HasPrefix(metric.GetName(), "go.") {
 							gotRuntime = true
 						}
+						if strings.HasPrefix(metric.GetName(), "rqlite.runtime.") {
+							t.Fatalf("duplicate runtime instrumentation: %s", metric.GetName())
+						}
 					}
 				}
 			}
