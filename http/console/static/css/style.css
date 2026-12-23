@@ -543,6 +543,17 @@ body {
     text-decoration: underline;
 }
 
+.breadcrumb-group {
+    font-weight: 600;
+    color: var(--text-secondary);
+    flex-shrink: 0;
+}
+
+.breadcrumb-link[hidden],
+.breadcrumb-group[hidden] {
+    display: none;
+}
+
 .breadcrumb-sep {
     color: var(--text-muted);
     flex-shrink: 0;

@@ -120,6 +120,7 @@
     var sidebarToggle = document.getElementById("sidebar-toggle");
     var sidebarBackdrop = document.getElementById("sidebar-backdrop");
     var breadcrumbRoot = document.getElementById("breadcrumb-root");
+    var breadcrumbGroup = document.getElementById("breadcrumb-group");
     var breadcrumbCurrent = document.getElementById("breadcrumb-current");
     var activeTab = "status";
     var currentNodeId = "";
@@ -157,7 +158,13 @@
     function updateBreadcrumb() {
         if (!breadcrumbRoot || !breadcrumbCurrent) return;
         var pair = TAB_BREADCRUMBS[activeTab] || ["Workspace", activeTab];
+        var isWorkspace = pair[0] === "Workspace";
         breadcrumbRoot.textContent = pair[0];
+        breadcrumbRoot.hidden = !isWorkspace;
+        if (breadcrumbGroup) {
+            breadcrumbGroup.textContent = pair[0];
+            breadcrumbGroup.hidden = isWorkspace;
+        }
         if (activeTab === "node" && currentNodeId) {
             breadcrumbCurrent.textContent = "Node " + currentNodeId;
         } else {
@@ -230,7 +237,9 @@
 
     homeLink.addEventListener("click", showStatus);
     if (breadcrumbRoot) {
-        breadcrumbRoot.addEventListener("click", showStatus);
+        breadcrumbRoot.addEventListener("click", function () {
+            if (!breadcrumbRoot.hidden) showStatus();
+        });
     }
     if (nodeInfoBtn) {
         nodeInfoBtn.addEventListener("click", function () {

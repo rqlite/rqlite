@@ -1,4 +1,4 @@
-/* Monitoring Tab: live /status and /debug/vars charts and KPIs */
+/* Monitoring tab: live /metrics/samples charts and KPIs */
 .monitoring-header {
     align-items: flex-start;
     margin-bottom: 1rem;
@@ -68,6 +68,8 @@
     align-items: center;
     gap: 0.55rem;
     flex-wrap: wrap;
+    flex-shrink: 0;
+    max-width: 100%;
 }
 
 /* Incus-style horizontal underline sub-tabs */
@@ -170,23 +172,170 @@
     margin-bottom: 1.1rem;
 }
 
-.mon-chart-card {
+.mon-chart-card,
+.mon-chart-dialog {
     background: var(--surface);
     border: 1px solid var(--border);
     border-radius: var(--radius-lg);
     box-shadow: var(--shadow-card);
-    display: flex;
     flex-direction: column;
     min-width: 0;
     overflow: hidden;
 }
 
-.mon-chart-header {
+.mon-chart-card {
+    position: relative;
     display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: 0.75rem;
-    padding: 0.95rem 1.2rem 0.55rem;
+}
+
+.mon-chart-action {
+    position: absolute;
+    top: 0.55rem;
+    right: 0.55rem;
+    display: grid;
+    place-items: center;
+    width: 2rem;
+    height: 2rem;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--text-secondary);
+    font-size: 1.25rem;
+    cursor: pointer;
+}
+
+.mon-maximize {
+    right: 2.55rem;
+}
+
+.mon-chart-action:hover,
+.mon-chart-action[aria-expanded="true"] {
+    background: var(--surface-hover);
+    color: var(--text);
+}
+
+.mon-chart-action:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+}
+
+.mon-chart-menu {
+    position: fixed;
+    z-index: 100;
+    max-height: calc(100vh - 1rem);
+    overflow: auto;
+    padding: 0.35rem;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--surface);
+    box-shadow: var(--shadow-float);
+}
+
+.mon-chart-menu button {
+    display: flex;
+    align-items: center;
+    gap: 0.55rem;
+    width: 100%;
+    padding: 0.55rem 1rem;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--text);
+    font: inherit;
+    font-size: 0.8125rem;
+    white-space: nowrap;
+    cursor: pointer;
+}
+
+.mon-chart-menu button:hover,
+.mon-chart-menu button:focus-visible {
+    background: var(--accent-soft);
+    color: var(--accent);
+}
+
+.mon-chart-menu button:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+}
+
+.mon-chart-action svg,
+.mon-chart-menu svg {
+    width: 1rem;
+    height: 1rem;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 2;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+}
+
+body:has(#monitoring dialog[open]) {
+    overflow: hidden;
+}
+
+.mon-chart-dialog {
+    margin: auto;
+    width: calc(100% - 2rem);
+    height: calc(100% - 2rem);
+    max-width: none;
+    max-height: none;
+    color: var(--text);
+    overflow: auto;
+}
+
+.mon-chart-dialog[open] {
+    display: flex;
+}
+
+#monitoring dialog::backdrop {
+    background: rgba(4, 22, 52, 0.6);
+}
+
+.mon-info {
+    width: min(30rem, calc(100% - 2rem));
+    margin: auto;
+    padding: 1.25rem;
+    background: var(--surface);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg);
+}
+
+.mon-info:has(img:not([hidden])) {
+    width: min(62rem, calc(100% - 2rem));
+}
+
+.mon-info p {
+    margin: 0.75rem 0;
+    font-size: 0.875rem;
+    color: var(--text-secondary);
+}
+
+.mon-info img {
+    width: 100%;
+}
+
+.mon-info form {
+    margin-top: 1rem;
+    text-align: right;
+}
+
+.mon-chart-dialog .mon-chart-stage {
+    flex: 1 0 130px;
+    padding: 0;
+    margin: 0.5rem 1rem 1rem;
+}
+
+.mon-chart-dialog .mon-svg {
+    height: 100%;
+}
+
+.mon-chart-header {
+    padding: 0.95rem 3.1rem 0.55rem 1.2rem;
+}
+
+.mon-chart-card .mon-chart-header {
+    padding-right: 5.5rem;
 }
 
 .mon-chart-title {
@@ -200,27 +349,6 @@
     font-size: 0.75rem;
     color: var(--text-secondary);
     margin-top: 0.1rem;
-}
-
-.mon-chart-readout {
-    text-align: right;
-    flex-shrink: 0;
-}
-
-.mon-chart-current {
-    font-size: 1.0625rem;
-    font-weight: 700;
-    color: var(--text);
-    font-variant-numeric: tabular-nums;
-    line-height: 1.2;
-}
-
-.mon-chart-stats {
-    margin-top: 0.18rem;
-    font-size: 0.7rem;
-    color: var(--text-secondary);
-    font-variant-numeric: tabular-nums;
-    white-space: nowrap;
 }
 
 /* Interactive SVG Stage */
@@ -344,6 +472,7 @@
 
 /* Chart Legend Footer */
 .mon-chart-legend {
+    margin-top: auto;
     display: flex;
     align-items: center;
     flex-wrap: wrap;
@@ -358,7 +487,35 @@
     display: inline-flex;
     align-items: center;
     gap: 0.38rem;
+    margin: -0.2rem -0.3rem;
+    padding: 0.2rem 0.3rem;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    font: inherit;
     color: var(--text-secondary);
+    cursor: pointer;
+}
+
+.mon-legend-item:hover {
+    background: var(--surface-hover);
+}
+
+.mon-legend-item:focus-visible {
+    outline: 2px solid var(--accent);
+}
+
+.mon-legend-item[aria-pressed="false"] {
+    color: var(--text-muted);
+}
+
+.mon-legend-item[aria-pressed="false"] .mon-swatch {
+    filter: grayscale(1);
+    opacity: 0.55;
+}
+
+.mon-legend-item[aria-pressed="false"] .mon-legend-val {
+    color: inherit;
 }
 
 .mon-swatch {
@@ -488,7 +645,7 @@
     }
 
     .mon-chart-header {
-        padding: 0.85rem 1rem 0.5rem;
+        padding: 0.85rem 3.1rem 0.5rem 1rem;
     }
 
     .mon-chart-legend {

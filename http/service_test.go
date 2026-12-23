@@ -2107,6 +2107,7 @@ func Test_UIStaticAssets(t *testing.T) {
 		"/console/static/js/schema.js",
 		"/console/static/js/app.js",
 		"/console/static/js/cluster.js",
+		"/console/static/js/monitoring-export.js",
 		"/console/static/js/monitoring.js",
 	} {
 		resp, err := client.Get(host + asset)

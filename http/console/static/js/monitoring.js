@@ -406,6 +406,7 @@
     var errorEl = document.getElementById("monitoring-error");
     var livePill = document.getElementById("monitoring-live-pill");
     var liveLabel = document.getElementById("monitoring-live-label");
+    var rangeSelect = document.getElementById("monitoring-range");
     var pauseBtn = document.getElementById("monitoring-pause-btn");
     var refreshBtn = document.getElementById("monitoring-refresh-btn");
     var subtabs = Array.from(section.querySelectorAll(".monitoring-subtab"));
@@ -459,6 +460,7 @@
                     id: "rqlite-http-rate",
                     title: "HTTP API Throughput",
                     desc: "Incoming requests per second across SQL endpoints",
+                    about: "Each request to /db/query, /db/execute or /db/request counts once, even if it contains many SQL statements. Executions include queued writes.",
                     kind: "rate",
                     series: [
                         { key: "http_queries", label: "Queries", mode: "rate", color: "var(--chart-blue)" },
@@ -470,6 +472,7 @@
                     id: "rqlite-stmt-rate",
                     title: "SQL Statements Rate",
                     desc: "Statements received per second (including bulk & queued)",
+                    about: "Each SQL statement counts separately, so a bulk request can cause a spike. Execute includes synchronous statements when received and queued statements when drained from the queue.",
                     kind: "rate",
                     series: [
                         { key: "stmts_query", label: "Query stmts", mode: "rate", color: "var(--chart-blue)" },
@@ -481,6 +484,7 @@
                     id: "rqlite-raft-rate",
                     title: "Raft Applied Rate",
                     desc: "Raft log entries sent to the state machine per second",
+                    about: "The rate of change in this node’s Raft applied index measures log entries applied per second. One entry can carry many SQL statements.",
                     kind: "rate",
                     // The applied index is a gauge that only moves forwards
                     // while the node runs, so its rate is the apply throughput.
@@ -492,6 +496,7 @@
                     id: "rqlite-fsm-latency",
                     title: "FSM Apply Duration",
                     desc: "Time spent applying the most recent Raft FSM entry",
+                    about: "Time in microseconds that the rqlite state machine spent applying the latest Raft log entry. This excludes time waiting for consensus. The value can repeat between writes.",
                     kind: "us",
                     series: [
                         { key: "fsm_apply_us", label: "FSM apply", mode: "gauge", color: "var(--chart-blue)" }
@@ -550,18 +555,20 @@
                     id: "sqlite-ops",
                     title: "SQLite Operations Rate",
                     desc: "Engine-level queries, executions, unified requests, and SQL errors/s",
+                    about: "Each line shows statements per second on one database path or the combined rate of query and execution errors. Queries include internal database reads.",
                     kind: "rate",
                     series: [
                         { key: "db_queries", label: "Queries", mode: "rate", color: "var(--chart-blue)" },
                         { key: "db_executions", label: "Executions", mode: "rate", color: "var(--chart-green)" },
                         { key: "db_requests", label: "Unified", mode: "rate", color: "var(--chart-amber)" },
-                        { key: "db_errors", label: "Errors", mode: "rate", color: "var(--chart-red)", includeInTotal: false }
+                        { key: "db_errors", label: "Errors", mode: "rate", color: "var(--chart-red)" }
                     ]
                 },
                 {
                     id: "sqlite-txns",
                     title: "SQLite Transactions Rate",
                     desc: "Explicit transactions requested per second",
+                    about: "Each database request that asks for an explicit transaction counts once, regardless of how many statements it contains or whether it commits.",
                     kind: "rate",
                     series: [
                         { key: "db_exec_txns", label: "Execute txns", mode: "rate", color: "var(--chart-green)" },
@@ -573,6 +580,7 @@
                     id: "sqlite-checkpoint",
                     title: "Checkpoint & WAL Compaction",
                     desc: "Last observed checkpoint and WAL compaction durations",
+                    about: "Checkpoint and WAL compact show how long the last successful checkpoint and write-ahead log compaction took. Both measurements are in milliseconds and can come from different operations.",
                     kind: "ms",
                     series: [
                         { key: "checkpoint_ms", label: "Checkpoint", mode: "gauge", color: "var(--chart-blue)" },
@@ -583,6 +591,7 @@
                     id: "sqlite-wal-sizes",
                     title: "WAL Compaction Size",
                     desc: "Source WAL size before compaction vs. compacted WAL bytes written",
+                    about: "Pre-compact WAL shows the source write-ahead log size at the last size check. Compacted WAL shows bytes written by the last compaction. The two readings may come from different checkpoints.",
                     kind: "bytes",
                     series: [
                         { key: "precompact_wal_size", label: "Pre-compact WAL", mode: "gauge", color: "var(--chart-amber)" },
@@ -642,6 +651,7 @@
                     id: "go-memory",
                     title: "Go Memory",
                     desc: "Heap allocated, heap released to OS, and total OS memory reserved",
+                    about: "Heap alloc measures bytes occupied by allocated heap objects. Heap released measures memory returned to the OS. Total sys measures bytes obtained from the OS by the Go runtime, including memory outside the heap.",
                     kind: "bytes",
                     series: [
                         { key: "heap_alloc", label: "Heap alloc", mode: "gauge", color: "var(--chart-blue)" },
@@ -653,6 +663,7 @@
                     id: "go-goroutines",
                     title: "Goroutines",
                     desc: "Active Go goroutines in this rqlited process",
+                    about: "Each sample counts goroutines in the rqlited process, including goroutines waiting for work or I/O. A sustained increase while traffic stays steady may warrant investigation.",
                     kind: "count",
                     series: [
                         { key: "goroutines", label: "Goroutines", mode: "gauge", color: "var(--chart-blue)" }
@@ -662,6 +673,7 @@
                     id: "go-alloc-rate",
                     title: "Memory Allocation Rate",
                     desc: "Cumulative heap bytes allocated per second",
+                    about: "The increase in the Go runtime’s cumulative heap allocations measures bytes allocated per second. Freeing objects does not reduce this rate, so it can stay high even when heap usage is steady.",
                     kind: "bytesRate",
                     series: [
                         { key: "total_alloc", label: "Alloc rate", mode: "rate", color: "var(--chart-green)" }
@@ -671,6 +683,7 @@
                     id: "go-heap-objects",
                     title: "Live Heap Objects",
                     desc: "Number of live allocated objects on the Go heap",
+                    about: "Each sample counts allocated objects on the Go heap, including unreachable objects the garbage collector has yet to free. The count can fall after a garbage collection cycle.",
                     kind: "count",
                     series: [
                         { key: "heap_objects", label: "Heap objects", mode: "gauge", color: "var(--chart-amber)" }
@@ -721,36 +734,58 @@
         try {
             var raw = JSON.parse(localStorage.getItem(PREFS_KEY));
             if (raw && typeof raw === "object") {
-                if (raw.group && GROUPS[raw.group]) state.group = raw.group;
+                if (Object.hasOwn(GROUPS, raw.group)) state.group = raw.group;
+                if (raw.range) rangeSelect.value = raw.range;
             }
         } catch (_) { /* ignore */ }
-        updateSubtabButtons();
+        if (!rangeSelect.value) rangeSelect.value = "30";
+        setupChartGroup();
     }
 
     function savePrefs() {
         try {
-            localStorage.setItem(PREFS_KEY, JSON.stringify({ group: state.group }));
+            localStorage.setItem(PREFS_KEY, JSON.stringify({ group: state.group, range: rangeSelect.value }));
         } catch (_) { /* ignore */ }
     }
 
-    function updateSubtabButtons() {
+    function setupChartGroup() {
         subtabs.forEach(function (btn) {
             var selected = btn.getAttribute("data-mon-group") === state.group;
             btn.classList.toggle("active", selected);
             btn.setAttribute("aria-selected", selected ? "true" : "false");
         });
+
+        closeChartMenu(false);
+        var frag = document.createDocumentFragment();
+        gridCards = GROUPS[state.group].charts.map(function (def) {
+            var el = document.createElement("div");
+            frag.appendChild(el);
+            return createChartCard(el, def);
+        });
+        chartsEl.replaceChildren(frag);
+    }
+
+    // Anchor the window to the latest sample so it stays fixed while paused.
+    function chartStart() {
+        var samples = state.samples;
+        if (!samples.length) return 0;
+        var cutoff = samples[samples.length - 1].t - Number(rangeSelect.value) * 60000;
+        return samples.findIndex(function (s) { return s.t >= cutoff; });
     }
 
     function updateHeaderStatus() {
-        var n = state.samples.length;
+        var start = chartStart();
+        var n = state.samples.length - start;
+        var latest = state.samples[state.samples.length - 1];
         var nodeLabel = state.meta.nodeId ? "Node " + state.meta.nodeId : "This node";
-        var latestErrors = n && state.samples[n - 1].errors ? Object.keys(state.samples[n - 1].errors) : [];
+        var latestErrors = n && latest.errors ? Object.keys(latest.errors) : [];
         var partialSuffix = latestErrors.length ? " · partial (" + latestErrors.join(", ") + ")" : "";
         if (n >= 2) {
-            var span = formatSpan(state.samples[n - 1].t - state.samples[0].t);
-            subtitleEl.textContent = nodeLabel + " · " + n + " samples (" + span + ") · Updated " + formatTime(state.samples[n - 1].t) + partialSuffix;
+            var span = formatSpan(latest.t - state.samples[start].t);
+            subtitleEl.textContent = nodeLabel + " · " + n + " samples (" + span + ") · Updated " + formatTime(latest.t) + partialSuffix;
         } else if (n === 1) {
-            subtitleEl.textContent = nodeLabel + " · 1 sample in buffer — waiting for next server sample to calculate rates…" + partialSuffix;
+            subtitleEl.textContent = nodeLabel + (start ? " · 1 sample in range" :
+                " · 1 sample in buffer — waiting for next server sample to calculate rates…") + partialSuffix;
         } else if (state.loadedOnce) {
             subtitleEl.textContent = nodeLabel + " · No samples recorded in /metrics/samples yet.";
         } else {
@@ -768,14 +803,271 @@
         pauseBtn.textContent = state.paused ? "Resume" : "Pause";
     }
 
-    function buildChartCard(chartDef, samples, maxGapMs) {
-        var fmt = FORMATTERS[chartDef.kind] || formatCount;
-        var computed = chartDef.series.map(function (s) {
-            return {
-                def: s,
-                points: computeSeries(samples, s.key, s.mode, maxGapMs)
-            };
+    var chartMenu = document.getElementById("mon-chart-menu");
+    var menuItems = Array.from(chartMenu.querySelectorAll('[role="menuitem"]'));
+    var infoDialog = document.getElementById("mon-info");
+    var preview = document.getElementById("mon-preview");
+    var feedback = document.getElementById("mon-feedback");
+    var feedbackTimer;
+    var chartDialog = document.getElementById("mon-chart-dialog");
+    var expandedCard = createChartCard(chartDialog);
+    var menuCard = null;
+    var gridCards = [];
+    // Each series definition belongs to one chart, shared by its grid and expanded views.
+    var hiddenSeries = new Set();
+
+    function closeChartMenu(restoreFocus) {
+        if (!menuCard) return;
+        chartMenu.hidden = true;
+        menuCard.trigger.setAttribute("aria-expanded", "false");
+        if (restoreFocus) menuCard.trigger.focus();
+        menuCard = null;
+    }
+
+    function toggleChartMenu(card) {
+        var wasOpen = menuCard === card;
+        closeChartMenu(false);
+        if (wasOpen) return;
+        menuCard = card;
+        card.trigger.setAttribute("aria-expanded", "true");
+        chartMenu.hidden = false;
+        var bounds = card.trigger.getBoundingClientRect();
+        var top = bounds.bottom + 4;
+        if (top + chartMenu.offsetHeight > window.innerHeight - 8) top = bounds.top - chartMenu.offsetHeight - 4;
+        chartMenu.style.top = Math.max(8, top) + "px";
+        chartMenu.style.left = Math.max(8, Math.min(bounds.right - chartMenu.offsetWidth, window.innerWidth - chartMenu.offsetWidth - 8)) + "px";
+        menuItems[0].focus();
+    }
+
+    chartMenu.addEventListener("keydown", function (event) {
+        if (event.key === "Escape" || event.key === "Tab") {
+            if (event.key === "Escape") event.preventDefault();
+            closeChartMenu(true);
+        } else if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
+            event.preventDefault();
+            var index = menuItems.indexOf(document.activeElement);
+            var n = menuItems.length;
+            var next = event.key === "Home" ? 0 : event.key === "End" ? n - 1 :
+                (index + (event.key === "ArrowDown" ? 1 : -1) + n) % n;
+            menuItems[next].focus();
+        }
+    });
+
+    function dismissChartMenu(event) {
+        if (menuCard && !chartMenu.contains(event.target) && !menuCard.trigger.contains(event.target)) {
+            closeChartMenu(false);
+        }
+    }
+    document.addEventListener("pointerdown", dismissChartMenu);
+    document.addEventListener("focusin", dismissChartMenu);
+    document.addEventListener("scroll", function (event) {
+        if (menuCard && !chartMenu.contains(event.target)) closeChartMenu(false);
+    }, true);
+    window.addEventListener("resize", function () { closeChartMenu(false); });
+
+    function chartAction(id, action) {
+        document.getElementById(id).addEventListener("click", function () {
+            var card = menuCard;
+            closeChartMenu(true);
+            if (!card) return;
+            if (id !== "mon-about" && !card.plot.series.length) {
+                notify("Show a series in the legend before exporting.");
+                return;
+            }
+            action(card);
         });
+    }
+
+    function maximizeChart(card) {
+        closeChartMenu(false);
+        setChartDefinition(expandedCard, card.def);
+        hover = null;
+        chartDialog.setAttribute("aria-label", card.def.title);
+        chartDialog.showModal();
+        renderCharts();
+    }
+
+    function showInfo(title, text, detail, image) {
+        document.getElementById("mon-info-title").textContent = title;
+        document.getElementById("mon-info-text").textContent = text;
+        document.getElementById("mon-info-detail").textContent = detail;
+        preview.hidden = !image;
+        if (image) {
+            preview.src = URL.createObjectURL(image);
+            preview.alt = title;
+        }
+        infoDialog.showModal();
+    }
+
+    infoDialog.addEventListener("close", function () {
+        if (preview.src) {
+            URL.revokeObjectURL(preview.src);
+            preview.removeAttribute("src");
+        }
+    });
+
+    chartAction("mon-about", function (card) {
+        var rate = card.def.series[0].mode === "rate";
+        showInfo(card.def.title, card.def.about, rate
+            ? "Rates use the change between consecutive samples divided by elapsed seconds. Gaps mark missing readings, long intervals or counter resets."
+            : "Each point shows the latest reading at sample time. Gaps mark missing readings or long intervals.");
+    });
+
+    chartAction("mon-csv", function (card) {
+        var csv = MonitoringExport.csv(card.plot, card.def.kind);
+        MonitoringExport.download(new Blob([csv], { type: "text/csv;charset=utf-8" }), card.def.id + ".csv");
+    });
+
+    function chartImage(card) {
+        return MonitoringExport.svg(card, state.meta.nodeId, FORMATTERS[card.def.kind]);
+    }
+
+    chartAction("mon-svg", function (card) {
+        MonitoringExport.download(chartImage(card), card.def.id + ".svg");
+    });
+
+    function notify(message) {
+        clearTimeout(feedbackTimer);
+        feedback.textContent = message;
+        feedback.hidden = false;
+        feedbackTimer = setTimeout(function () { feedback.hidden = true; }, 3000);
+    }
+
+    chartAction("mon-copy", async function (card) {
+        var png = MonitoringExport.png(chartImage(card));
+        try {
+            // Start the clipboard write during the click, before image decoding finishes.
+            await navigator.clipboard.write([new ClipboardItem({ "image/png": png })]);
+            notify("Chart copied as PNG");
+        } catch (_) {
+            // Plain HTTP and browsers that deny clipboard access still allow manual copy.
+            try {
+                var image = await png;
+                if (isActive() && !infoDialog.open && !chartDialog.open) {
+                    showInfo(card.def.title, "Automatic copying is unavailable. Right-click or long-press the image and choose Copy Image.", "", image);
+                }
+            } catch (_) {
+                notify("Could not create a PNG. Try Download SVG.");
+            }
+        }
+    });
+
+    document.getElementById("mon-restore").addEventListener("click", function () {
+        chartDialog.close();
+    });
+    chartDialog.addEventListener("close", function () {
+        hover = null;
+        render();
+    });
+
+    [chartDialog, infoDialog].forEach(function (dialog) {
+        var backdropPressed = false;
+        dialog.addEventListener("pointerdown", function (event) {
+            backdropPressed = event.target === dialog;
+        });
+        dialog.addEventListener("click", function (event) {
+            if (backdropPressed && event.target === dialog) dialog.close();
+            backdropPressed = false;
+        });
+    });
+
+    if (typeof ResizeObserver !== "undefined") {
+        new ResizeObserver(function () {
+            if (chartDialog.open) renderCharts();
+        }).observe(expandedCard.stage);
+    }
+
+    function setChartDefinition(card, def) {
+        card.def = def;
+        card.header.innerHTML =
+            '<div class="mon-chart-title">' + escapeHTML(def.title) + '</div>' +
+            '<div class="mon-chart-desc">' + escapeHTML(def.desc) + '</div>';
+
+        card.legend.replaceChildren();
+        card.legendValues = def.series.map(function (series) {
+            var button = document.createElement("button");
+            button.type = "button";
+            button.className = "mon-legend-item";
+            var swatch = document.createElement("i");
+            swatch.className = "mon-swatch";
+            swatch.style.background = series.color;
+            swatch.setAttribute("aria-hidden", "true");
+            var label = document.createElement("span");
+            label.textContent = series.label;
+            var value = document.createElement("span");
+            value.className = "mon-legend-val";
+            button.appendChild(swatch);
+            button.appendChild(label);
+            button.appendChild(value);
+            button.addEventListener("click", function () {
+                if (hiddenSeries.has(series)) hiddenSeries.delete(series);
+                else hiddenSeries.add(series);
+                renderCharts();
+            });
+            card.legend.appendChild(button);
+            return value;
+        });
+    }
+
+    // Keep controls in place across samples so polling preserves focus.
+    function createChartCard(el, def) {
+        var card = { el: el };
+        card.header = document.createElement("div");
+        card.header.className = "mon-chart-header";
+        el.appendChild(card.header);
+        if (def) {
+            el.className = "mon-chart-card";
+
+            var maximize = document.createElement("button");
+            maximize.type = "button";
+            maximize.className = "mon-chart-action mon-maximize";
+            maximize.title = "Maximize";
+            maximize.setAttribute("aria-label", "Maximize " + def.title);
+            maximize.setAttribute("aria-haspopup", "dialog");
+            maximize.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M9 3H3v6m12-6h6v6M3 15v6h6m12-6v6h-6"/></svg>';
+            maximize.addEventListener("click", function () { maximizeChart(card); });
+            el.appendChild(maximize);
+
+            var trigger = document.createElement("button");
+            trigger.type = "button";
+            trigger.className = "mon-chart-action";
+            trigger.textContent = "⋯";
+            trigger.title = "Chart actions";
+            trigger.setAttribute("aria-label", "Actions for " + def.title);
+            trigger.setAttribute("aria-haspopup", "menu");
+            trigger.setAttribute("aria-controls", chartMenu.id);
+            trigger.setAttribute("aria-expanded", "false");
+            trigger.addEventListener("click", function () { toggleChartMenu(card); });
+            el.appendChild(trigger);
+            card.trigger = trigger;
+        }
+        ["stage", "legend"].forEach(function (part) {
+            card[part] = document.createElement("div");
+            card[part].className = "mon-chart-" + part;
+            el.appendChild(card[part]);
+        });
+        if (def) setChartDefinition(card, def);
+        return card;
+    }
+
+    function updateChartCard(card, samples, maxGapMs, start) {
+        var chartDef = card.def;
+        var fmt = FORMATTERS[chartDef.kind] || formatCount;
+        var computed = [];
+        chartDef.series.forEach(function (s, i) {
+            // Calculate rates before slicing so the first visible sample has a baseline.
+            var points = computeSeries(samples, s.key, s.mode, maxGapMs).slice(start);
+            var visible = !hiddenSeries.has(s);
+            if (visible) computed.push({ def: s, points: points });
+
+            // Keep hidden readings current in the legend, outside the plot and exports.
+            var button = card.legend.children[i];
+            button.setAttribute("aria-pressed", String(visible));
+            button.title = (visible ? "Hide " : "Show ") + s.label;
+            var val = points.length ? points[points.length - 1].v : null;
+            card.legendValues[i].textContent = val !== null ? fmt(val) : "—";
+        });
+        samples = samples.slice(start);
 
         var allValues = [];
         computed.forEach(function (series) {
@@ -784,59 +1076,18 @@
             });
         });
 
-        var primaryPts = computed[0].points;
-        var primaryVals = primaryPts.filter(function (p) { return typeof p.v === "number"; }).map(function (p) { return p.v; });
-        var latestPrimary = primaryPts.length ? primaryPts[primaryPts.length - 1].v : null;
-        var maxPrimary = primaryVals.length ? Math.max.apply(null, primaryVals) : null;
-        var avgPrimary = primaryVals.length ? primaryVals.reduce(function (a, b) { return a + b; }, 0) / primaryVals.length : null;
-
-        // Only complete intervals contribute to the total or its peak.
-        var headlineValue = latestPrimary;
-        var multiRatePeak = null;
-        var multiRate = chartDef.series.length > 1 && chartDef.kind === "rate";
-        if (multiRate) {
-            var contributors = computed.filter(function (s) { return s.def.includeInTotal !== false; });
-            for (var ti = 0; ti < samples.length; ti++) {
-                headlineValue = contributors.reduce(function (total, s) {
-                    return sumOrNull(total, s.points[ti].v);
-                }, 0);
-                if (headlineValue !== null && (multiRatePeak === null || headlineValue > multiRatePeak)) {
-                    multiRatePeak = headlineValue;
-                }
-            }
-        }
-
-        var card = document.createElement("div");
-        card.className = "mon-chart-card";
-
-        var header = document.createElement("div");
-        header.className = "mon-chart-header";
-        var statsText = "";
-        if (chartDef.series.length === 1 && maxPrimary !== null) {
-            statsText = "Peak " + fmt(maxPrimary) + " · Avg " + fmt(avgPrimary);
-        } else if (multiRate) {
-            statsText = multiRatePeak !== null ? "Peak total " + fmt(multiRatePeak) : "Waiting for complete samples";
-        } else if (maxPrimary !== null) {
-            // The headline is the first series, so its peak must be too.
-            statsText = chartDef.series[0].label + " peak " + fmt(maxPrimary);
-        } else {
-            statsText = "Waiting for samples";
-        }
-        header.innerHTML =
-            '<div><div class="mon-chart-title">' + escapeHTML(chartDef.title) + '</div>' +
-            '<div class="mon-chart-desc">' + escapeHTML(chartDef.desc) + '</div></div>' +
-            '<div class="mon-chart-readout">' +
-            '<div class="mon-chart-current">' + escapeHTML(headlineValue !== null ? fmt(headlineValue) : "—") + '</div>' +
-            '<div class="mon-chart-stats">' + escapeHTML(statsText) + '</div>' +
-            '</div>';
-        card.appendChild(header);
-
-        var stage = document.createElement("div");
-        stage.className = "mon-chart-stage";
-
+        var stage = card.stage;
+        stage.replaceChildren();
+        // Fit the expanded plot to the available space without stretching the labels.
+        var expanded = card === expandedCard;
         var W = 500;
         var H = 160;
-        var pad = { top: 10, right: 12, bottom: 22, left: 54 };
+        if (expanded && stage.clientWidth && stage.clientHeight) {
+            var scale = Math.min(1.3, stage.clientWidth / 250);
+            W = stage.clientWidth / scale;
+            H = stage.clientHeight / scale;
+        }
+        var pad = { top: 10, right: 12, bottom: 22, left: 64 };
         var plotW = W - pad.left - pad.right;
         var plotH = H - pad.top - pad.bottom;
 
@@ -849,8 +1100,9 @@
         var rawMax = allValues.length ? Math.max.apply(null, allValues) : 0;
         var yMax = niceMax(rawMax, chartDef.kind);
 
-        // Defs for subtle area gradient on primary series
-        var gradId = "grad-" + chartDef.id;
+        // Shade the first visible series in its own color.
+        var primary = computed.length ? computed[0].def : chartDef.series[0];
+        var gradId = (expanded ? "expanded-grad-" : "grad-") + chartDef.id;
         var defs = document.createElementNS(SVG_NS, "defs");
         var grad = document.createElementNS(SVG_NS, "linearGradient");
         grad.setAttribute("id", gradId);
@@ -860,11 +1112,11 @@
         grad.setAttribute("y2", "1");
         var stop1 = document.createElementNS(SVG_NS, "stop");
         stop1.setAttribute("offset", "0%");
-        stop1.style.stopColor = chartDef.series[0].color;
-        stop1.setAttribute("stop-opacity", chartDef.series.length === 1 ? "0.22" : "0.10");
+        stop1.style.stopColor = primary.color;
+        stop1.setAttribute("stop-opacity", computed.length === 1 ? "0.22" : "0.10");
         var stop2 = document.createElementNS(SVG_NS, "stop");
         stop2.setAttribute("offset", "100%");
-        stop2.style.stopColor = chartDef.series[0].color;
+        stop2.style.stopColor = primary.color;
         stop2.setAttribute("stop-opacity", "0.0");
         grad.appendChild(stop1);
         grad.appendChild(stop2);
@@ -892,20 +1144,15 @@
         });
 
         var hasPlottable = allValues.length > 0 && samples.length >= 1;
-        var firstIdx = 0;
         var allRate = chartDef.series.every(function (s) { return s.mode === "rate"; });
-        if (allRate && samples.length > 1) {
-            for (var fi = 0; fi < samples.length; fi++) {
-                if (computed.some(function (s) { return typeof s.points[fi].v === "number"; })) {
-                    firstIdx = fi;
-                    break;
-                }
-            }
-        }
-        var tMin = samples.length ? samples[firstIdx].t : 0;
-        var tMax = samples.length ? samples[samples.length - 1].t : 0;
+        // Skip only the buffer's first baseline sample; keep leading gaps in range.
+        var firstIdx = allRate && start === 0 ? Math.min(1, samples.length) : 0;
+        // Exports share the plotted points, including gaps and the visible time window.
+        card.plot = { svg: svg, series: computed, samples: samples, first: firstIdx };
+        var tMin = firstIdx < samples.length ? samples[firstIdx].t : 0;
+        var tMax = firstIdx < samples.length ? samples[samples.length - 1].t : 0;
         var tSpan = Math.max(1, tMax - tMin);
-        var visibleCount = samples.length - firstIdx;
+        var visibleCount = Math.max(0, samples.length - firstIdx);
 
         function xForIndex(i) {
             if (visibleCount <= 1) return pad.left + plotW;
@@ -923,7 +1170,8 @@
             emptyText.setAttribute("x", pad.left + plotW / 2);
             emptyText.setAttribute("y", pad.top + plotH / 2 + 4);
             emptyText.setAttribute("class", "mon-empty-msg");
-            emptyText.textContent = samples.length === 1 ? "Waiting for next sample to calculate rate…" : "No data recorded yet";
+            emptyText.textContent = !computed.length ? "Select a series in the legend to show it" :
+                samples.length === 1 && allRate ? "Waiting for next sample to calculate rate…" : "No data recorded yet";
             svg.appendChild(emptyText);
         } else {
             // X-axis time labels (start, middle, end)
@@ -1074,7 +1322,7 @@
                 tooltip.hidden = true;
             };
 
-            // This card replaces the one the pointer was resting on.
+            // The refreshed plot replaces the one the pointer was resting on.
             if (hover && hover.chartId === chartDef.id) {
                 hover.hit = hit;
                 hover.show = showHover;
@@ -1096,28 +1344,24 @@
         }
 
         stage.insertBefore(svg, stage.firstChild);
-        card.appendChild(stage);
+    }
 
-        // Legend strip with latest per-series values
-        var legend = document.createElement("div");
-        legend.className = "mon-chart-legend";
-        legend.innerHTML = computed.map(function (series) {
-            var val = series.points.length ? series.points[series.points.length - 1].v : null;
-            return '<span class="mon-legend-item">' +
-                '<i class="mon-swatch" style="background:' + series.def.color + '" aria-hidden="true"></i>' +
-                '<span>' + escapeHTML(series.def.label) + '</span>' +
-                '<span class="mon-legend-val">' + escapeHTML(val !== null ? fmt(val) : "—") + '</span>' +
-                '</span>';
-        }).join("");
-        card.appendChild(legend);
+    function renderCharts() {
+        var maxGapMs = estimateGapMs(state.samples, state.meta.collectionIntervalMs);
+        var cards = chartDialog.open ? [expandedCard] : gridCards;
+        var start = chartStart();
+        cards.forEach(function (card) { updateChartCard(card, state.samples, maxGapMs, start); });
 
-        return card;
+        // Restore the tooltip under a resting pointer after replacing the SVG.
+        if (hover) {
+            if (document.elementFromPoint(hover.x, hover.y) === hover.hit) hover.show(hover.x);
+            else hover = null;
+        }
     }
 
     function render() {
         updateHeaderStatus();
         var groupDef = GROUPS[state.group] || GROUPS.rqlite;
-        var maxGapMs = estimateGapMs(state.samples, state.meta.collectionIntervalMs);
 
         // KPI strip
         var kpis = groupDef.kpis(state.samples, state.meta);
@@ -1129,18 +1373,7 @@
                 '</div>';
         }).join("");
 
-        // Charts
-        var frag = document.createDocumentFragment();
-        groupDef.charts.forEach(function (chartDef) {
-            frag.appendChild(buildChartCard(chartDef, state.samples, maxGapMs));
-        });
-        chartsEl.replaceChildren(frag);
-
-        // Rebuilding the cards took the tooltip from under a resting pointer.
-        if (hover) {
-            if (document.elementFromPoint(hover.x, hover.y) === hover.hit) hover.show(hover.x);
-            else hover = null;
-        }
+        renderCharts();
 
         // Secondary counters strip
         var counters = groupDef.counters(state.samples);
@@ -1272,6 +1505,11 @@
             if (!state.paused) poll(false);
         } else {
             clearTimeout(state.timer);
+            if (!section.classList.contains("active")) {
+                closeChartMenu(false);
+                if (chartDialog.open) chartDialog.close();
+                if (infoDialog.open) infoDialog.close();
+            }
         }
     }
 
@@ -1280,10 +1518,15 @@
             var next = btn.getAttribute("data-mon-group");
             if (!GROUPS[next] || next === state.group) return;
             state.group = next;
-            updateSubtabButtons();
+            setupChartGroup();
             savePrefs();
             render();
         });
+    });
+
+    rangeSelect.addEventListener("change", function () {
+        savePrefs();
+        render();
     });
 
     pauseBtn.addEventListener("click", function () {
