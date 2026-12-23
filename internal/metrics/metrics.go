@@ -1,10 +1,13 @@
 // Package metrics declares and samples rqlite metrics. Packages register
 // expvar metrics during initialization and update the returned handles
-// directly. Samplers can also read values from node-local sources.
+// directly. Node-local sources can register groups of metrics read together.
 package metrics
 
 import (
+	"errors"
 	"expvar"
+	"fmt"
+	"slices"
 	"sync"
 	"time"
 )
@@ -42,9 +45,10 @@ type metric struct {
 var (
 	mu       sync.Mutex
 	registry []metric
+	sources  []*Source
 )
 
-// Do visits each registered metric with its live expvar value. Callers
+// Do visits each registered expvar metric with its live value. Callers
 // should treat the values as read-only.
 func Do(f func(Definition, expvar.Var)) {
 	// Entries are immutable once appended. Take a slice header under the
@@ -57,6 +61,55 @@ func Do(f func(Definition, expvar.Var)) {
 	}
 }
 
+// Source groups metrics read together from a subsystem.
+type Source struct {
+	Namespace string
+	// Fields are relative to Namespace.
+	Fields []Definition
+	// Read returns a fresh map keyed by each field's exact Name, including
+	// any dots. The sampler retains the map directly, so the source must
+	// leave the map and its values unchanged after returning.
+	// Independent collectors may call Read concurrently.
+	Read func() (map[string]any, error)
+}
+
+// RegisterSource makes a source available to all collectors. The returned
+// function removes it from future collections. Reads in progress may finish.
+func RegisterSource(src Source) (unregister func(), err error) {
+	if src.Namespace == "" || src.Read == nil {
+		return nil, errors.New("a metric source requires a namespace and a read function")
+	}
+	src.Fields = slices.Clone(src.Fields)
+	for i := range src.Fields {
+		src.Fields[i].Namespace = src.Namespace
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if expvar.Get(src.Namespace) != nil || hasSource(src.Namespace) {
+		return nil, fmt.Errorf("duplicate metric namespace %q", src.Namespace)
+	}
+	sources = append(sources, &src)
+	return func() {
+		mu.Lock()
+		defer mu.Unlock()
+		if i := slices.Index(sources, &src); i >= 0 {
+			sources = slices.Delete(sources, i, i+1)
+		}
+	}, nil
+}
+
+// hasSource requires mu to be held.
+func hasSource(namespace string) bool {
+	return slices.ContainsFunc(sources, func(s *Source) bool { return s.Namespace == namespace })
+}
+
+func registeredSources() []*Source {
+	mu.Lock()
+	defer mu.Unlock()
+	return slices.Clone(sources)
+}
+
 // Map groups metrics under one expvar namespace.
 type Map struct {
 	namespace string
@@ -65,6 +118,11 @@ type Map struct {
 
 // NewMap publishes an expvar map. Like expvar.NewMap, it panics on duplicates.
 func NewMap(namespace string) *Map {
+	mu.Lock()
+	defer mu.Unlock()
+	if hasSource(namespace) {
+		panic("duplicate metric namespace: " + namespace)
+	}
 	return &Map{namespace: namespace, vars: expvar.NewMap(namespace)}
 }
 

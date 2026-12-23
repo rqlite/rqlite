@@ -1401,7 +1401,12 @@ func TestMetricsSamples(t *testing.T) {
 		time.Sleep(123_456_789 * time.Nanosecond)
 		start := time.Now().UTC()
 		cfg := metrics.Config{NodeID: "node1", Capacity: 3, Interval: time.Second}
-		sampler, err := metrics.NewSampler(cfg, store.New(&store.Config{}, nil).RaftMetrics())
+		unregister, err := metrics.RegisterSource(store.New(&store.Config{}, nil).RaftMetrics())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(unregister)
+		sampler, err := metrics.NewSampler(cfg)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1473,7 +1478,12 @@ func TestMetricsSamples(t *testing.T) {
 // splitting dotted names or waiting for every source to become available.
 func TestMetricsMetadata(t *testing.T) {
 	// The sampler hasn't run, so a response derived from live samples would be empty.
-	sampler, err := metrics.NewSampler(metrics.Config{}, store.New(&store.Config{}, nil).RaftMetrics())
+	unregister, err := metrics.RegisterSource(store.New(&store.Config{}, nil).RaftMetrics())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(unregister)
+	sampler, err := metrics.NewSampler(metrics.Config{})
 	if err != nil {
 		t.Fatal(err)
 	}

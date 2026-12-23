@@ -13,7 +13,6 @@ import (
 	"math"
 	"os"
 	"path/filepath"
-	"slices"
 	"time"
 
 	"github.com/rqlite/rqlite/v10/internal/fsutil"
@@ -36,17 +35,6 @@ type Config struct {
 	MaxAge   time.Duration
 }
 
-// Source groups metrics read together from a subsystem.
-type Source struct {
-	Namespace string
-	// Fields are relative to Namespace.
-	Fields []Definition
-	// Read returns a fresh map keyed by each field's exact Name, including
-	// any dots. The sampler retains the map directly, so the source must
-	// leave the map and its values unchanged after returning.
-	Read func() (map[string]any, error)
-}
-
 // Sample holds one collection pass. Timestamp is the UTC start of the pass.
 // Values and Errors are keyed by namespace. Readers share these maps with
 // the sampler and must treat them as read-only.
@@ -56,19 +44,17 @@ type Sample struct {
 	Errors    map[string]string         `json:"errors,omitempty"`
 }
 
-// Sampler periodically records all registered metrics, Go runtime metrics,
-// and any additional sources supplied at construction.
+// Sampler periodically records all registered metrics.
 type Sampler struct {
-	cfg     Config
-	sources []Source
-	runCAS  rsync.CheckAndSet
-	buffer  buffer
-	logger  *log.Logger
+	cfg    Config
+	runCAS rsync.CheckAndSet
+	buffer buffer
+	logger *log.Logger
 }
 
 // NewSampler prepares a sampler and restores any saved history for this node.
 // Collection begins when Run is called.
-func NewSampler(cfg Config, sources ...Source) (*Sampler, error) {
+func NewSampler(cfg Config) (*Sampler, error) {
 	if cfg.Interval < 0 || cfg.Capacity < 0 || cfg.MaxAge < 0 {
 		return nil, errors.New("sampling interval, capacity and maximum age must be non-negative")
 	}
@@ -81,21 +67,7 @@ func NewSampler(cfg Config, sources ...Source) (*Sampler, error) {
 	if cfg.MaxAge == 0 {
 		cfg.MaxAge = DefaultMaxAge
 	}
-	s := &Sampler{cfg: cfg, sources: append([]Source{runtimeSource()}, sources...)}
-	// A source writes its entire namespace at once, so sharing a namespace
-	// would overwrite values collected earlier in the same pass.
-	seen := make(map[string]bool)
-	Do(func(d Definition, _ expvar.Var) { seen[d.Namespace] = true })
-	for i, src := range s.sources {
-		if src.Namespace == "" || src.Read == nil {
-			return nil, errors.New("a metric source requires a namespace and a read function")
-		}
-		if seen[src.Namespace] {
-			return nil, fmt.Errorf("duplicate metric namespace %q", src.Namespace)
-		}
-		seen[src.Namespace] = true
-		s.sources[i].Fields = slices.Clone(src.Fields)
-	}
+	s := &Sampler{cfg: cfg}
 	s.buffer = newBuffer(cfg.Capacity, cfg.MaxAge)
 	s.logger = log.New(os.Stderr, "[metrics-sampler] ", log.LstdFlags)
 	if err := s.restore(); err != nil {
@@ -108,11 +80,8 @@ func NewSampler(cfg Config, sources ...Source) (*Sampler, error) {
 func (s *Sampler) Definitions() []Definition {
 	var defs []Definition
 	Do(func(d Definition, _ expvar.Var) { defs = append(defs, d) })
-	for _, src := range s.sources {
-		for _, d := range src.Fields {
-			d.Namespace = src.Namespace
-			defs = append(defs, d)
-		}
+	for _, src := range registeredSources() {
+		defs = append(defs, src.Fields...)
 	}
 	return defs
 }
@@ -180,7 +149,7 @@ func (s *Sampler) collect() Sample {
 		}
 		fields[d.Name] = value
 	})
-	for _, src := range s.sources {
+	for _, src := range registeredSources() {
 		values, err := src.Read()
 		if err != nil {
 			// Keep the other namespaces usable when one source fails.

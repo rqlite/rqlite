@@ -4,6 +4,7 @@ import (
 	"expvar"
 	"fmt"
 	"maps"
+	"slices"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -53,6 +54,46 @@ func TestDeclarations(t *testing.T) {
 	}
 }
 
+func TestRegisterSourceInvalid(t *testing.T) {
+	read := func() (map[string]any, error) { return nil, nil }
+	fields := []Definition{{Name: "count", Type: Counter}}
+	for _, src := range []Source{
+		{Fields: fields, Read: read},
+		{Namespace: "nil", Fields: fields},
+		{Namespace: newTestMap().namespace, Fields: fields, Read: read},
+		{Namespace: "runtime", Fields: fields, Read: read},
+	} {
+		if unregister, err := RegisterSource(src); err == nil {
+			unregister()
+			t.Errorf("accepted invalid source %q", src.Namespace)
+		}
+	}
+}
+
+func TestRegisterSource(t *testing.T) {
+	s, err := NewSampler(Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	src := Source{
+		Namespace: "local",
+		Fields:    []Definition{{Name: "index", Type: Gauge}},
+		Read: func() (map[string]any, error) {
+			return map[string]any{"index": uint64(42)}, nil
+		},
+	}
+	unregister := registerTestSource(t, src)
+	src.Fields[0].Name = "changed"
+	want := Definition{Namespace: "local", Name: "index", Type: Gauge}
+	if !slices.Contains(s.Definitions(), want) || s.collect().Values["local"]["index"] != uint64(42) {
+		t.Fatal("sampler did not discover the registered source")
+	}
+	unregister()
+	if slices.Contains(s.Definitions(), want) || s.collect().Values["local"] != nil {
+		t.Fatal("sampler retained an unregistered source")
+	}
+}
+
 func TestDuration(t *testing.T) {
 	m := newTestMap()
 	ms := m.Duration("coarse", time.Millisecond, "Coarse duration.")
@@ -94,4 +135,14 @@ var testMapID atomic.Uint64
 
 func newTestMap() *Map {
 	return NewMap(fmt.Sprintf("test.metrics.%d", testMapID.Add(1)))
+}
+
+func registerTestSource(t *testing.T, src Source) func() {
+	t.Helper()
+	unregister, err := RegisterSource(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(unregister)
+	return unregister
 }

@@ -213,10 +213,14 @@ func main() {
 	pxy.SetAPIAddr(cfg.HTTPAdv)
 
 	// Start sampling before opening the store so slow startups are visible.
+	unregisterRaft, err := metrics.RegisterSource(str.RaftMetrics())
+	if err != nil {
+		log.Fatalf("failed to register Raft metrics: %s", err)
+	}
 	sampler, err := metrics.NewSampler(metrics.Config{
 		NodeID: cfg.NodeID,
 		Dir:    filepath.Join(cfg.DataPath, "metrics"),
-	}, str.RaftMetrics())
+	})
 	if err != nil {
 		log.Fatalf("failed to create metrics sampler: %s", err)
 	}
@@ -330,6 +334,7 @@ func main() {
 
 	// Let any in-flight Raft metrics read finish before closing the store.
 	<-samplerDone
+	unregisterRaft()
 
 	// Shutdown the store.
 	if err := str.Close(true); err != nil {

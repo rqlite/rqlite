@@ -6,6 +6,12 @@ import (
 	runtimemetrics "runtime/metrics"
 )
 
+func init() {
+	if _, err := RegisterSource(runtimeSource()); err != nil {
+		panic(err)
+	}
+}
+
 // Use runtime/metrics to avoid reading all of runtime.MemStats on every pass.
 // Pair each path with its definition so reads and field names stay in sync.
 var memoryMetrics = [...]struct {
