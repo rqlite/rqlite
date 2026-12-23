@@ -48,7 +48,7 @@ type argT struct {
 	cli.Helper
 	Alternatives string        `cli:"a,alternatives" usage:"comma separated list of 'host:port' pairs to use as fallback"`
 	Protocol     string        `cli:"s,scheme" usage:"protocol scheme (http or https)" dft:"http"`
-	Host         string        `cli:"H,host" usage:"rqlited host address" dft:"127.0.0.1"`
+	Host         string        `cli:"H,host" usage:"rqlited host address" dft:"localhost"`
 	Port         uint16        `cli:"p,port" usage:"rqlited host port" dft:"4001"`
 	Prefix       string        `cli:"P,prefix" usage:"rqlited HTTP URL prefix" dft:"/"`
 	Insecure     bool          `cli:"i,insecure" usage:"do not verify rqlited HTTPS certificate" dft:"false"`
