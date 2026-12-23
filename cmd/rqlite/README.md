@@ -21,7 +21,7 @@ Options:
   -s, --scheme[=http]
       protocol scheme (http or https)
 
-  -H, --host[=127.0.0.1]
+  -H, --host[=localhost]
       rqlited host address
 
   -p, --port[=4001]
@@ -52,35 +52,42 @@ The rqlite shell also supports configuration through environment variables:
 Connecting to a host running locally:
 ```sh
 $ rqlite
-127.0.0.1:4001> CREATE TABLE foo (id INTEGER NOT NULL PRIMARY KEY, name TEXT)
+localhost:4001> CREATE TABLE foo (id INTEGER NOT NULL PRIMARY KEY, name TEXT)
 0 row affected (0.000362 sec)
-127.0.0.1:4001> .tables
+localhost:4001> .tables
 +------+
 | name |
 +------+
 | foo  |
 +------+
-127.0.0.1:4001> .schema
+localhost:4001> .schema
 +---------------------------------------------------------------+
 | sql                                                           |
 +---------------------------------------------------------------+
 | CREATE TABLE foo (id INTEGER NOT NULL PRIMARY KEY, name TEXT) |
 +---------------------------------------------------------------+
-127.0.0.1:4001> INSERT INTO foo(name) VALUES("fiona")
+localhost:4001> INSERT INTO foo(name) VALUES("fiona")
 1 row affected (0.000117 sec)
-127.0.0.1:4001> SELECT * FROM foo
+localhost:4001> SELECT * FROM foo
 +----+-------+
 | id | name  |
 +----+-------+
 | 1  | fiona |
 +----+-------+
-127.0.0.1:4001> quit
+localhost:4001> quit
 bye~
 ```
-Connecting to a host running somewhere else on the network:
+Connecting to a different host and port:
 ```
-$ rqlite -H localhost -p 8493
-localhost:8493>
+$ rqlite -H db.example.com -p 8493
+db.example.com:8493>
+```
+
+Use `.web` to open the connected node's console in your default browser. If the shell can't launch a browser, you can open the displayed URL manually. The browser may ask you to sign in separately.
+
+```
+localhost:4001> .web
+Opening the rqlite web console at http://localhost:4001/console/
 ```
 
 ## Build
