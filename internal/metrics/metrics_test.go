@@ -1,9 +1,11 @@
 package metrics
 
 import (
+	"errors"
 	"expvar"
 	"fmt"
 	"maps"
+	"math"
 	"slices"
 	"sync/atomic"
 	"testing"
@@ -91,6 +93,64 @@ func TestRegisterSource(t *testing.T) {
 	unregister()
 	if slices.Contains(s.Definitions(), want) || s.collect().Values["local"] != nil {
 		t.Fatal("sampler retained an unregistered source")
+	}
+}
+
+func TestCollect(t *testing.T) {
+	m := newTestMap()
+	const count int64 = 1<<53 + 1
+	m.Counter("reads", Count, "Reads.").Add(count)
+	// Filtering for JSON is the sampler's responsibility.
+	ratio := m.FloatGauge("ratio", Ratio, "Ratio.")
+	ratio.Set(math.Inf(1))
+	defer ratio.Set(0)
+
+	got := make(map[string]any)
+	errs := Collect(func(d Definition, value any) {
+		if d.Namespace == m.namespace {
+			got[d.Name] = value
+		}
+	})
+	if errs != nil || got["reads"] != count || got["ratio"] != math.Inf(1) {
+		t.Fatalf("collected %v, errors %v", got, errs)
+	}
+}
+
+func TestCollectSources(t *testing.T) {
+	registerTestSource(t, Source{
+		Namespace: "failed",
+		Fields:    []Definition{{Name: "count", Type: Counter}},
+		Read:      func() (map[string]any, error) { return nil, errors.New("unavailable") },
+	})
+	reads := 0
+	registerTestSource(t, Source{
+		Namespace: "local",
+		Fields: []Definition{
+			{Name: "log.index", Type: Gauge, Description: "Last index."},
+			{Name: "role", Type: Info},
+			{Name: "missing", Type: Gauge},
+		},
+		Read: func() (map[string]any, error) {
+			reads++
+			return map[string]any{"log.index": uint64(math.MaxUint64), "role": "Leader", "extra": 1}, nil
+		},
+	})
+
+	got := make(map[Definition]any)
+	errs := Collect(func(d Definition, value any) {
+		if d.Namespace == "local" || d.Namespace == "failed" {
+			got[d] = value
+		}
+	})
+	if reads != 1 || !maps.Equal(errs, map[string]string{"failed": "unavailable"}) {
+		t.Fatalf("reads = %d, errors = %v", reads, errs)
+	}
+	want := map[Definition]any{
+		{Namespace: "local", Name: "log.index", Type: Gauge, Description: "Last index."}: uint64(math.MaxUint64),
+		{Namespace: "local", Name: "role", Type: Info}:                                   "Leader",
+	}
+	if !maps.Equal(got, want) {
+		t.Fatalf("collected %v, want %v", got, want)
 	}
 }
 

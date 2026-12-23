@@ -127,19 +127,9 @@ func (s *Sampler) Run(ctx context.Context) error {
 
 func (s *Sampler) collect() Sample {
 	sample := Sample{Timestamp: time.Now().UTC(), Values: make(map[string]map[string]any)}
-	Do(func(d Definition, v expvar.Var) {
-		var value any
-		switch v := v.(type) {
-		case *expvar.Int:
-			value = v.Value()
-		case *expvar.Float:
-			f := v.Value()
-			// Non-finite floats cannot be represented in JSON.
-			if math.IsNaN(f) || math.IsInf(f, 0) {
-				return
-			}
-			value = f
-		default:
+	sample.Errors = Collect(func(d Definition, value any) {
+		// Non-finite floats cannot be represented in JSON.
+		if f, ok := value.(float64); ok && (math.IsNaN(f) || math.IsInf(f, 0)) {
 			return
 		}
 		fields := sample.Values[d.Namespace]
@@ -149,18 +139,6 @@ func (s *Sampler) collect() Sample {
 		}
 		fields[d.Name] = value
 	})
-	for _, src := range registeredSources() {
-		values, err := src.Read()
-		if err != nil {
-			// Keep the other namespaces usable when one source fails.
-			if sample.Errors == nil {
-				sample.Errors = make(map[string]string)
-			}
-			sample.Errors[src.Namespace] = err.Error()
-			continue
-		}
-		sample.Values[src.Namespace] = values
-	}
 	return sample
 }
 

@@ -151,14 +151,18 @@ func TestSamplerBlockedSource(t *testing.T) {
 		// Hold the second read open while the first sample remains available.
 		entered, release := make(chan struct{}), make(chan struct{})
 		calls := 0
-		slow := Source{Namespace: "slow", Read: func() (map[string]any, error) {
-			calls++
-			if calls == 2 {
-				close(entered)
-				<-release
-			}
-			return map[string]any{"pass": calls}, nil
-		}}
+		slow := Source{
+			Namespace: "slow",
+			Fields:    []Definition{{Name: "pass", Type: Counter}},
+			Read: func() (map[string]any, error) {
+				calls++
+				if calls == 2 {
+					close(entered)
+					<-release
+				}
+				return map[string]any{"pass": calls}, nil
+			},
+		}
 		registerTestSource(t, slow)
 		s, err := NewSampler(Config{Interval: time.Second, Capacity: 1})
 		if err != nil {
@@ -203,19 +207,29 @@ func TestSamplerRestart(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		cfg := Config{Dir: filepath.Join(t.TempDir(), "metrics"), NodeID: "node1", Capacity: 3}
 		calls := 0
-		src := Source{Namespace: "test", Read: func() (map[string]any, error) {
-			calls++
-			if calls == 2 {
-				return nil, errors.New("unavailable")
-			}
-			return map[string]any{
-				"calls": calls,
-				"count": int64(1<<53 + 1),
-				"index": uint64(math.MaxUint64),
-				"ratio": 0.75,
-				"role":  "Follower",
-			}, nil
-		}}
+		src := Source{
+			Namespace: "test",
+			Fields: []Definition{
+				{Name: "calls", Type: Counter},
+				{Name: "count", Type: Counter},
+				{Name: "index", Type: Gauge},
+				{Name: "ratio", Type: Gauge},
+				{Name: "role", Type: Info},
+			},
+			Read: func() (map[string]any, error) {
+				calls++
+				if calls == 2 {
+					return nil, errors.New("unavailable")
+				}
+				return map[string]any{
+					"calls": calls,
+					"count": int64(1<<53 + 1),
+					"index": uint64(math.MaxUint64),
+					"ratio": 0.75,
+					"role":  "Follower",
+				}, nil
+			},
+		}
 		registerTestSource(t, src)
 		s := newPersistenceSampler(t, cfg)
 		cancel := runPersistenceSampler(t, s)
