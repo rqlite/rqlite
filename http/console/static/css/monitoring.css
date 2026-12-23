@@ -477,7 +477,35 @@ body:has(#monitoring dialog[open]) {
     display: inline-flex;
     align-items: center;
     gap: 0.38rem;
+    margin: -0.2rem -0.3rem;
+    padding: 0.2rem 0.3rem;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    font: inherit;
     color: var(--text-secondary);
+    cursor: pointer;
+}
+
+.mon-legend-item:hover {
+    background: var(--surface-hover);
+}
+
+.mon-legend-item:focus-visible {
+    outline: 2px solid var(--accent);
+}
+
+.mon-legend-item[aria-pressed="false"] {
+    color: var(--text-muted);
+}
+
+.mon-legend-item[aria-pressed="false"] .mon-swatch {
+    filter: grayscale(1);
+    opacity: 0.55;
+}
+
+.mon-legend-item[aria-pressed="false"] .mon-legend-val {
+    color: inherit;
 }
 
 .mon-swatch {

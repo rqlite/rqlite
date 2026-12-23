@@ -75,7 +75,7 @@
         chart.setAttribute("width", width);
         chart.setAttribute("height", height);
         output.appendChild(chart);
-        var swatches = card.legend.querySelectorAll(".mon-swatch");
+        var swatches = card.legend.querySelectorAll('[aria-pressed="true"] .mon-swatch');
         card.plot.series.forEach(function (s, i) {
             var x = 15 + (i % 2) * width / 2;
             var y = height + 62 + Math.floor(i / 2) * 17;

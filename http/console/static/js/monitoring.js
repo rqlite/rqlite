@@ -813,6 +813,8 @@
     var expandedCard = createChartCard(chartDialog);
     var menuCard = null;
     var gridCards = [];
+    // Each series definition belongs to one chart, shared by its grid and expanded views.
+    var hiddenSeries = new Set();
 
     function closeChartMenu(restoreFocus) {
         if (!menuCard) return;
@@ -867,14 +869,17 @@
         document.getElementById(id).addEventListener("click", function () {
             var card = menuCard;
             closeChartMenu(true);
+            if (id !== "mon-about" && !card.plot.series.length) {
+                notify("Show a series in the legend before exporting.");
+                return;
+            }
             action(card);
         });
     }
 
     function maximizeChart(card) {
         closeChartMenu(false);
-        expandedCard.def = card.def;
-        expandedCard.header.innerHTML = card.header.innerHTML;
+        setChartDefinition(expandedCard, card.def);
         hover = null;
         chartDialog.setAttribute("aria-label", card.def.title);
         chartDialog.showModal();
@@ -960,9 +965,30 @@
         }).observe(expandedCard.stage);
     }
 
-    // Keep controls in place across samples so polling preserves menu and dialog focus.
+    function setChartDefinition(card, def) {
+        card.def = def;
+        card.header.innerHTML =
+            '<div class="mon-chart-title">' + escapeHTML(def.title) + '</div>' +
+            '<div class="mon-chart-desc">' + escapeHTML(def.desc) + '</div>';
+
+        card.legend.replaceChildren();
+        def.series.forEach(function (series) {
+            var button = document.createElement("button");
+            button.type = "button";
+            button.className = "mon-legend-item";
+            button.setAttribute("aria-label", series.label);
+            button.addEventListener("click", function () {
+                if (hiddenSeries.has(series)) hiddenSeries.delete(series);
+                else hiddenSeries.add(series);
+                renderCharts();
+            });
+            card.legend.appendChild(button);
+        });
+    }
+
+    // Keep controls in place across samples so polling preserves focus.
     function createChartCard(el, def) {
-        var card = { el: el, def: def };
+        var card = { el: el };
         ["header", "stage", "legend"].forEach(function (part) {
             card[part] = document.createElement("div");
             card[part].className = "mon-chart-" + part;
@@ -970,9 +996,7 @@
         });
         if (def) {
             el.className = "mon-chart-card";
-            card.header.innerHTML =
-                '<div class="mon-chart-title">' + escapeHTML(def.title) + '</div>' +
-                '<div class="mon-chart-desc">' + escapeHTML(def.desc) + '</div>';
+            setChartDefinition(card, def);
 
             var maximize = document.createElement("button");
             maximize.type = "button";
@@ -1003,12 +1027,22 @@
     function updateChartCard(card, samples, maxGapMs, start) {
         var chartDef = card.def;
         var fmt = FORMATTERS[chartDef.kind] || formatCount;
-        var computed = chartDef.series.map(function (s) {
-            return {
-                def: s,
-                // Calculate rates before slicing so the first visible sample has a baseline.
-                points: computeSeries(samples, s.key, s.mode, maxGapMs).slice(start)
-            };
+        var computed = [];
+        chartDef.series.forEach(function (s, i) {
+            // Calculate rates before slicing so the first visible sample has a baseline.
+            var points = computeSeries(samples, s.key, s.mode, maxGapMs).slice(start);
+            var visible = !hiddenSeries.has(s);
+            if (visible) computed.push({ def: s, points: points });
+
+            // Keep hidden readings current in the legend, outside the plot and exports.
+            var button = card.legend.children[i];
+            button.setAttribute("aria-pressed", String(visible));
+            button.title = (visible ? "Hide " : "Show ") + s.label;
+            var val = points.length ? points[points.length - 1].v : null;
+            button.innerHTML =
+                '<i class="mon-swatch" style="background:' + s.color + '" aria-hidden="true"></i>' +
+                '<span>' + escapeHTML(s.label) + '</span>' +
+                '<span class="mon-legend-val">' + escapeHTML(val !== null ? fmt(val) : "—") + '</span>';
         });
         samples = samples.slice(start);
 
@@ -1043,7 +1077,8 @@
         var rawMax = allValues.length ? Math.max.apply(null, allValues) : 0;
         var yMax = niceMax(rawMax, chartDef.kind);
 
-        // Defs for subtle area gradient on primary series
+        // Shade the first visible series in its own color.
+        var primary = computed.length ? computed[0].def : chartDef.series[0];
         var gradId = (expanded ? "expanded-grad-" : "grad-") + chartDef.id;
         var defs = document.createElementNS(SVG_NS, "defs");
         var grad = document.createElementNS(SVG_NS, "linearGradient");
@@ -1054,11 +1089,11 @@
         grad.setAttribute("y2", "1");
         var stop1 = document.createElementNS(SVG_NS, "stop");
         stop1.setAttribute("offset", "0%");
-        stop1.style.stopColor = chartDef.series[0].color;
-        stop1.setAttribute("stop-opacity", chartDef.series.length === 1 ? "0.22" : "0.10");
+        stop1.style.stopColor = primary.color;
+        stop1.setAttribute("stop-opacity", computed.length === 1 ? "0.22" : "0.10");
         var stop2 = document.createElementNS(SVG_NS, "stop");
         stop2.setAttribute("offset", "100%");
-        stop2.style.stopColor = chartDef.series[0].color;
+        stop2.style.stopColor = primary.color;
         stop2.setAttribute("stop-opacity", "0.0");
         grad.appendChild(stop1);
         grad.appendChild(stop2);
@@ -1119,7 +1154,8 @@
             emptyText.setAttribute("x", pad.left + plotW / 2);
             emptyText.setAttribute("y", pad.top + plotH / 2 + 4);
             emptyText.setAttribute("class", "mon-empty-msg");
-            emptyText.textContent = samples.length === 1 ? "Waiting for next sample to calculate rate…" : "No data recorded yet";
+            emptyText.textContent = !computed.length ? "Select a series in the legend to show it" :
+                samples.length === 1 && allRate ? "Waiting for next sample to calculate rate…" : "No data recorded yet";
             svg.appendChild(emptyText);
         } else {
             // X-axis time labels (start, middle, end)
@@ -1292,17 +1328,6 @@
         }
 
         stage.insertBefore(svg, stage.firstChild);
-
-        // Legend strip with latest per-series values
-        var last = samples.length - 1;
-        card.legend.innerHTML = computed.map(function (series) {
-            var val = last >= 0 ? series.points[last].v : null;
-            return '<span class="mon-legend-item">' +
-                '<i class="mon-swatch" style="background:' + series.def.color + '" aria-hidden="true"></i>' +
-                '<span>' + escapeHTML(series.def.label) + '</span>' +
-                '<span class="mon-legend-val">' + escapeHTML(val !== null ? fmt(val) : "—") + '</span>' +
-                '</span>';
-        }).join("");
     }
 
     function renderCharts() {

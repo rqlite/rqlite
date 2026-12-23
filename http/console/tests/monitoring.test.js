@@ -87,10 +87,52 @@ async function dashboard(initial, group = "rqlite") {
         },
         card(index) {
             const [header, , legend] = get("monitoring-charts").children[index].children;
-            return { header: header.innerHTML, legend: legend.innerHTML };
+            return {
+                header: header.innerHTML,
+                legend: legend.children.map(item => item.innerHTML).join(""),
+                buttons: legend.children
+            };
         }
     };
 }
+
+test("legend toggles follow a chart through polling, export and maximization", async () => {
+    const reading = n => sample(n, { db: { checkpoint_duration_ms: n, create_compacted_wal_duration_ms: 5 } });
+    const ui = await dashboard(response(11, reading(10)), "sqlite");
+    const [checkpoint, compact] = ui.card(2).buttons;
+    checkpoint.events.click();
+    await ui.refresh(response(21, reading(20)));
+    assert.equal(ui.card(2).buttons[0], checkpoint);
+    assert.equal(checkpoint.attributes["aria-pressed"], "false");
+    assert.equal(compact.attributes["aria-pressed"], "true");
+    assert.match(checkpoint.innerHTML, /20 ms/);
+    ui.action(2, "mon-csv");
+    assert.equal(await ui.downloads[0].blob.text(),
+        'timestamp,"WAL compact (ms)"\r\n' + time(10) + ',5\r\n' + time(20) + ',5\r\n');
+
+    const card = ui.get("monitoring-charts").children[2];
+    card.children.find(el => el.className.includes("mon-maximize")).events.click();
+    const dialog = ui.get("mon-chart-dialog");
+    const legend = dialog.children.find(el => el.className === "mon-chart-legend");
+    assert.equal(legend.children[0].attributes["aria-pressed"], "false");
+    legend.children[0].events.click();
+    ui.get("mon-restore").events.click();
+    assert.equal(checkpoint.attributes["aria-pressed"], "true");
+    ui.action(2, "mon-csv");
+    assert.match(await ui.downloads[1].blob.text(), /Checkpoint .*WAL compact/);
+});
+
+test("an empty chart can be restored from its legend", async () => {
+    const ui = await dashboard(response(1, sample(0, { store: { fsm_apply_duration_us: 17 } })));
+    const button = ui.card(3).buttons[0];
+    button.events.click();
+    ui.action(3, "mon-csv");
+    assert.equal(ui.downloads.length, 0);
+    assert.match(ui.get("mon-feedback").textContent, /legend/);
+    button.events.click();
+    ui.action(3, "mon-csv");
+    assert.match(await ui.downloads[0].blob.text(), /,17\r\n/);
+});
 
 test("changing the range keeps the first rate and exports only visible points", async () => {
     const reading = (t, n) => sample(t, { raft: { applied_index: n } });
@@ -162,9 +204,9 @@ test("chart actions and the maximized chart survive polling, then restore the up
     const legend = dialog.children.find(el => el.className === "mon-chart-legend");
     assert.match(header.innerHTML, /FSM Apply Duration/);
     assert.doesNotMatch(header.innerHTML, /10 µs/);
-    assert.match(legend.innerHTML, /mon-legend-val">10 µs/);
+    assert.match(legend.children[0].innerHTML, /mon-legend-val">10 µs/);
     await ui.refresh(response(21, reading(20)));
-    assert.match(legend.innerHTML, /mon-legend-val">20 µs/);
+    assert.match(legend.children[0].innerHTML, /mon-legend-val">20 µs/);
     ui.get("mon-restore").events.click();
     assert.equal(dialog.open, false);
     assert.match(ui.card(3).legend, /mon-legend-val">20 µs/);
