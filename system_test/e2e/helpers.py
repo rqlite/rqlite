@@ -105,7 +105,8 @@ class Node(object):
                node_verify_server_name=None, node_verify_common_name=None,
                node_no_verify=False, node_verify_client=False,
                auth=None, auto_backup=None, auto_restore=None,
-               cdc_config=None, dir=None):
+               cdc_config=None, dir=None, otlp_endpoint=None,
+               otlp_insecure=False, otlp_metrics_interval=None):
     
     if api_addr is None:
       api_addr = random_addr()
@@ -119,6 +120,9 @@ class Node(object):
       dir = tempfile.mkdtemp()
     self.dir = dir
     self.cdc_config = cdc_config
+    self.otlp_endpoint = otlp_endpoint
+    self.otlp_insecure = otlp_insecure
+    self.otlp_metrics_interval = otlp_metrics_interval
     self.exe_path = exe_path
     self.peers_path = os.path.join(self.dir, "raft/peers.json")
     self.node_id = node_id
@@ -209,6 +213,12 @@ class Node(object):
                '-raft-leader-lease-timeout=%s' % self.raft_leader_lease_timeout]
     if self.cdc_config is not None:
       command += ['-cdc-config', self.cdc_config]
+    if self.otlp_endpoint is not None:
+      command += ['-otlp-endpoint', self.otlp_endpoint]
+    if self.otlp_insecure:
+      command += ['-otlp-insecure']
+    if self.otlp_metrics_interval is not None:
+      command += ['-otlp-metrics-interval', self.otlp_metrics_interval]
     if self.extensions_path is not None:
       command += ['-extensions-path', self.extensions_path]
     if self.api_adv is not None:
