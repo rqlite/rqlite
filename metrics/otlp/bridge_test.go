@@ -98,6 +98,9 @@ func Test_BridgeProduce(t *testing.T) {
 	}
 }
 
+// Test_BridgeRegisteredSource checks that an unavailable source leaves other
+// metrics intact. Once Raft is available, the bridge should export the term
+// and log indexes but omit the role.
 func Test_BridgeRegisteredSource(t *testing.T) {
 	b := NewBridge()
 	m, name := newTestMap()
@@ -137,32 +140,27 @@ func Test_BridgeRegisteredSource(t *testing.T) {
 		t.Fatal(err)
 	}
 	findMetric(t, sms, "rqlite."+name+".reads")
-	if hasMetric(sms, "rqlite.raft.role") {
-		t.Fatal("exported a role for an unavailable source")
+	if hasMetric(sms, "rqlite.raft.term") {
+		t.Fatal("exported the Raft term while the source was unavailable")
 	}
 
 	sms, err = b.Produce(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}
-	for field, want := range map[string]int64{
+	for field, expected := range map[string]int64{
 		"term":          3,
 		"commit_index":  int64(index),
 		"applied_index": int64(index - 1),
 	} {
 		m := findMetric(t, sms, "rqlite.raft."+field)
 		g, ok := m.Data.(metricdata.Gauge[int64])
-		if !ok || len(g.DataPoints) != 1 || g.DataPoints[0].Value != want {
-			t.Fatalf("%s = %+v, want integer gauge %d", field, m.Data, want)
+		if !ok || len(g.DataPoints) != 1 || g.DataPoints[0].Value != expected {
+			t.Fatalf("%s = %+v, expected integer gauge %d", field, m.Data, expected)
 		}
 	}
-	role := findMetric(t, sms, "rqlite.raft.role")
-	g, ok := role.Data.(metricdata.Gauge[int64])
-	if !ok || len(g.DataPoints) != 1 || g.DataPoints[0].Value != 1 || role.Description != "Local Raft role." {
-		t.Fatalf("unexpected role metric: %+v", role)
-	}
-	if v, ok := g.DataPoints[0].Attributes.Value("role"); !ok || v.AsString() != "Leader" {
-		t.Fatalf("unexpected role attribute: %v", v)
+	if hasMetric(sms, "rqlite.raft.role") {
+		t.Fatal("expected the OTLP bridge to omit the Raft role")
 	}
 }
 
