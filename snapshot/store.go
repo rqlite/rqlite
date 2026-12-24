@@ -27,7 +27,7 @@ const (
 	fullNeededFile = "FULL_NEEDED"
 	reapPlanFile   = "REAP_PLAN"
 
-	defaultReapThreshold = 4
+	defaultReapThreshold = 8
 	defaultReadTimeout   = 30 * time.Second
 )
 
