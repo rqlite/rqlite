@@ -210,23 +210,24 @@ func TestSamplerPersistOnStop(t *testing.T) {
 		stop := runPersistenceSampler(t, s)
 		defer stop()
 
+		time.Sleep(s.Interval())
 		synctest.Wait()
 		if _, err := os.Stat(filepath.Join(cfg.Dir, stateFile)); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("expected no saved history before shutdown, got %v", err)
 		}
 
 		stop()
-		if got := newPersistenceSampler(t, cfg).All(); len(got) != 1 || !reflect.DeepEqual(got, s.All()) {
-			t.Fatalf("did not restore the final sample: %v", got)
+		if got := newPersistenceSampler(t, cfg).All(); len(got) != 2 || !reflect.DeepEqual(got, s.All()) {
+			t.Fatalf("did not restore both samples: %v", got)
 		}
 	})
 }
 
-// TestSamplerRestart checks that each pass saves the full window, including
+// TestSamplerRestart checks that shutdown saves the full window, including
 // source errors and readings that would lose precision as floating point.
 func TestSamplerRestart(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		cfg := Config{Dir: filepath.Join(t.TempDir(), "metrics"), NodeID: "node1", Capacity: 3, ContinualPersist: true}
+		cfg := Config{Dir: filepath.Join(t.TempDir(), "metrics"), NodeID: "node1", Capacity: 3}
 		calls := 0
 		src := Source{
 			Namespace: "test",
@@ -256,22 +257,19 @@ func TestSamplerRestart(t *testing.T) {
 		stop := runPersistenceSampler(t, s)
 		defer stop()
 
-		// Inspect the file while Run is active, both at startup and after wraparound.
-		for pass := 1; pass <= cfg.Capacity+1; pass++ {
-			if pass > 1 {
-				time.Sleep(s.Interval())
-			}
-			synctest.Wait()
-			want := s.All()
-			got := newPersistenceSampler(t, cfg).All()
-			if len(want) != min(pass, cfg.Capacity) || !reflect.DeepEqual(got, want) {
-				t.Fatalf("pass %d: restored %v, want %v", pass, got, want)
-			}
-		}
+		// Collect one more sample than fits in the ring before shutdown.
+		time.Sleep(time.Duration(cfg.Capacity) * s.Interval())
+		synctest.Wait()
 		stop()
+		want := s.All()
+		if calls != cfg.Capacity+1 || len(want) != cfg.Capacity {
+			t.Fatalf("expected a full ring after wraparound, got %d samples after %d passes", len(want), calls)
+		}
+		if got := newPersistenceSampler(t, cfg).All(); !reflect.DeepEqual(got, want) {
+			t.Fatalf("restored %v, want %v", got, want)
+		}
 
 		// Apply the new sampler's limits, including the time spent offline.
-		want := s.All()
 		cfg.Capacity = 1
 		if got := newPersistenceSampler(t, cfg).All(); !reflect.DeepEqual(got, want[2:]) {
 			t.Fatalf("reduced capacity restored %v", got)
@@ -357,8 +355,8 @@ func TestSamplerPersistFailure(t *testing.T) {
 
 func TestSamplerPersistenceRecovery(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		// A regular file prevents creation of the metrics directory.
-		cfg := Config{Dir: filepath.Join(t.TempDir(), "metrics"), ContinualPersist: true}
+		// A regular file prevents restoring history at startup.
+		cfg := Config{Dir: filepath.Join(t.TempDir(), "metrics")}
 		if err := os.WriteFile(cfg.Dir, nil, 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -368,7 +366,7 @@ func TestSamplerPersistenceRecovery(t *testing.T) {
 
 		synctest.Wait()
 		if len(s.All()) != 1 {
-			t.Fatal("failed write prevented sampling")
+			t.Fatal("failed restore prevented sampling")
 		}
 		if err := fsutil.Remove(cfg.Dir); err != nil {
 			t.Fatal(err)
@@ -376,6 +374,7 @@ func TestSamplerPersistenceRecovery(t *testing.T) {
 
 		time.Sleep(s.Interval())
 		synctest.Wait()
+		stop()
 		if got := newPersistenceSampler(t, cfg).All(); len(got) != 2 || !reflect.DeepEqual(got, s.All()) {
 			t.Fatalf("did not recover the full window: %v", got)
 		}

@@ -28,12 +28,11 @@ const (
 
 // Config controls a Sampler. Zero values select the defaults.
 type Config struct {
-	NodeID           string
-	Dir              string // Directory for sample history. Empty keeps samples in memory only.
-	Interval         time.Duration
-	Capacity         int
-	MaxAge           time.Duration
-	ContinualPersist bool
+	NodeID   string
+	Dir      string // Restore history at startup and save it on shutdown. Empty keeps samples in memory only.
+	Interval time.Duration
+	Capacity int
+	MaxAge   time.Duration
 }
 
 // Sample holds one collection pass. Timestamp is the UTC start of the pass.
@@ -120,15 +119,7 @@ func (s *Sampler) Run(ctx context.Context) error {
 	ticker := time.NewTicker(s.cfg.Interval)
 	defer ticker.Stop()
 	for ctx.Err() == nil {
-		// Collect the metrics
 		s.buffer.add(s.collect())
-
-		// Possibly persist.
-		if s.cfg.ContinualPersist {
-			if err := s.persist(); err != nil {
-				s.logger.Printf("failed to persist metrics samples: %s", err)
-			}
-		}
 
 		select {
 		case <-ctx.Done():
@@ -169,13 +160,13 @@ type persistedState struct {
 	Samples []Sample
 }
 
-// persist replaces the entire saved window. The copy from
+// persist atomically replaces the saved sample window. The copy from
 // All lets readers continue while we compress and write the samples.
 func (s *Sampler) persist() error {
 	if s.cfg.Dir == "" {
 		return nil
 	}
-	// Retry directory creation on each pass in case storage was unavailable.
+	// Storage may have been unavailable at startup.
 	if err := fsutil.EnsureDirExists(s.cfg.Dir); err != nil {
 		return err
 	}
