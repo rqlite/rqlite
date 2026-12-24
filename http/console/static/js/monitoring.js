@@ -30,10 +30,10 @@
         ["raft_applied", "raft", "applied_index", "gauge"],
         ["raft_commit", "raft", "commit_index", "gauge"],
         ["fsm_apply_us", "store", "fsm_apply_duration_us", "gauge"],
-        ["snapshots", "store", "num_snapshots", "counter"],
-        ["snapshots_full", "store", "num_snapshots_full", "counter"],
-        ["snapshots_inc", "store", "num_snapshots_incremental", "counter"],
         ["verify_leader_fail", "store", "num_verify_leader_failed", "counter"],
+        ["dir_size", "store.files", "dir_size", "gauge"],
+        ["database_size", "store.files", "database_size", "gauge"],
+        ["wal_size", "store.files", "wal_size", "gauge"],
         ["db_queries", "db", "queries", "counter"],
         ["db_executions", "db", "executions", "counter"],
         ["db_requests", "db", "requests", "counter"],
@@ -429,9 +429,6 @@
                 var r = latestVal(samples, "http_requests");
                 var queued = latestVal(samples, "http_queued");
                 var totalSql = q !== null && e !== null && r !== null ? q + e + r : null;
-                var snaps = latestVal(samples, "snapshots");
-                var snapsFull = latestVal(samples, "snapshots_full");
-                var snapsInc = latestVal(samples, "snapshots_inc");
                 return [
                     {
                         label: "Raft State",
@@ -449,9 +446,9 @@
                         sub: queued !== null ? queued.toLocaleString() + " queued writes" : "—"
                     },
                     {
-                        label: "Snapshots",
-                        value: snaps !== null ? snaps.toLocaleString() : "—",
-                        sub: snapsFull !== null && snapsInc !== null ? snapsFull + " full · " + snapsInc + " incremental" : "—"
+                        label: "Data Directory Size",
+                        value: formatBytes(latestVal(samples, "dir_size")),
+                        sub: "All files and subdirectories"
                     }
                 ];
             },
@@ -494,12 +491,12 @@
                 },
                 {
                     id: "rqlite-fsm-latency",
-                    title: "FSM Apply Duration",
-                    desc: "Time spent applying the most recent Raft FSM entry",
-                    about: "Time in microseconds that the rqlite state machine spent applying the latest Raft log entry. This excludes time waiting for consensus. The value can repeat between writes.",
+                    title: "Raft Apply Duration",
+                    desc: "Latest entry on this node, excluding time waiting for consensus",
+                    about: "Each sample shows how long this node took to apply the most recent Raft log entry. The reading stays the same until the node applies another entry.",
                     kind: "us",
                     series: [
-                        { key: "fsm_apply_us", label: "FSM apply", mode: "gauge", color: "var(--chart-blue)" }
+                        { key: "fsm_apply_us", label: "Apply time", mode: "gauge", color: "var(--chart-blue)" }
                     ]
                 }
             ],
@@ -596,6 +593,26 @@
                     series: [
                         { key: "precompact_wal_size", label: "Pre-compact WAL", mode: "gauge", color: "var(--chart-amber)" },
                         { key: "compacted_wal_size", label: "Compacted WAL", mode: "gauge", color: "var(--chart-blue)" }
+                    ]
+                },
+                {
+                    id: "sqlite-database-size",
+                    title: "Database File Size",
+                    desc: "SQLite database file on disk, excluding the WAL",
+                    about: "Writes first go to the WAL. The main database file can stay the same size until a checkpoint copies those changes into it.",
+                    kind: "bytes",
+                    series: [
+                        { key: "database_size", label: "Database", mode: "gauge", color: "var(--chart-blue)" }
+                    ]
+                },
+                {
+                    id: "sqlite-wal-size",
+                    title: "WAL File Size",
+                    desc: "SQLite write-ahead log on disk",
+                    about: "The WAL can grow between checkpoints and shrink when truncated. A zero reading means the file is empty or absent.",
+                    kind: "bytes",
+                    series: [
+                        { key: "wal_size", label: "WAL", mode: "gauge", color: "var(--chart-green)" }
                     ]
                 }
             ],

@@ -77,10 +77,11 @@ func FileSizeExists(path string) (int64, error) {
 	return stat.Size(), nil
 }
 
-// DirSize returns the total size of all files in the given directory.
+// DirSize sums file sizes in bytes under path. It follows a symlink used
+// as the root directory, but does not follow symlinks within it.
 func DirSize(path string) (int64, error) {
 	var size int64
-	err := filepath.WalkDir(path, func(_ string, d fs.DirEntry, err error) error {
+	err := fs.WalkDir(os.DirFS(path), ".", func(_ string, d fs.DirEntry, err error) error {
 		if err != nil {
 			// If the file doesn't exist, we can ignore it. Snapshot files might
 			// disappear during walking.

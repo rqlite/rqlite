@@ -135,6 +135,28 @@ async function dashboard(initial, group = "rqlite", opts = {}) {
     };
 }
 
+test("the rqlite summary shows the whole data directory size and leaves missing readings blank", async () => {
+    const files = { dir_size: 3 * 1024 * 1024, database_size: 4096, wal_size: 8192, raft_log_size: 32768 };
+    const ui = await dashboard(response(11, sample(10, { "store.files": files })));
+    const cards = ui.get("monitoring-kpis");
+    assert.match(cards.innerHTML, /Data Directory Size<\/div>\s*<div class="mon-kpi-value">3\.00 MB/);
+    assert.doesNotMatch(cards.innerHTML, /Snapshots/);
+    await ui.refresh(response(21, sample(20, { "store.files": { database_size: 4096 } })));
+    assert.match(cards.innerHTML, /Data Directory Size<\/div>\s*<div class="mon-kpi-value">—/);
+});
+
+test("SQLite charts show current database and WAL file sizes independently of compaction", async () => {
+    const reading = n => sample(n, {
+        "store.files": { database_size: 2 * 1024 * 1024, wal_size: n === 10 ? 4096 : 0 },
+        db: { precompact_wal_size: 8192, compacted_wal_size: 512 }
+    });
+    const ui = await dashboard(response(11, reading(10)), "sqlite");
+    assert.match(ui.card(4).legend, /Database 2\.00 MB/);
+    assert.match(ui.card(5).legend, /WAL 4\.0 kB/);
+    await ui.refresh(response(21, reading(20)));
+    assert.match(ui.card(5).legend, /WAL 0 B/);
+});
+
 test("legend toggles follow a chart through polling, export and maximization", async () => {
     const reading = n => sample(n, { db: { checkpoint_duration_ms: n, create_compacted_wal_duration_ms: 5 } });
     const ui = await dashboard(response(11, reading(10)), "sqlite");
@@ -395,21 +417,21 @@ test("chart actions and the maximized chart survive polling, then restore the up
     assert.equal(menu.hidden, false);
     assert.equal(trigger.attributes["aria-expanded"], "true");
     const maximize = grid.children[3].children.find(el => el.className.includes("mon-maximize"));
-    assert.equal(maximize.attributes["aria-label"], "Maximize FSM Apply Duration");
+    assert.equal(maximize.attributes["aria-label"], "Maximize Raft Apply Duration");
     maximize.dispatch("click");
     assert.equal(menu.hidden, true);
     assert.equal(dialog.open, true);
-    assert.equal(dialog.attributes["aria-label"], "FSM Apply Duration");
+    assert.equal(dialog.attributes["aria-label"], "Raft Apply Duration");
     const header = dialog.children.find(el => el.className === "mon-chart-header");
     const legend = dialog.children.find(el => el.className === "mon-chart-legend");
-    assert.match(header.innerHTML, /FSM Apply Duration/);
+    assert.match(header.innerHTML, /Raft Apply Duration/);
     assert.doesNotMatch(header.innerHTML, /10 µs/);
-    assert.match(legendText(legend.children[0]), /FSM apply 10 µs/);
+    assert.match(legendText(legend.children[0]), /Apply time 10 µs/);
     await ui.refresh(response(21, reading(20)));
-    assert.match(legendText(legend.children[0]), /FSM apply 20 µs/);
+    assert.match(legendText(legend.children[0]), /Apply time 20 µs/);
     ui.get("mon-restore").dispatch("click");
     assert.equal(dialog.open, false);
-    assert.match(ui.card(3).legend, /FSM apply 20 µs/);
+    assert.match(ui.card(3).legend, /Apply time 20 µs/);
     assert.ok(grid.children[3].children.includes(trigger));
 
     // Leaving the Monitoring tab closes open menus and dialogs.
@@ -478,7 +500,7 @@ test("missing namespaces and resets clear current values", async () => {
     assert.match(ui.card(0).legend, /Executions —/);
     assert.match(ui.card(0).legend, /Unified 0\/s/);
     assert.match(ui.card(2).legend, /Applied\/s —/);
-    assert.match(ui.card(3).legend, /FSM apply —/);
+    assert.match(ui.card(3).legend, /Apply time —/);
 });
 
 test("polls at the node's collection interval", async () => {

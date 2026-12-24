@@ -1478,11 +1478,14 @@ func TestMetricsSamples(t *testing.T) {
 // splitting dotted names or waiting for every source to become available.
 func TestMetricsMetadata(t *testing.T) {
 	// The sampler hasn't run, so a response derived from live samples would be empty.
-	unregister, err := metrics.RegisterSource(store.New(&store.Config{}, nil).RaftMetrics())
-	if err != nil {
-		t.Fatal(err)
+	st := store.New(&store.Config{}, nil)
+	for _, src := range []metrics.Source{st.RaftMetrics(), st.FileMetrics()} {
+		unregister, err := metrics.RegisterSource(src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(unregister)
 	}
-	t.Cleanup(unregister)
 	sampler, err := metrics.NewSampler(metrics.Config{})
 	if err != nil {
 		t.Fatal(err)
