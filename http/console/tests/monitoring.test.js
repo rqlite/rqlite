@@ -95,6 +95,9 @@ async function dashboard(initial, group = "rqlite", opts = {}) {
         performance: { now: () => now },
         setTimeout(fn, ms) { timers.push(ms); }, clearTimeout() {},
         async fetch(url) {
+            if (url === "/console/static/monitoring.json") {
+                return { ok: true, json: async () => JSON.parse(fs.readFileSync(require.resolve("../static/monitoring.json"), "utf8")) };
+            }
             requests.push(url);
             const body = replies.shift();
             return body ? { ok: true, json: async () => body } : { ok: false, status: 503 };
@@ -135,22 +138,44 @@ async function dashboard(initial, group = "rqlite", opts = {}) {
     };
 }
 
+test("the rqlite summary shows the whole data directory size and leaves missing readings blank", async () => {
+    const files = { dir_size: 3 * 1024 * 1024, database_size: 4096, wal_size: 8192, raft_log_size: 32768 };
+    const ui = await dashboard(response(11, sample(10, { "store.files": files })));
+    const cards = ui.get("monitoring-kpis");
+    assert.match(cards.innerHTML, /Data Directory Size<\/div>\s*<div class="mon-kpi-value">3\.00 MB/);
+    assert.doesNotMatch(cards.innerHTML, /Snapshots/);
+    await ui.refresh(response(21, sample(20, { "store.files": { database_size: 4096 } })));
+    assert.match(cards.innerHTML, /Data Directory Size<\/div>\s*<div class="mon-kpi-value">—/);
+});
+
+test("SQLite charts show current database and WAL file sizes independently of compaction", async () => {
+    const reading = n => sample(n, {
+        "store.files": { database_size: 2 * 1024 * 1024, wal_size: n === 10 ? 4096 : 0 },
+        db: { precompact_wal_size: 8192, compacted_wal_size: 512 }
+    });
+    const ui = await dashboard(response(11, reading(10)), "sqlite");
+    assert.match(ui.card(0).legend, /Database 2\.00 MB/);
+    assert.match(ui.card(1).legend, /WAL 4\.0 kB/);
+    await ui.refresh(response(21, reading(20)));
+    assert.match(ui.card(1).legend, /WAL 0 B/);
+});
+
 test("legend toggles follow a chart through polling, export and maximization", async () => {
     const reading = n => sample(n, { db: { checkpoint_duration_ms: n, create_compacted_wal_duration_ms: 5 } });
     const ui = await dashboard(response(11, reading(10)), "sqlite");
-    const [checkpoint, compact] = ui.card(2).buttons;
+    const [checkpoint, compact] = ui.card(4).buttons;
     assert.equal(checkpoint.attributes["aria-label"], undefined);
     checkpoint.dispatch("click");
     await ui.refresh(response(21, reading(20)));
-    assert.equal(ui.card(2).buttons[0], checkpoint);
+    assert.equal(ui.card(4).buttons[0], checkpoint);
     assert.equal(checkpoint.attributes["aria-pressed"], "false");
     assert.equal(compact.attributes["aria-pressed"], "true");
     assert.match(legendText(checkpoint), /Checkpoint 20 ms/);
-    ui.action(2, "mon-csv");
+    ui.action(4, "mon-csv");
     assert.equal(await ui.downloads[0].blob.text(),
         'timestamp,"WAL compact (ms)"\r\n' + time(10) + ',5\r\n' + time(20) + ',5\r\n');
 
-    const card = ui.get("monitoring-charts").children[2];
+    const card = ui.get("monitoring-charts").children[4];
     card.children.find(el => el.className.includes("mon-maximize")).dispatch("click");
     const dialog = ui.get("mon-chart-dialog");
     const legend = dialog.children.find(el => el.className === "mon-chart-legend");
@@ -158,7 +183,7 @@ test("legend toggles follow a chart through polling, export and maximization", a
     legend.children[0].dispatch("click");
     ui.get("mon-restore").dispatch("click");
     assert.equal(checkpoint.attributes["aria-pressed"], "true");
-    ui.action(2, "mon-csv");
+    ui.action(4, "mon-csv");
     assert.match(await ui.downloads[1].blob.text(), /Checkpoint .*WAL compact/);
 });
 
@@ -171,8 +196,8 @@ test("hiding a series rescales the Y-axis and removes it from tooltips", async (
         .map(c => c.textContent);
     assert.equal(yLabels()[2], "200 kB");
 
-    // Hide Total sys (button index 2); Y-axis should rescale to Heap alloc (100 B).
-    ui.card(0).buttons[2].dispatch("click");
+    // Hiding the total should rescale the axis to the 100-byte heap.
+    ui.card(0).buttons[3].dispatch("click");
     assert.equal(yLabels()[2], "200 B");
 
     // Hovering should show only visible series in the tooltip.
@@ -181,8 +206,8 @@ test("hiding a series rescales the Y-axis and removes it from tooltips", async (
     hit.dispatch("mousemove", { clientX: 250, clientY: 50 });
     const tooltip = ui.card(0).stage.children.find(c => c.className === "mon-tooltip");
     assert.equal(tooltip.hidden, false);
-    assert.match(tooltip.innerHTML, /Heap alloc/);
-    assert.doesNotMatch(tooltip.innerHTML, /Total sys/);
+    assert.match(tooltip.innerHTML, /Heap/);
+    assert.doesNotMatch(tooltip.innerHTML, /Total/);
 });
 
 test("an empty chart can be restored from its legend", async () => {
@@ -201,7 +226,7 @@ test("rate charts keep leading gaps in CSV and X-axis and skip an uncomputable s
     const ui1 = await dashboard(response(1, sample(0, { http: { queries: 10, executions: 0, requests: 0 } })));
     ui1.action(0, "mon-csv");
     assert.equal(await ui1.downloads[0].blob.text(),
-        'timestamp,"Queries (per second)","Executions (per second)","Unified (per second)"\r\n');
+        'timestamp,"Query (per second)","Execute (per second)","Unified (per second)"\r\n');
 
     const ui = await dashboard(response(51,
         sample(0, { http: { queries: 10, executions: 0 } }),
@@ -350,20 +375,22 @@ test("CSV keeps the node's timestamp precision and separate series for missing m
     const ui = await dashboard(response(1, { timestamp, values: {
         db: { checkpoint_duration_ms: 0 }
     }}), "sqlite");
-    ui.action(2, "mon-csv");
+    ui.action(4, "mon-csv");
     assert.equal(await ui.downloads[0].blob.text(),
         'timestamp,"Checkpoint (ms)","WAL compact (ms)"\r\n' + timestamp + ',0,\r\n');
 });
 
 test("About explains each chart and distinguishes rate calculations from sampled readings", async () => {
     for (const group of ["rqlite", "sqlite", "runtime"]) {
-        const ui = await dashboard(response(1), group);
-        for (let i = 0; i < 4; i++) {
+        const ui = await dashboard({ ...response(1), cdc_enabled: true }, group);
+        const count = { rqlite: 8, sqlite: 6, runtime: 4 }[group];
+        assert.equal(ui.get("monitoring-charts").children.length, count);
+        for (let i = 0; i < count; i++) {
             ui.action(i, "mon-about");
             assert.equal(ui.get("mon-info").open, true);
             assert.ok(ui.get("mon-info-title").textContent);
             assert.ok(ui.get("mon-info-text").textContent);
-            const rate = group === "rqlite" ? i < 3 : group === "sqlite" ? i < 2 : i === 2;
+            const rate = group === "rqlite" ? i < 3 || i === 7 : group === "sqlite" ? i === 2 || i === 3 : i === 2;
             assert.match(ui.get("mon-info-detail").textContent, rate ? /elapsed seconds/ : /sample time/);
             ui.get("mon-info").close();
         }
@@ -395,21 +422,21 @@ test("chart actions and the maximized chart survive polling, then restore the up
     assert.equal(menu.hidden, false);
     assert.equal(trigger.attributes["aria-expanded"], "true");
     const maximize = grid.children[3].children.find(el => el.className.includes("mon-maximize"));
-    assert.equal(maximize.attributes["aria-label"], "Maximize FSM Apply Duration");
+    assert.equal(maximize.attributes["aria-label"], "Maximize Raft Apply Duration");
     maximize.dispatch("click");
     assert.equal(menu.hidden, true);
     assert.equal(dialog.open, true);
-    assert.equal(dialog.attributes["aria-label"], "FSM Apply Duration");
+    assert.equal(dialog.attributes["aria-label"], "Raft Apply Duration");
     const header = dialog.children.find(el => el.className === "mon-chart-header");
     const legend = dialog.children.find(el => el.className === "mon-chart-legend");
-    assert.match(header.innerHTML, /FSM Apply Duration/);
+    assert.match(header.innerHTML, /Raft Apply Duration/);
     assert.doesNotMatch(header.innerHTML, /10 µs/);
-    assert.match(legendText(legend.children[0]), /FSM apply 10 µs/);
+    assert.match(legendText(legend.children[0]), /Apply time 10 µs/);
     await ui.refresh(response(21, reading(20)));
-    assert.match(legendText(legend.children[0]), /FSM apply 20 µs/);
+    assert.match(legendText(legend.children[0]), /Apply time 20 µs/);
     ui.get("mon-restore").dispatch("click");
     assert.equal(dialog.open, false);
-    assert.match(ui.card(3).legend, /FSM apply 20 µs/);
+    assert.match(ui.card(3).legend, /Apply time 20 µs/);
     assert.ok(grid.children[3].children.includes(trigger));
 
     // Leaving the Monitoring tab closes open menus and dialogs.
@@ -469,16 +496,16 @@ test("missing namespaces and resets clear current values", async () => {
         http: { queries: n, executions: n, requests: 0, auth_fail: 7 }
     });
     const ui = await dashboard(response(11, reading(0), reading(10)));
-    assert.match(ui.card(0).legend, /Executions 1\/s/);
+    assert.match(ui.card(0).legend, /Execute 1\/s/);
     const partial = sample(20, { http: { queries: 110, executions: 0, requests: 0 } });
     partial.errors = { raft: "store not open" };
     await ui.refresh(response(21, partial));
     assert.doesNotMatch(ui.get("monitoring-kpis").innerHTML, /Leader/);
     assert.doesNotMatch(ui.get("monitoring-counters").innerHTML, />7</);
-    assert.match(ui.card(0).legend, /Executions —/);
+    assert.match(ui.card(0).legend, /Execute —/);
     assert.match(ui.card(0).legend, /Unified 0\/s/);
-    assert.match(ui.card(2).legend, /Applied\/s —/);
-    assert.match(ui.card(3).legend, /FSM apply —/);
+    assert.match(ui.card(2).legend, /Applied —/);
+    assert.match(ui.card(3).legend, /Apply time —/);
 });
 
 test("polls at the node's collection interval", async () => {
@@ -498,21 +525,21 @@ test("a multi-series gauge chart shows only current readings", async () => {
     const reading = (n, heap) => sample(n, { runtime: { "memstats.HeapAlloc": heap, "memstats.Sys": 900 } });
     const ui = await dashboard(response(11, reading(0, 200), reading(10, 100)), "runtime");
     assert.doesNotMatch(ui.card(0).header, /100 B|900 B/);
-    assert.match(ui.card(0).legend, /Heap alloc 100 B/);
-    assert.match(ui.card(0).legend, /Total sys 900 B/);
+    assert.match(ui.card(0).legend, /Heap 100 B/);
+    assert.match(ui.card(0).legend, /Total 900 B/);
     assert.doesNotMatch(ui.card(0).legend, /200 B|peak|avg/i);
 });
 
 test("the reported cadence bounds gaps even in a sparse window", () => {
     for (const seconds of [[0, 120], [0, 10, 30], [0, 10, 20, 50]]) {
-        const samples = seconds.map(t => ({ t: t * 1000, d: { n: t } }));
+        const samples = seconds.map(t => ({ t: t * 1000, values: { test: { n: t } } }));
         const limit = monitoring.estimateGapMs(samples, 10000);
-        assert.equal(monitoring.computeSeries(samples, "n", "rate", limit).at(-1).v, null);
-        assert.equal(monitoring.computeSeries(samples, "n", "gauge", limit).at(-1).gap, true);
+        assert.equal(monitoring.computeSeries(samples, { metric: "test/n" }, "rate", limit).at(-1).v, null);
+        assert.equal(monitoring.computeSeries(samples, { metric: "test/n" }, "gauge", limit).at(-1).gap, true);
     }
-    const samples = [0, 10500].map(t => ({ t, d: { n: 0 } }));
+    const samples = [0, 10500].map(t => ({ t, values: { test: { n: 0 } } }));
     const limit = monitoring.estimateGapMs(samples, 10000);
-    assert.equal(monitoring.computeSeries(samples, "n", "rate", limit)[1].v, 0);
+    assert.equal(monitoring.computeSeries(samples, { metric: "test/n" }, "rate", limit)[1].v, 0);
 });
 
 test("missing SQLite error counts leave the query rate visible", async () => {
@@ -520,11 +547,69 @@ test("missing SQLite error counts leave the query rate visible", async () => {
         queries: n, executions: 0, requests: 0, query_errors: n, execution_errors: 0
     } });
     const ui = await dashboard(response(11, reading(0), reading(10)), "sqlite");
-    assert.match(ui.card(0).legend, /Queries 1\/s/);
-    assert.match(ui.card(0).legend, /Errors 1\/s/);
+    assert.match(ui.card(2).legend, /Query 1\/s/);
+    assert.match(ui.get("monitoring-kpis").innerHTML, /SQL errors<\/div><div class="mon-kpi-value">10</);
     const next = reading(20);
     delete next.values.db.query_errors;
     await ui.refresh(response(21, next));
-    assert.match(ui.card(0).legend, /Queries 1\/s/);
-    assert.match(ui.card(0).legend, /Errors —/);
+    assert.match(ui.card(2).legend, /Query 1\/s/);
+    assert.match(ui.get("monitoring-kpis").innerHTML, /SQL errors<\/div><div class="mon-kpi-value">—</);
+});
+
+test("CDC charts and totals follow the node configuration even when the metrics are present", async () => {
+    const reading = n => sample(n, { "cdc.service": {
+        fifo_size: 0, num_bytes_tx: n * 1024, num_events_tx_failed: 3, retries: 2, dropped_failed_to_send: 1
+    } });
+    const ui = await dashboard(response(1, reading(0)));
+    const charts = ui.get("monitoring-charts");
+    const counters = ui.get("monitoring-counters");
+    assert.equal(charts.children.length, 6);
+    assert.doesNotMatch(counters.innerHTML, /CDC/);
+
+    await ui.refresh({ ...response(11, reading(10)), cdc_enabled: true });
+    assert.equal(charts.children.length, 8);
+    assert.match(ui.card(6).legend, /Batches 0/);
+    assert.match(ui.card(7).legend, /Submitted 1.0 kB\/s/);
+    assert.match(counters.innerHTML, /CDC batches dropped<\/span><span class="mon-counter-val">1</);
+
+    await ui.refresh(response(21, reading(20)));
+    assert.equal(charts.children.length, 6);
+    assert.doesNotMatch(counters.innerHTML, /CDC/);
+});
+
+test("rqlite combines queued and synchronous statements without counting queued requests twice", async () => {
+    const reading = n => sample(n, {
+        http: { queries: n, executions: 2*n, requests: n, queued_executions: n,
+            execute_stmts_rx: n, queued_executions_num_stmts_rx: 3*n },
+        "store.files": { raft_log_size: 8192 }
+    });
+    const ui = await dashboard(response(11, reading(0), reading(10)));
+    assert.match(ui.get("monitoring-kpis").innerHTML, /SQL HTTP requests<\/div><div class="mon-kpi-value">40</);
+    assert.match(ui.card(1).legend, /Execute 4\/s/);
+    assert.match(ui.card(4).legend, /Raft log 8\.0 kB/);
+});
+
+test("Snapshot Duration plots the full automatic reap time alongside creation and persistence", async () => {
+    const ui = await dashboard(response(11, sample(10, {
+        store: { snapshot_create_duration: 16, snapshot_persist_duration: 53 },
+        snapshot: { auto_reap_duration_ms: 87, reap_execute_duration_ms: 42 }
+    })));
+    assert.match(ui.card(5).legend, /Create 16 ms .*Persist 53 ms .*Autoreap 87 ms/);
+    await ui.refresh(response(21, sample(20, { snapshot: { auto_reap_duration_ms: 0 } })));
+    assert.match(ui.card(5).legend, /Autoreap 0 ms/);
+    ui.action(5, "mon-csv");
+    assert.equal(await ui.downloads[0].blob.text(), [
+        'timestamp,"Create (ms)","Persist (ms)","Autoreap (ms)"',
+        time(10) + ",16,53,87", time(20) + ",,,0", ""
+    ].join("\r\n"));
+});
+
+test("the runtime dashboard has no footer and shows stack memory with the other memory readings", async () => {
+    const ui = await dashboard(response(1, sample(0, { runtime: {
+        "memstats.StackInuse": 128, "memstats.NextGC": 4096, GOMAXPROCS: 8
+    } })), "runtime");
+    assert.equal(ui.get("monitoring-counters").hidden, true);
+    assert.match(ui.get("monitoring-kpis").innerHTML, /Next GC at 4\.0 kB/);
+    assert.match(ui.get("monitoring-kpis").innerHTML, /GOMAXPROCS 8/);
+    assert.match(ui.card(0).legend, /Stacks 128 B/);
 });

@@ -192,6 +192,27 @@ func Test_DirSize(t *testing.T) {
 	}
 }
 
+// Test_DirSizeSymlink checks that specifying the data directory through a
+// symlink reports the same size as specifying the directory directly.
+func Test_DirSizeSymlink(t *testing.T) {
+	dir := t.TempDir()
+	data := []byte("data")
+	if err := os.WriteFile(filepath.Join(dir, "file"), data, 0644); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(t.TempDir(), "data")
+	if err := os.Symlink(dir, link); err != nil {
+		t.Fatal(err)
+	}
+	got, err := DirSize(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if expected := int64(len(data)); got != expected {
+		t.Fatalf("expected %d bytes under symlinked directory, got %d", expected, got)
+	}
+}
+
 func Test_ModTimeSize(t *testing.T) {
 	dir := t.TempDir()
 

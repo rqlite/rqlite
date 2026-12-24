@@ -10,69 +10,27 @@
     // Tolerates clock slewing when comparing the node's clock with local time.
     var CLOCK_STEP_TOLERANCE_MS = 1000;
 
-    // Every reading the tab uses: [key, namespace, name, type]. Names are
-    // literal keys, dots included. TestMetricsMetadata checks these rows
-    // against the node's metric definitions, so keep the array valid JSON.
-    var FIELDS = [
-        ["http_queries", "http", "queries", "counter"],
-        ["http_executions", "http", "executions", "counter"],
-        ["http_queued", "http", "queued_executions", "counter"],
-        ["http_requests", "http", "requests", "counter"],
-        ["stmts_query", "http", "query_stmts_rx", "counter"],
-        ["stmts_execute", "http", "execute_stmts_rx", "counter"],
-        ["stmts_queued", "http", "queued_executions_num_stmts_rx", "counter"],
-        ["stmts_req", "http", "request_stmts_rx", "counter"],
-        ["auth_fail", "http", "auth_fail", "counter"],
-        ["leader_not_found", "http", "leader_not_found", "counter"],
-        ["queued_fail", "http", "queued_executions_failed", "counter"],
-        ["raft_role", "raft", "role", "info"],
-        ["raft_term", "raft", "term", "gauge"],
-        ["raft_applied", "raft", "applied_index", "gauge"],
-        ["raft_commit", "raft", "commit_index", "gauge"],
-        ["fsm_apply_us", "store", "fsm_apply_duration_us", "gauge"],
-        ["snapshots", "store", "num_snapshots", "counter"],
-        ["snapshots_full", "store", "num_snapshots_full", "counter"],
-        ["snapshots_inc", "store", "num_snapshots_incremental", "counter"],
-        ["verify_leader_fail", "store", "num_verify_leader_failed", "counter"],
-        ["db_queries", "db", "queries", "counter"],
-        ["db_executions", "db", "executions", "counter"],
-        ["db_requests", "db", "requests", "counter"],
-        ["db_query_errors", "db", "query_errors", "counter"],
-        ["db_execution_errors", "db", "execution_errors", "counter"],
-        ["db_query_txns", "db", "query_transactions", "counter"],
-        ["db_exec_txns", "db", "execute_transactions", "counter"],
-        ["db_req_txns", "db", "request_transactions", "counter"],
-        ["checkpoints", "db", "checkpoints", "counter"],
-        ["checkpoint_ms", "db", "checkpoint_duration_ms", "gauge"],
-        ["wal_compact_ms", "db", "create_compacted_wal_duration_ms", "gauge"],
-        ["precompact_wal_size", "db", "precompact_wal_size", "gauge"],
-        ["compacted_wal_size", "db", "compacted_wal_size", "gauge"],
-        ["wal_truncated", "db", "checkpoint_wal_truncated", "counter"],
-        ["checkpointed_moves", "db", "checkpointed_moves", "counter"],
-        ["checkpoint_errors", "db", "checkpoint_errors", "counter"],
-        ["checkpoint_busy_errors", "db", "checkpoint_busy_errors", "counter"],
-        ["preupdates", "db", "preupdates", "counter"],
-        ["open_duration_ms", "db", "open_duration_ms", "gauge"],
-        ["heap_alloc", "runtime", "memstats.HeapAlloc", "gauge"],
-        ["heap_released", "runtime", "memstats.HeapReleased", "gauge"],
-        ["stack_inuse", "runtime", "memstats.StackInuse", "gauge"],
-        ["sys_bytes", "runtime", "memstats.Sys", "gauge"],
-        ["total_alloc", "runtime", "memstats.TotalAlloc", "counter"],
-        ["heap_objects", "runtime", "memstats.HeapObjects", "gauge"],
-        ["num_gc", "runtime", "memstats.NumGC", "counter"],
-        ["next_gc", "runtime", "memstats.NextGC", "gauge"],
-        ["goroutines", "runtime", "num_goroutine", "gauge"],
-        ["num_cpu", "runtime", "num_cpu", "gauge"],
-        ["gomaxprocs", "runtime", "GOMAXPROCS", "gauge"]
-    ];
-
     function numOrNull(value) {
         return typeof value === "number" && Number.isFinite(value) ? value : null;
     }
 
-    function sumOrNull(a, b) {
-        return typeof a === "number" && Number.isFinite(a) &&
-            typeof b === "number" && Number.isFinite(b) ? a + b : null;
+    // Metric references use namespace/name because both parts can contain dots.
+    function metricValue(values, ref) {
+        var [namespace, name] = ref.split("/");
+        return values[namespace]?.[name];
+    }
+
+    function reading(values, def) {
+        if (!def.sum) return metricValue(values, def.metric);
+
+        // Leave a gap if any part of a total is missing.
+        var total = 0;
+        for (var ref of def.sum) {
+            var value = metricValue(values, ref);
+            if (!Number.isFinite(value)) return null;
+            total += value;
+        }
+        return total;
     }
 
     function parseDurationMs(str) {
@@ -183,6 +141,7 @@
         var serverTimeStr = typeof data.time === "string" ? data.time : "";
         var meta = {
             nodeId: data.id != null ? String(data.id) : "",
+            cdcEnabled: data.cdc_enabled === true,
             startTime: typeof data.start_time === "string" ? data.start_time : "",
             serverTimeStr: serverTimeStr,
             serverTime: serverTimeStr ? Date.parse(serverTimeStr) : NaN,
@@ -198,22 +157,11 @@
             var v = entry.values || {};
             var errs = entry.errors && typeof entry.errors === "object" ? entry.errors : null;
             var errKeys = errs ? Object.keys(errs).filter(function (k) { return !!errs[k]; }) : [];
-            var d = {};
-            FIELDS.forEach(function (f) {
-                var ns = v[f[1]];
-                var raw = ns ? ns[f[2]] : null;
-                d[f[0]] = f[3] === "info" ? (raw ? String(raw) : null) : numOrNull(raw);
-            });
-            // A sum is missing unless both of its readings are present.
-            d.stmts_exec = sumOrNull(d.stmts_execute, d.stmts_queued);
-            d.db_errors = sumOrNull(d.db_query_errors, d.db_execution_errors);
-            d.checkpoint_err = sumOrNull(d.checkpoint_errors, d.checkpoint_busy_errors);
-
             samples.push({
                 t: ts,
                 rawTimestamp: entry.timestamp,
                 errors: errKeys.length ? errs : null,
-                d: d
+                values: v
             });
         });
 
@@ -237,12 +185,12 @@
 
     // Computes series points aligned to samples: [{ t, v, gap }]
     // mode === "rate" computes per-second deltas; missing values, resets, or large gaps break the line.
-    function computeSeries(samples, key, mode, maxGapMs) {
+    function computeSeries(samples, series, mode, maxGapMs) {
         var out = [];
         var gapLimit = maxGapMs || estimateGapMs(samples);
         for (var i = 0; i < samples.length; i++) {
             var cur = samples[i];
-            var curVal = cur && cur.d ? cur.d[key] : null;
+            var curVal = numOrNull(reading(cur.values, series));
             if (mode === "rate") {
                 if (i === 0) {
                     out.push({ t: cur.t, v: null, gap: true });
@@ -250,7 +198,7 @@
                 }
                 var prev = samples[i - 1];
                 var dtMs = cur.t - prev.t;
-                var prevVal = prev && prev.d ? prev.d[key] : null;
+                var prevVal = numOrNull(reading(prev.values, series));
                 if (dtMs <= 0 || dtMs > gapLimit || typeof curVal !== "number" || typeof prevVal !== "number" || curVal < prevVal) {
                     out.push({ t: cur.t, v: null, gap: true });
                 } else {
@@ -351,14 +299,10 @@
         return m + "m" + (s ? " " + String(s).padStart(2, "0") + "s" : "");
     }
 
-    function latestVal(samples, key) {
-        var latest = samples[samples.length - 1];
-        return latest ? numOrNull(latest.d[key]) : null;
-    }
-
-    function latestStr(samples, key) {
-        var latest = samples[samples.length - 1];
-        return latest && typeof latest.d[key] === "string" ? latest.d[key] : "";
+    function formatReading(value, kind) {
+        if (kind === "info") return typeof value === "string" && value ? value : "—";
+        if (!Number.isFinite(value)) return "—";
+        return kind ? FORMATTERS[kind](value) : value.toLocaleString();
     }
 
     var FORMATTERS = {
@@ -417,293 +361,30 @@
     // The chart under the pointer, kept so its tooltip survives a re-render.
     var hover = null;
 
-    var GROUPS = {
-        rqlite: {
-            kpis: function (samples) {
-                var role = latestStr(samples, "raft_role");
-                var term = latestVal(samples, "raft_term");
-                var applied = latestVal(samples, "raft_applied");
-                var commit = latestVal(samples, "raft_commit");
-                var q = latestVal(samples, "http_queries");
-                var e = latestVal(samples, "http_executions");
-                var r = latestVal(samples, "http_requests");
-                var queued = latestVal(samples, "http_queued");
-                var totalSql = q !== null && e !== null && r !== null ? q + e + r : null;
-                var snaps = latestVal(samples, "snapshots");
-                var snapsFull = latestVal(samples, "snapshots_full");
-                var snapsInc = latestVal(samples, "snapshots_inc");
-                return [
-                    {
-                        label: "Raft State",
-                        value: role || "—",
-                        sub: term !== null ? "Term " + term : "Waiting for raft metrics"
-                    },
-                    {
-                        label: "Applied Index",
-                        value: applied !== null ? applied.toLocaleString() : "—",
-                        sub: commit !== null ? "Commit " + commit.toLocaleString() : "—"
-                    },
-                    {
-                        label: "SQL HTTP Requests",
-                        value: totalSql !== null ? totalSql.toLocaleString() : "—",
-                        sub: queued !== null ? queued.toLocaleString() + " queued writes" : "—"
-                    },
-                    {
-                        label: "Snapshots",
-                        value: snaps !== null ? snaps.toLocaleString() : "—",
-                        sub: snapsFull !== null && snapsInc !== null ? snapsFull + " full · " + snapsInc + " incremental" : "—"
-                    }
-                ];
-            },
-            charts: [
-                {
-                    id: "rqlite-http-rate",
-                    title: "HTTP API Throughput",
-                    desc: "Incoming requests per second across SQL endpoints",
-                    about: "Each request to /db/query, /db/execute or /db/request counts once, even if it contains many SQL statements. Executions include queued writes.",
-                    kind: "rate",
-                    series: [
-                        { key: "http_queries", label: "Queries", mode: "rate", color: "var(--chart-blue)" },
-                        { key: "http_executions", label: "Executions", mode: "rate", color: "var(--chart-green)" },
-                        { key: "http_requests", label: "Unified", mode: "rate", color: "var(--chart-amber)" }
-                    ]
-                },
-                {
-                    id: "rqlite-stmt-rate",
-                    title: "SQL Statements Rate",
-                    desc: "Statements received per second (including bulk & queued)",
-                    about: "Each SQL statement counts separately, so a bulk request can cause a spike. Execute includes synchronous statements when received and queued statements when drained from the queue.",
-                    kind: "rate",
-                    series: [
-                        { key: "stmts_query", label: "Query stmts", mode: "rate", color: "var(--chart-blue)" },
-                        { key: "stmts_exec", label: "Execute stmts", mode: "rate", color: "var(--chart-green)" },
-                        { key: "stmts_req", label: "Unified stmts", mode: "rate", color: "var(--chart-sky)" }
-                    ]
-                },
-                {
-                    id: "rqlite-raft-rate",
-                    title: "Raft Applied Rate",
-                    desc: "Raft log entries sent to the state machine per second",
-                    about: "The rate of change in this node’s Raft applied index measures log entries applied per second. One entry can carry many SQL statements.",
-                    kind: "rate",
-                    // The applied index is a gauge that only moves forwards
-                    // while the node runs, so its rate is the apply throughput.
-                    series: [
-                        { key: "raft_applied", label: "Applied/s", mode: "rate", color: "var(--chart-blue)" }
-                    ]
-                },
-                {
-                    id: "rqlite-fsm-latency",
-                    title: "FSM Apply Duration",
-                    desc: "Time spent applying the most recent Raft FSM entry",
-                    about: "Time in microseconds that the rqlite state machine spent applying the latest Raft log entry. This excludes time waiting for consensus. The value can repeat between writes.",
-                    kind: "us",
-                    series: [
-                        { key: "fsm_apply_us", label: "FSM apply", mode: "gauge", color: "var(--chart-blue)" }
-                    ]
-                }
-            ],
-            counters: function (samples) {
-                var authFail = latestVal(samples, "auth_fail");
-                var noLeader = latestVal(samples, "leader_not_found");
-                var queuedFail = latestVal(samples, "queued_fail");
-                var verifyFail = latestVal(samples, "verify_leader_fail");
-                return [
-                    { label: "Auth failures", value: authFail !== null ? authFail.toLocaleString() : "—", alert: authFail !== null && authFail > 0 },
-                    { label: "Leader not found", value: noLeader !== null ? noLeader.toLocaleString() : "—", alert: noLeader !== null && noLeader > 0 },
-                    { label: "Queued write failures", value: queuedFail !== null ? queuedFail.toLocaleString() : "—", alert: queuedFail !== null && queuedFail > 0 },
-                    { label: "Verify leader failures", value: verifyFail !== null ? verifyFail.toLocaleString() : "—", alert: verifyFail !== null && verifyFail > 0 }
-                ];
-            }
-        },
-        sqlite: {
-            kpis: function (samples) {
-                var q = latestVal(samples, "db_queries");
-                var qTx = latestVal(samples, "db_query_txns");
-                var e = latestVal(samples, "db_executions");
-                var eTx = latestVal(samples, "db_exec_txns");
-                var cp = latestVal(samples, "checkpoints");
-                var trunc = latestVal(samples, "wal_truncated");
-                var compactSz = latestVal(samples, "compacted_wal_size");
-                var preSz = latestVal(samples, "precompact_wal_size");
-                var openMs = latestVal(samples, "open_duration_ms");
-                return [
-                    {
-                        label: "Total DB Queries",
-                        value: q !== null ? q.toLocaleString() : "—",
-                        sub: qTx !== null ? qTx.toLocaleString() + " transactions" : "—"
-                    },
-                    {
-                        label: "Total DB Executions",
-                        value: e !== null ? e.toLocaleString() : "—",
-                        sub: eTx !== null ? eTx.toLocaleString() + " transactions" : "—"
-                    },
-                    {
-                        label: "Checkpoints",
-                        value: cp !== null ? cp.toLocaleString() : "—",
-                        sub: trunc !== null ? trunc.toLocaleString() + " WAL truncated" : "—"
-                    },
-                    {
-                        label: "Compacted WAL",
-                        value: compactSz !== null ? formatBytes(compactSz) : "—",
-                        sub: preSz > 0 ? "Pre-compact " + formatBytes(preSz) : (openMs !== null ? "DB open " + formatDurationMs(openMs) : "—")
-                    }
-                ];
-            },
-            charts: [
-                {
-                    id: "sqlite-ops",
-                    title: "SQLite Operations Rate",
-                    desc: "Engine-level queries, executions, unified requests, and SQL errors/s",
-                    about: "Each line shows statements per second on one database path or the combined rate of query and execution errors. Queries include internal database reads.",
-                    kind: "rate",
-                    series: [
-                        { key: "db_queries", label: "Queries", mode: "rate", color: "var(--chart-blue)" },
-                        { key: "db_executions", label: "Executions", mode: "rate", color: "var(--chart-green)" },
-                        { key: "db_requests", label: "Unified", mode: "rate", color: "var(--chart-amber)" },
-                        { key: "db_errors", label: "Errors", mode: "rate", color: "var(--chart-red)" }
-                    ]
-                },
-                {
-                    id: "sqlite-txns",
-                    title: "SQLite Transactions Rate",
-                    desc: "Explicit transactions requested per second",
-                    about: "Each database request that asks for an explicit transaction counts once, regardless of how many statements it contains or whether it commits.",
-                    kind: "rate",
-                    series: [
-                        { key: "db_exec_txns", label: "Execute txns", mode: "rate", color: "var(--chart-green)" },
-                        { key: "db_query_txns", label: "Query txns", mode: "rate", color: "var(--chart-blue)" },
-                        { key: "db_req_txns", label: "Unified txns", mode: "rate", color: "var(--chart-sky)" }
-                    ]
-                },
-                {
-                    id: "sqlite-checkpoint",
-                    title: "Checkpoint & WAL Compaction",
-                    desc: "Last observed checkpoint and WAL compaction durations",
-                    about: "Checkpoint and WAL compact show how long the last successful checkpoint and write-ahead log compaction took. Both measurements are in milliseconds and can come from different operations.",
-                    kind: "ms",
-                    series: [
-                        { key: "checkpoint_ms", label: "Checkpoint", mode: "gauge", color: "var(--chart-blue)" },
-                        { key: "wal_compact_ms", label: "WAL compact", mode: "gauge", color: "var(--chart-green)" }
-                    ]
-                },
-                {
-                    id: "sqlite-wal-sizes",
-                    title: "WAL Compaction Size",
-                    desc: "Source WAL size before compaction vs. compacted WAL bytes written",
-                    about: "Pre-compact WAL shows the source write-ahead log size at the last size check. Compacted WAL shows bytes written by the last compaction. The two readings may come from different checkpoints.",
-                    kind: "bytes",
-                    series: [
-                        { key: "precompact_wal_size", label: "Pre-compact WAL", mode: "gauge", color: "var(--chart-amber)" },
-                        { key: "compacted_wal_size", label: "Compacted WAL", mode: "gauge", color: "var(--chart-blue)" }
-                    ]
-                }
-            ],
-            counters: function (samples) {
-                var moves = latestVal(samples, "checkpointed_moves");
-                var preupdates = latestVal(samples, "preupdates");
-                var dbErr = latestVal(samples, "db_errors");
-                var cpErr = latestVal(samples, "checkpoint_err");
-                return [
-                    { label: "Checkpointed frames", value: moves !== null ? moves.toLocaleString() : "—", alert: false },
-                    { label: "CDC preupdate hooks", value: preupdates !== null ? preupdates.toLocaleString() : "—", alert: false },
-                    { label: "SQL errors", value: dbErr !== null ? dbErr.toLocaleString() : "—", alert: dbErr !== null && dbErr > 0 },
-                    { label: "Checkpoint errors", value: cpErr !== null ? cpErr.toLocaleString() : "—", alert: cpErr !== null && cpErr > 0 }
-                ];
-            }
-        },
-        runtime: {
-            kpis: function (samples) {
-                var heap = latestVal(samples, "heap_alloc");
-                var nextGc = latestVal(samples, "next_gc");
-                var sys = latestVal(samples, "sys_bytes");
-                var rel = latestVal(samples, "heap_released");
-                var goroutines = latestVal(samples, "goroutines");
-                var cpus = latestVal(samples, "num_cpu");
-                var procs = latestVal(samples, "gomaxprocs");
-                var gc = latestVal(samples, "num_gc");
-                var totalAlloc = latestVal(samples, "total_alloc");
-                return [
-                    {
-                        label: "Heap Alloc",
-                        value: heap !== null ? formatBytes(heap) : "—",
-                        sub: nextGc !== null ? "Next GC " + formatBytes(nextGc) : "—"
-                    },
-                    {
-                        label: "Total OS Memory (Sys)",
-                        value: sys !== null ? formatBytes(sys) : "—",
-                        sub: rel !== null ? "Released " + formatBytes(rel) : "—"
-                    },
-                    {
-                        label: "Goroutines",
-                        value: goroutines !== null ? goroutines.toLocaleString() : "—",
-                        sub: cpus !== null && procs !== null ? cpus + " CPUs · GOMAXPROCS " + procs : "—"
-                    },
-                    {
-                        label: "GC Cycles",
-                        value: gc !== null ? gc.toLocaleString() : "—",
-                        sub: totalAlloc !== null ? "Total alloc " + formatBytes(totalAlloc) : "—"
-                    }
-                ];
-            },
-            charts: [
-                {
-                    id: "go-memory",
-                    title: "Go Memory",
-                    desc: "Heap allocated, heap released to OS, and total OS memory reserved",
-                    about: "Heap alloc measures bytes occupied by allocated heap objects. Heap released measures memory returned to the OS. Total sys measures bytes obtained from the OS by the Go runtime, including memory outside the heap.",
-                    kind: "bytes",
-                    series: [
-                        { key: "heap_alloc", label: "Heap alloc", mode: "gauge", color: "var(--chart-blue)" },
-                        { key: "heap_released", label: "Heap released", mode: "gauge", color: "var(--chart-green)" },
-                        { key: "sys_bytes", label: "Total sys", mode: "gauge", color: "var(--chart-slate)" }
-                    ]
-                },
-                {
-                    id: "go-goroutines",
-                    title: "Goroutines",
-                    desc: "Active Go goroutines in this rqlited process",
-                    about: "Each sample counts goroutines in the rqlited process, including goroutines waiting for work or I/O. A sustained increase while traffic stays steady may warrant investigation.",
-                    kind: "count",
-                    series: [
-                        { key: "goroutines", label: "Goroutines", mode: "gauge", color: "var(--chart-blue)" }
-                    ]
-                },
-                {
-                    id: "go-alloc-rate",
-                    title: "Memory Allocation Rate",
-                    desc: "Cumulative heap bytes allocated per second",
-                    about: "The increase in the Go runtime’s cumulative heap allocations measures bytes allocated per second. Freeing objects does not reduce this rate, so it can stay high even when heap usage is steady.",
-                    kind: "bytesRate",
-                    series: [
-                        { key: "total_alloc", label: "Alloc rate", mode: "rate", color: "var(--chart-green)" }
-                    ]
-                },
-                {
-                    id: "go-heap-objects",
-                    title: "Live Heap Objects",
-                    desc: "Number of live allocated objects on the Go heap",
-                    about: "Each sample counts allocated objects on the Go heap, including unreachable objects the garbage collector has yet to free. The count can fall after a garbage collection cycle.",
-                    kind: "count",
-                    series: [
-                        { key: "heap_objects", label: "Heap objects", mode: "gauge", color: "var(--chart-amber)" }
-                    ]
-                }
-            ],
-            counters: function (samples) {
-                var totalAlloc = latestVal(samples, "total_alloc");
-                var stackInuse = latestVal(samples, "stack_inuse");
-                var released = latestVal(samples, "heap_released");
-                var nextGc = latestVal(samples, "next_gc");
-                return [
-                    { label: "Total allocated", value: totalAlloc !== null ? formatBytes(totalAlloc) : "—", alert: false },
-                    { label: "Stack in-use", value: stackInuse !== null ? formatBytes(stackInuse) : "—", alert: false },
-                    { label: "Heap released", value: released !== null ? formatBytes(released) : "—", alert: false },
-                    { label: "Next GC target", value: nextGc !== null ? formatBytes(nextGc) : "—", alert: false }
-                ];
-            }
-        }
-    };
+    var groups;
+
+    function visible(def) {
+        return !def.cdc || state.meta.cdcEnabled;
+    }
+
+    // Load the embedded layout once, on the first visit to Monitoring.
+    async function loadDashboard(signal) {
+        var resp = await fetch("/console/static/monitoring.json", { signal: signal });
+        if (!resp.ok) throw new Error("HTTP " + resp.status + " loading monitoring.json");
+        var layout = await resp.json();
+        var colors = ["blue", "green", "amber", "slate", "sky", "red"];
+        Object.values(layout).forEach(function (group) {
+            group.charts.forEach(function (chart) {
+                var rate = chart.kind === "rate" || chart.kind === "bytesRate";
+                chart.series.forEach(function (series, i) {
+                    series.mode = rate ? "rate" : "gauge";
+                    series.color = "var(--chart-" + colors[i % colors.length] + ")";
+                });
+            });
+        });
+        groups = layout;
+        loadPrefs();
+    }
 
     var state = {
         group: "rqlite",
@@ -716,6 +397,7 @@
         lastTimestamp: "",
         meta: {
             nodeId: "",
+            cdcEnabled: false,
             startTime: "",
             serverTimeStr: "",
             serverTime: NaN,
@@ -734,7 +416,7 @@
         try {
             var raw = JSON.parse(localStorage.getItem(PREFS_KEY));
             if (raw && typeof raw === "object") {
-                if (Object.hasOwn(GROUPS, raw.group)) state.group = raw.group;
+                if (Object.hasOwn(groups, raw.group)) state.group = raw.group;
                 if (raw.range) rangeSelect.value = raw.range;
             }
         } catch (_) { /* ignore */ }
@@ -757,7 +439,7 @@
 
         closeChartMenu(false);
         var frag = document.createDocumentFragment();
-        gridCards = GROUPS[state.group].charts.map(function (def) {
+        gridCards = groups[state.group].charts.filter(visible).map(function (def) {
             var el = document.createElement("div");
             frag.appendChild(el);
             return createChartCard(el, def);
@@ -1056,7 +738,7 @@
         var computed = [];
         chartDef.series.forEach(function (s, i) {
             // Calculate rates before slicing so the first visible sample has a baseline.
-            var points = computeSeries(samples, s.key, s.mode, maxGapMs).slice(start);
+            var points = computeSeries(samples, s, s.mode, maxGapMs).slice(start);
             var visible = !hiddenSeries.has(s);
             if (visible) computed.push({ def: s, points: points });
 
@@ -1361,26 +1043,33 @@
 
     function render() {
         updateHeaderStatus();
-        var groupDef = GROUPS[state.group] || GROUPS.rqlite;
+        if (!groups) return;
+        var group = groups[state.group];
+        var latest = state.samples[state.samples.length - 1];
+        var values = latest ? latest.values : {};
 
-        // KPI strip
-        var kpis = groupDef.kpis(state.samples, state.meta);
-        kpisEl.innerHTML = kpis.map(function (k) {
+        kpisEl.innerHTML = group.cards.map(function (card) {
+            var value = formatReading(reading(values, card), card.kind);
+            var sub = card.sub.replace(/\{([^}]+)\}/g, function (_, ref) {
+                return formatReading(metricValue(values, ref), card.subKind);
+            });
             return '<div class="mon-kpi">' +
-                '<div class="mon-kpi-label">' + escapeHTML(k.label) + '</div>' +
-                '<div class="mon-kpi-value">' + escapeHTML(k.value) + '</div>' +
-                '<div class="mon-kpi-sub">' + escapeHTML(k.sub) + '</div>' +
+                '<div class="mon-kpi-label">' + escapeHTML(card.label) + '</div>' +
+                '<div class="mon-kpi-value">' + escapeHTML(value) + '</div>' +
+                '<div class="mon-kpi-sub">' + escapeHTML(sub) + '</div>' +
                 '</div>';
         }).join("");
 
         renderCharts();
 
-        // Secondary counters strip
-        var counters = groupDef.counters(state.samples);
-        countersEl.innerHTML = counters.map(function (c) {
-            return '<div class="mon-counter' + (c.alert ? ' is-alert' : '') + '">' +
-                '<span class="mon-counter-label">' + escapeHTML(c.label) + '</span>' +
-                '<span class="mon-counter-val">' + escapeHTML(String(c.value)) + '</span>' +
+        var counters = group.counters.filter(visible);
+        countersEl.hidden = counters.length === 0;
+        countersEl.innerHTML = counters.map(function (counter) {
+            var value = reading(values, counter);
+            var alert = counter.alert && value > 0;
+            return '<div class="mon-counter' + (alert ? ' is-alert' : '') + '">' +
+                '<span class="mon-counter-label">' + escapeHTML(counter.label) + '</span>' +
+                '<span class="mon-counter-val">' + escapeHTML(formatReading(value, counter.kind)) + '</span>' +
                 '</div>';
         }).join("");
     }
@@ -1402,12 +1091,12 @@
         }
     }
 
-    function fetchSamples(since, signal) {
+    async function fetchSamples(since, signal) {
+        if (!groups) await loadDashboard(signal);
         var url = buildSamplesUrl(since);
-        return fetch(url, { signal: signal }).then(function (resp) {
-            if (!resp.ok) throw new Error("HTTP " + resp.status + " from " + url);
-            return resp.json();
-        });
+        var resp = await fetch(url, { signal: signal });
+        if (!resp.ok) throw new Error("HTTP " + resp.status + " from " + url);
+        return resp.json();
     }
 
     function poll(force) {
@@ -1440,6 +1129,7 @@
             });
         }).then(function (result) {
             var parsed = result.parsed;
+            var cdcChanged = state.meta.cdcEnabled !== parsed.meta.cdcEnabled;
             var hadError = state.hasError;
             var prevLoaded = state.loadedOnce;
             var prevNodeId = state.meta.nodeId;
@@ -1452,6 +1142,7 @@
             } else {
                 state.meta = {
                     nodeId: parsed.meta.nodeId || state.meta.nodeId,
+                    cdcEnabled: parsed.meta.cdcEnabled,
                     startTime: parsed.meta.startTime,
                     serverTimeStr: parsed.meta.serverTimeStr,
                     serverTime: parsed.meta.serverTime,
@@ -1459,6 +1150,10 @@
                     collectionInterval: parsed.meta.collectionInterval || state.meta.collectionInterval,
                     collectionIntervalMs: parsed.meta.collectionIntervalMs || state.meta.collectionIntervalMs
                 };
+            }
+            if (cdcChanged && state.group === "rqlite") {
+                if (chartDialog.open) chartDialog.close();
+                setupChartGroup();
             }
             // After rollback, the buffer can still contain pre-rollback samples
             // ahead of the server clock. Reconcile until the clock catches up.
@@ -1474,7 +1169,7 @@
             state.hasError = false;
             errorEl.hidden = true;
             if (section.classList.contains("active")) {
-                var changed = result.full || parsed.samples.length > 0 || state.samples.length !== prevCount || !prevLoaded ||
+                var changed = cdcChanged || result.full || parsed.samples.length > 0 || state.samples.length !== prevCount || !prevLoaded ||
                     state.meta.nodeId !== prevNodeId || state.meta.collectionInterval !== prevInterval;
                 if (changed) {
                     render();
@@ -1484,7 +1179,7 @@
             }
         }).catch(function (err) {
             state.hasError = true;
-            errorEl.textContent = "Unable to load /metrics/samples: " +
+            errorEl.textContent = "Unable to load monitoring data: " +
                 (err.name === "AbortError" ? "request timed out" : err.message);
             errorEl.hidden = false;
             if (section.classList.contains("active")) updateHeaderStatus();
@@ -1516,7 +1211,7 @@
     subtabs.forEach(function (btn) {
         btn.addEventListener("click", function () {
             var next = btn.getAttribute("data-mon-group");
-            if (!GROUPS[next] || next === state.group) return;
+            if (!groups || !groups[next] || next === state.group) return;
             state.group = next;
             setupChartGroup();
             savePrefs();
@@ -1556,6 +1251,5 @@
     document.addEventListener("rqlite:tab-change", visibilityChanged);
     document.addEventListener("visibilitychange", visibilityChanged);
 
-    loadPrefs();
     visibilityChanged();
 })(typeof window !== "undefined" ? window : this);

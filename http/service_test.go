@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/rqlite/rqlite/v10/auth"
+	_ "github.com/rqlite/rqlite/v10/cdc" // Register CDC metrics for the console metadata test.
 	cluster "github.com/rqlite/rqlite/v10/cluster/proto"
 	command "github.com/rqlite/rqlite/v10/command/proto"
 	"github.com/rqlite/rqlite/v10/db"
@@ -1412,6 +1413,7 @@ func TestMetricsSamples(t *testing.T) {
 		}
 		s := New("", nil, nil, nil, nil)
 		s.MetricsSampler = sampler
+		s.CDCEnabled = true
 
 		if got := fetchSamples(t, s, ""); len(got) != 0 {
 			t.Fatal("expected an empty array before sampling starts")
@@ -1478,11 +1480,14 @@ func TestMetricsSamples(t *testing.T) {
 // splitting dotted names or waiting for every source to become available.
 func TestMetricsMetadata(t *testing.T) {
 	// The sampler hasn't run, so a response derived from live samples would be empty.
-	unregister, err := metrics.RegisterSource(store.New(&store.Config{}, nil).RaftMetrics())
-	if err != nil {
-		t.Fatal(err)
+	st := store.New(&store.Config{}, nil)
+	for _, src := range []metrics.Source{st.RaftMetrics(), st.FileMetrics()} {
+		unregister, err := metrics.RegisterSource(src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(unregister)
 	}
-	t.Cleanup(unregister)
 	sampler, err := metrics.NewSampler(metrics.Config{})
 	if err != nil {
 		t.Fatal(err)
@@ -1512,21 +1517,74 @@ func TestMetricsMetadata(t *testing.T) {
 		}
 	}
 
-	// The console's Monitoring tab lists every reading it uses. A reading
-	// that is renamed or changes type would otherwise just show no data.
-	js, err := console.Assets.ReadFile("static/js/monitoring.js")
+	// Check every card, chart and footer against the node's actual metric definitions.
+	data, err := console.Assets.ReadFile("static/monitoring.json")
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, table, _ := strings.Cut(string(js), "var FIELDS = ")
-	table, _, _ = strings.Cut(table, ";")
-	var fields [][4]string // key, namespace, name, type
-	if err := json.Unmarshal([]byte(table), &fields); err != nil || len(fields) == 0 {
-		t.Fatalf("failed to read the console's metric fields: %v", err)
+	type reading struct {
+		Metric  string
+		Sum     []string
+		Kind    string
+		Sub     string
+		SubKind string
 	}
-	for _, f := range fields {
-		if got := defs[f[1]][f[2]]["type"]; got != f[3] {
-			t.Errorf("console reads %s.%s as type %q, node defines it as %q", f[1], f[2], f[3], got)
+	var layout map[string]struct {
+		Cards  []reading
+		Charts []struct {
+			Kind   string
+			Series []reading
+		}
+		Counters []reading
+	}
+	if err := json.Unmarshal(data, &layout); err != nil {
+		t.Fatal(err)
+	}
+	units := map[string]string{
+		"": metrics.Count, "info": metrics.Count, "count": metrics.Count, "rate": metrics.Count,
+		"bytes": metrics.Bytes, "bytesRate": metrics.Bytes, "ms": "ms", "us": "us",
+	}
+	check := func(ref, kind string) {
+		namespace, name, _ := strings.Cut(ref, "/")
+		d := defs[namespace][name]
+		if d == nil {
+			t.Errorf("dashboard references unknown metric %q", ref)
+			return
+		}
+		unit, ok := units[kind]
+		if !ok {
+			t.Errorf("unknown dashboard format %q for %s", kind, ref)
+		} else if d["unit"] != unit {
+			t.Errorf("dashboard expects unit %q for %s, got %q", unit, ref, d["unit"])
+		}
+		if (kind == "info") != (d["type"] == string(metrics.Info)) {
+			t.Errorf("dashboard format %q does not match %s type %q", kind, ref, d["type"])
+		}
+		// Raft's applied index is a gauge that advances as entries are applied.
+		if (kind == "rate" || kind == "bytesRate") && ref != "raft/applied_index" && d["type"] != string(metrics.Counter) {
+			t.Errorf("expected a counter for the rate of %s, got %s", ref, d["type"])
+		}
+	}
+	sub := regexp.MustCompile(`\{([^}]+)\}`)
+	checkReading := func(r reading, kind string) {
+		if len(r.Sum) == 0 {
+			check(r.Metric, kind)
+		}
+		for _, ref := range r.Sum {
+			check(ref, kind)
+		}
+		for _, match := range sub.FindAllStringSubmatch(r.Sub, -1) {
+			check(match[1], r.SubKind)
+		}
+	}
+	for _, group := range layout {
+		for _, chart := range group.Charts {
+			for _, series := range chart.Series {
+				checkReading(series, chart.Kind)
+			}
+		}
+		for _, r := range append(group.Cards, group.Counters...) {
+			checkReading(r, r.Kind)
 		}
 	}
 }
@@ -2119,6 +2177,7 @@ func Test_UIStaticAssets(t *testing.T) {
 		"/console/static/js/cluster.js",
 		"/console/static/js/monitoring-export.js",
 		"/console/static/js/monitoring.js",
+		"/console/static/monitoring.json",
 	} {
 		resp, err := client.Get(host + asset)
 		if err != nil {
@@ -4509,17 +4568,18 @@ func fetchSamples(t *testing.T, s *Service, query string) []metrics.Sample {
 		t.Fatal("expected indented samples")
 	}
 	var resp struct {
-		ID       string           `json:"id"`
-		Start    time.Time        `json:"start_time"`
-		Time     time.Time        `json:"time"`
-		Interval string           `json:"collection_interval"`
-		Values   []metrics.Sample `json:"values"`
+		ID         string           `json:"id"`
+		Start      time.Time        `json:"start_time"`
+		Time       time.Time        `json:"time"`
+		Interval   string           `json:"collection_interval"`
+		CDCEnabled bool             `json:"cdc_enabled"`
+		Values     []metrics.Sample `json:"values"`
 	}
 	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
 		t.Fatal(err)
 	}
 	if !resp.Start.Equal(s.start) || resp.ID != s.MetricsSampler.NodeID() || resp.Interval != s.MetricsSampler.Interval().String() ||
-		!resp.Time.Equal(time.Now()) || resp.Values == nil {
+		resp.CDCEnabled != s.CDCEnabled || !resp.Time.Equal(time.Now()) || resp.Values == nil {
 		t.Fatalf("unexpected samples response: %s", w.Body)
 	}
 	return resp.Values

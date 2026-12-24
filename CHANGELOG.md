@@ -1,4 +1,8 @@
 ## v10.11.0 (unreleased)
+This release significantly improves [observability in rqlite](https://rqlite.io/docs/guides/monitoring-rqlite/). Open the new **Monitoring** tab in any node's web console to see how request load, Raft performance, and memory usage have changed on that node over the last 30 minutes. No additional configuration is required.
+
+For long-term monitoring and alerting, rqlite now supports **OTLP metrics export**. You can configure each node to send metrics to an OpenTelemetry Collector and monitor the entire cluster using your existing monitoring system.
+
 ### New features
 - [PR #3165](https://github.com/rqlite/rqlite/pull/3165): Expose database optimization via HTTP API.
 - [PR #3153](https://github.com/rqlite/rqlite/pull/3153): Add new Monitoring tab to the web console.
@@ -30,6 +34,7 @@
 - [PR #3195](https://github.com/rqlite/rqlite/pull/3195): Move `otlp` package into `metrics` package.
 - [PR #3196](https://github.com/rqlite/rqlite/pull/3196): Honor `-otlp-insecure` when the environment supplies TLS certificates.
 - [PR #3198](https://github.com/rqlite/rqlite/pull/3198): Add _new_ pill to Monitoring tab.
+- [PR #3199](https://github.com/rqlite/rqlite/pull/3199): Curate metrics on console monitoring tab.
 
 ## v10.10.2 (December 15th 2026)
 This release removes another potential source of non-determinism across a cluster, due to the previously asynchronous nature of automatic `ANALYZE`. The `ANALYZE` operation is now sent through the Raft log, with a specific set of tables analyzed each time. Previously certain, very specific, SQL statements (`INSERT` with a sub-`SELECT` and no `ORDER BY`) **could** have resulted in different rows on each node.

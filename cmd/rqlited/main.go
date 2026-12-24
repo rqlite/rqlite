@@ -217,6 +217,10 @@ func main() {
 	if err != nil {
 		log.Fatalf("failed to register Raft metrics: %s", err)
 	}
+	unregisterFiles, err := metrics.RegisterSource(str.FileMetrics())
+	if err != nil {
+		log.Fatalf("failed to register store file metrics: %s", err)
+	}
 	sampler, err := metrics.NewSampler(metrics.Config{
 		NodeID: cfg.NodeID,
 		Dir:    filepath.Join(cfg.DataPath, "metrics"),
@@ -337,8 +341,9 @@ func main() {
 		log.Printf("failed to close mux during shutdown: %s", err.Error())
 	}
 
-	// Let any in-flight Raft metrics read finish before closing the store.
+	// Let the sampler finish reading from the store before closing it.
 	<-samplerDone
+	unregisterFiles()
 	unregisterRaft()
 
 	// Shutdown the store.
@@ -542,6 +547,7 @@ func startHTTPService(cfg *Config, str *store.Store, cltr *cluster.Client, credS
 	}
 	s := httpd.New(cfg.HTTPAddr, str, cltr, pxy, cs)
 	s.MetricsSampler = sampler
+	s.CDCEnabled = cfg.CDCConfig != ""
 
 	s.CACertFile = cfg.HTTPx509CACert
 	s.CertFile = cfg.HTTPx509Cert
