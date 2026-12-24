@@ -1417,8 +1417,8 @@ func (s *Store) Stats() (map[string]any, error) {
 	return status, nil
 }
 
-// FileMetrics reports the total size of the data directory and the individual
-// SQLite, WAL, and Raft log file sizes in bytes. Reads before Open return ErrNotOpen.
+// FileMetrics reports the data directory size in bytes even before Open completes.
+// Once the store is open it also reports the SQLite, WAL, and Raft log file sizes.
 func (s *Store) FileMetrics() metrics.Source {
 	const (
 		dir      = "dir_size"
@@ -1435,8 +1435,14 @@ func (s *Store) FileMetrics() metrics.Source {
 			{Name: raftLog, Type: metrics.Gauge, Unit: metrics.Bytes, Description: "Current size of the Raft log BoltDB file on disk, including reusable space."},
 		},
 		Read: func() (map[string]any, error) {
+			values := make(map[string]any, 4)
+			// An unreadable subdirectory should only leave a gap in the total.
+			size, err := fsutil.DirSize(s.raftDir)
+			if err == nil {
+				values[dir] = size
+			}
 			if !s.open.Is() {
-				return nil, ErrNotOpen
+				return values, err
 			}
 			dbSize, err := s.db.FileSize()
 			if err != nil {
@@ -1450,11 +1456,9 @@ func (s *Store) FileMetrics() metrics.Source {
 			if err != nil {
 				return nil, err
 			}
-			values := map[string]any{database: dbSize, wal: walSize, raftLog: logSize}
-			// An unreadable subdirectory should only leave a gap in the total.
-			if size, err := fsutil.DirSize(s.raftDir); err == nil {
-				values[dir] = size
-			}
+			values[database] = dbSize
+			values[wal] = walSize
+			values[raftLog] = logSize
 			return values, nil
 		},
 	}

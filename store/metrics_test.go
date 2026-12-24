@@ -45,15 +45,33 @@ func Test_DataDirectorySize(t *testing.T) {
 	}
 }
 
+// Test_FileMetricsBeforeOpen checks that the first sample can report the size
+// of an existing data directory before the individual file gauges are available.
+func Test_FileMetricsBeforeOpen(t *testing.T) {
+	dir := t.TempDir()
+	data := []byte("existing data")
+	if err := os.WriteFile(filepath.Join(dir, "file"), data, 0644); err != nil {
+		t.Fatal(err)
+	}
+	s := New(&Config{Dir: dir}, nil)
+	values, err := s.FileMetrics().Read()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, expected := values["dir_size"], int64(len(data)); got != expected {
+		t.Fatalf("expected data directory size %d bytes before Open, got %v", expected, got)
+	}
+	if len(values) != 1 {
+		t.Fatalf("expected only the data directory size before Open, got %v", values)
+	}
+}
+
 // Test_FileMetrics checks that the database, WAL, and Raft log gauges match
 // the files on disk and that a write increases the reported WAL size.
 func Test_FileMetrics(t *testing.T) {
 	s, ln := mustNewStore(t)
 	defer ln.Close()
 	src := s.FileMetrics()
-	if _, err := src.Read(); err != ErrNotOpen {
-		t.Fatalf("expected ErrNotOpen before opening the store, got %v", err)
-	}
 	if err := s.Open(); err != nil {
 		t.Fatal(err)
 	}
