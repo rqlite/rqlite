@@ -2,12 +2,16 @@ package otlp
 
 import (
 	"context"
+	"crypto/x509/pkix"
 	"net"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/rqlite/rqlite/v10/internal/rtls"
 	"github.com/rqlite/rqlite/v10/metrics"
 	collectormetricspb "go.opentelemetry.io/proto/otlp/collector/metrics/v1"
 	"google.golang.org/grpc"
@@ -83,6 +87,41 @@ func Test_ServiceReportsMetrics(t *testing.T) {
 		t.Fatalf("expected service to report not running, got %v (err=%v)", stats, err)
 	}
 	srv.Stop() // Stopping a stopped service must be a no-op.
+}
+
+// Test_ServiceInsecureOverridesEnv verifies that -otlp-insecure takes
+// precedence over OpenTelemetry TLS environment variables.
+func Test_ServiceInsecureOverridesEnv(t *testing.T) {
+	cert, _, err := rtls.GenerateCACert(pkix.Name{CommonName: "rqlite.test"}, time.Hour, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certFile := filepath.Join(t.TempDir(), "ca.pem")
+	if err := os.WriteFile(certFile, cert, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, name := range []string{"OTEL_EXPORTER_OTLP_CERTIFICATE", "OTEL_EXPORTER_OTLP_METRICS_CERTIFICATE"} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv(name, certFile)
+			fc, addr := startFakeCollector(t)
+			srv := NewService(Config{Endpoint: addr, Interval: time.Hour, Insecure: true})
+			if err := srv.Start(); err != nil {
+				t.Fatal(err)
+			}
+			defer srv.Stop()
+
+			// Start connects lazily, so force an export to verify the transport.
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			if err := srv.mp.ForceFlush(ctx); err != nil {
+				t.Fatalf("plaintext export failed with %s set: %v", name, err)
+			}
+			if got := len(fc.requests()); got != 1 {
+				t.Fatalf("plaintext Collector received %d exports, expected 1", got)
+			}
+		})
+	}
 }
 
 func Test_ServiceExportRecovery(t *testing.T) {

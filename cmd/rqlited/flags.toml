@@ -721,7 +721,7 @@ section = "Observability and profiling"
 type = "bool"
 short_help = "Use plaintext gRPC without TLS for the OpenTelemetry Collector"
 long_help = """
-Use this when the Collector accepts plaintext gRPC, for example on <code>localhost:4317</code>. This disables encryption and cannot be combined with OTLP TLS options.
+Use this when the Collector accepts plaintext gRPC, for example on <code>localhost:4317</code>. This flag disables encryption and overrides TLS settings from OpenTelemetry environment variables, including <code>OTEL_EXPORTER_OTLP_CERTIFICATE</code> and <code>OTEL_EXPORTER_OTLP_METRICS_CERTIFICATE</code>. You cannot combine it with OTLP TLS command-line flags.
 """
 default = false
 
