@@ -12,7 +12,7 @@ import (
 )
 
 // scopeName is the instrumentation scope for all metrics produced by the Bridge.
-const scopeName = "github.com/rqlite/rqlite/v10/otlp"
+const scopeName = "github.com/rqlite/rqlite/v10/metrics/otlp"
 
 // Bridge converts registered rqlite metrics to the OpenTelemetry metrics data model.
 // It implements the go.opentelemetry.io/otel/sdk/metric Producer interface,

@@ -33,7 +33,7 @@ import (
 	"github.com/rqlite/rqlite/v10/internal/rarchive"
 	"github.com/rqlite/rqlite/v10/internal/rtls"
 	"github.com/rqlite/rqlite/v10/metrics"
-	"github.com/rqlite/rqlite/v10/otlp"
+	"github.com/rqlite/rqlite/v10/metrics/otlp"
 	"github.com/rqlite/rqlite/v10/proxy"
 	"github.com/rqlite/rqlite/v10/store"
 	"github.com/rqlite/rqlite/v10/tcp"
