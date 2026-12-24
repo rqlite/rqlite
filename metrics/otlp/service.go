@@ -19,7 +19,9 @@ import (
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	"go.opentelemetry.io/otel/sdk/resource"
 	semconv "go.opentelemetry.io/otel/semconv/v1.43.0"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/credentials/insecure"
 )
 
 // stopTimeout bounds the final export of metrics performed when the Service
@@ -97,7 +99,11 @@ func (s *Service) Start() error {
 		otlpmetricgrpc.WithRetry(otlpmetricgrpc.RetryConfig{Enabled: false}),
 	}
 	if s.cfg.Insecure {
-		opts = append(opts, otlpmetricgrpc.WithInsecure())
+		// Ensure -otlp-insecure forces a plaintext connection even when
+		// OpenTelemetry environment variables specify TLS certificates.
+		opts = append(opts, otlpmetricgrpc.WithDialOption(
+			grpc.WithTransportCredentials(insecure.NewCredentials()),
+		))
 	} else {
 		tlsCfg, err := s.cfg.TLSConfig()
 		if err != nil {

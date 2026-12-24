@@ -130,7 +130,16 @@ Writes are stored in the Raft log exactly as received. Each statement carries th
 - In Go test files (`*_test.go`), place unexported helper functions at the end of the file, after all tests
 - Name test helpers that must succeed using the `mustXXX` convention, as in `mustRegisterTestSource`
 - Write function comments for callers. Describe what the function does and what it guarantees. Leave details of when a particular caller invokes it at the call site
-- Give each test a two- or three-line GoDoc comment naming the behavior under test and the expected outcome
+- Give every test a short GoDoc comment explaining the behavior being verified. State the relevant conditions and the expected outcome. A reader should understand the purpose of the test without reading its implementation.
+- Describe the behavior in plain English. Omit test setup, implementation mechanics, and incidental details unless they are essential to understanding the test.
+- Prefer concise comments, typically two or three lines. Do not add words simply to meet a line count.
+
+  ```go
+  // Test_ServiceInsecureOverridesEnv verifies that -otlp-insecure takes
+  // precedence over OpenTelemetry TLS environment variables.
+  ```
+
 - Use inline comments to explain the intent of the nearby code or a non-obvious constraint. In tests, make clear what an assertion verifies without assuming the reader knows the implementation
+- Before finishing a change, reread each new or modified comment from the perspective of someone unfamiliar with the code. Check that it explains the intended behavior accurately and independently of the surrounding implementation.
 - Prefer standard library packages over third-party dependencies
 - If using a third-party package, explain why it's necessary
