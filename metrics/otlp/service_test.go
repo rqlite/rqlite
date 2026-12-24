@@ -15,37 +15,6 @@ import (
 	"google.golang.org/grpc/status"
 )
 
-// fakeCollector is an in-process OTLP gRPC metrics collector.
-type fakeCollector struct {
-	collectormetricspb.UnimplementedMetricsServiceServer
-
-	mu   sync.Mutex
-	reqs []*collectormetricspb.ExportMetricsServiceRequest
-	err  error
-}
-
-func (f *fakeCollector) Export(ctx context.Context, req *collectormetricspb.ExportMetricsServiceRequest) (*collectormetricspb.ExportMetricsServiceResponse, error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.reqs = append(f.reqs, req)
-	if f.err != nil {
-		return nil, f.err
-	}
-	return &collectormetricspb.ExportMetricsServiceResponse{}, nil
-}
-
-func (f *fakeCollector) setError(err error) {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	f.err = err
-}
-
-func (f *fakeCollector) requests() []*collectormetricspb.ExportMetricsServiceRequest {
-	f.mu.Lock()
-	defer f.mu.Unlock()
-	return append([]*collectormetricspb.ExportMetricsServiceRequest(nil), f.reqs...)
-}
-
 func Test_ServiceReportsMetrics(t *testing.T) {
 	m, name := newTestMap()
 	m.Counter("payload", metrics.Bytes, "Bytes sent.").Add(10)
@@ -194,6 +163,37 @@ func Test_ServiceStartInvalidConfig(t *testing.T) {
 	if err := srv.Start(); err == nil {
 		t.Fatalf("expected error starting service with invalid config")
 	}
+}
+
+// fakeCollector is an in-process OTLP gRPC metrics collector.
+type fakeCollector struct {
+	collectormetricspb.UnimplementedMetricsServiceServer
+
+	mu   sync.Mutex
+	reqs []*collectormetricspb.ExportMetricsServiceRequest
+	err  error
+}
+
+func (f *fakeCollector) Export(ctx context.Context, req *collectormetricspb.ExportMetricsServiceRequest) (*collectormetricspb.ExportMetricsServiceResponse, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.reqs = append(f.reqs, req)
+	if f.err != nil {
+		return nil, f.err
+	}
+	return &collectormetricspb.ExportMetricsServiceResponse{}, nil
+}
+
+func (f *fakeCollector) setError(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.err = err
+}
+
+func (f *fakeCollector) requests() []*collectormetricspb.ExportMetricsServiceRequest {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]*collectormetricspb.ExportMetricsServiceRequest(nil), f.reqs...)
 }
 
 // startFakeCollector starts an OTLP gRPC metrics collector on a random
