@@ -22,9 +22,10 @@ import (
 	"github.com/rqlite/rqlite/v10/internal/rsync"
 )
 
-// TestSamplerConfig checks sampling defaults and rejects invalid limits.
+// TestSamplerConfig checks that NewSampler preserves the node ID, applies
+// defaults to zero-valued settings, and rejects a negative sampling interval,
+// capacity, or maximum sample age.
 func TestSamplerConfig(t *testing.T) {
-	// Negative limits are invalid, but zero selects the defaults.
 	for _, cfg := range []Config{{Interval: -1}, {Capacity: -1}, {MaxAge: -1}} {
 		if _, err := NewSampler(cfg); err == nil {
 			t.Errorf("accepted invalid config %+v", cfg)
@@ -84,8 +85,9 @@ func TestSamplerRegisteredMetrics(t *testing.T) {
 	}
 }
 
-// TestSamplerCollection checks the sampling schedule, recovery from a
-// failed read, and expiry after collection stops.
+// TestSamplerCollection checks that sampling starts immediately and repeats
+// at the configured interval. It verifies that a failed read affects only
+// that source for one pass and that samples expire after collection stops.
 func TestSamplerCollection(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		// Fail only the second read so the next pass can demonstrate recovery.
@@ -105,7 +107,7 @@ func TestSamplerCollection(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		registerTestSource(t, source)
+		mustRegisterTestSource(t, source)
 
 		// Run should record a sample at startup, before the first tick.
 		start := time.Now()
@@ -144,8 +146,9 @@ func TestSamplerCollection(t *testing.T) {
 	})
 }
 
-// TestSamplerBlockedSource checks that a slow read never overlaps another
-// pass and that cancellation lets the active pass finish.
+// TestSamplerBlockedSource checks that missed ticks and concurrent calls to
+// Run cannot start another pass while a source is blocked. Cancellation must
+// let the active pass finish and save its sample with the original start time.
 func TestSamplerBlockedSource(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		// Hold the second read open while the first sample remains available.
@@ -163,9 +166,9 @@ func TestSamplerBlockedSource(t *testing.T) {
 				return map[string]any{"pass": calls}, nil
 			},
 		}
-		registerTestSource(t, slow)
+		mustRegisterTestSource(t, slow)
 		cfg := Config{Dir: t.TempDir(), Interval: time.Second, Capacity: 1}
-		s := newPersistenceSampler(t, cfg)
+		s := mustNewPersistenceSampler(t, cfg)
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		done := make(chan error, 1)
@@ -192,7 +195,7 @@ func TestSamplerBlockedSource(t *testing.T) {
 			t.Errorf("in-progress pass did not finish with its start time: %+v", got)
 		}
 		// Both the ticker and cancellation were ready when the read finished.
-		if got := newPersistenceSampler(t, cfg).All(); !reflect.DeepEqual(got, s.All()) {
+		if got := mustNewPersistenceSampler(t, cfg).All(); !reflect.DeepEqual(got, s.All()) {
 			t.Errorf("did not persist the last pass on shutdown: %v", got)
 		}
 
@@ -203,11 +206,13 @@ func TestSamplerBlockedSource(t *testing.T) {
 	})
 }
 
+// TestSamplerPersistOnStop checks that the sampler creates no history file
+// while running and that a new sampler restores both samples after shutdown.
 func TestSamplerPersistOnStop(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		cfg := Config{Dir: t.TempDir()}
-		s := newPersistenceSampler(t, cfg)
-		stop := runPersistenceSampler(t, s)
+		s := mustNewPersistenceSampler(t, cfg)
+		stop := mustRunPersistenceSampler(t, s)
 		defer stop()
 
 		time.Sleep(s.Interval())
@@ -217,14 +222,15 @@ func TestSamplerPersistOnStop(t *testing.T) {
 		}
 
 		stop()
-		if got := newPersistenceSampler(t, cfg).All(); len(got) != 2 || !reflect.DeepEqual(got, s.All()) {
+		if got := mustNewPersistenceSampler(t, cfg).All(); len(got) != 2 || !reflect.DeepEqual(got, s.All()) {
 			t.Fatalf("did not restore both samples: %v", got)
 		}
 	})
 }
 
-// TestSamplerRestart checks that shutdown saves the full window, including
-// source errors and readings that would lose precision as floating point.
+// TestSamplerRestart checks that the retained samples survive a restart
+// after the ring wraps, preserving source errors and large integers exactly.
+// It also verifies that restore applies the new capacity and age limits.
 func TestSamplerRestart(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		cfg := Config{Dir: filepath.Join(t.TempDir(), "metrics"), NodeID: "node1", Capacity: 3}
@@ -252,9 +258,9 @@ func TestSamplerRestart(t *testing.T) {
 				}, nil
 			},
 		}
-		registerTestSource(t, src)
-		s := newPersistenceSampler(t, cfg)
-		stop := runPersistenceSampler(t, s)
+		mustRegisterTestSource(t, src)
+		s := mustNewPersistenceSampler(t, cfg)
+		stop := mustRunPersistenceSampler(t, s)
 		defer stop()
 
 		// Collect one more sample than fits in the ring before shutdown.
@@ -265,28 +271,31 @@ func TestSamplerRestart(t *testing.T) {
 		if calls != cfg.Capacity+1 || len(want) != cfg.Capacity {
 			t.Fatalf("expected a full ring after wraparound, got %d samples after %d passes", len(want), calls)
 		}
-		if got := newPersistenceSampler(t, cfg).All(); !reflect.DeepEqual(got, want) {
+		if got := mustNewPersistenceSampler(t, cfg).All(); !reflect.DeepEqual(got, want) {
 			t.Fatalf("restored %v, want %v", got, want)
 		}
 
 		// Apply the new sampler's limits, including the time spent offline.
 		cfg.Capacity = 1
-		if got := newPersistenceSampler(t, cfg).All(); !reflect.DeepEqual(got, want[2:]) {
+		if got := mustNewPersistenceSampler(t, cfg).All(); !reflect.DeepEqual(got, want[2:]) {
 			t.Fatalf("reduced capacity restored %v", got)
 		}
 		cfg.Capacity = 3
 		cfg.MaxAge = 2 * s.Interval()
 		time.Sleep(s.Interval())
-		if got := newPersistenceSampler(t, cfg).All(); !reflect.DeepEqual(got, want[1:]) {
+		if got := mustNewPersistenceSampler(t, cfg).All(); !reflect.DeepEqual(got, want[1:]) {
 			t.Fatalf("partial expiry restored %v", got)
 		}
 		time.Sleep(cfg.MaxAge)
-		if got := newPersistenceSampler(t, cfg).All(); len(got) != 0 {
+		if got := mustNewPersistenceSampler(t, cfg).All(); len(got) != 0 {
 			t.Fatalf("restored expired samples: %v", got)
 		}
 	})
 }
 
+// TestSamplerInvalidState checks that the sampler starts with an empty
+// history if the saved file is corrupt, uses an unsupported format version,
+// or belongs to another node.
 func TestSamplerInvalidState(t *testing.T) {
 	cfg := Config{Dir: t.TempDir(), NodeID: "node1"}
 	encode := func(version int, id string) []byte {
@@ -318,7 +327,7 @@ func TestSamplerInvalidState(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(cfg.Dir, stateFile), tc.data, 0600); err != nil {
 				t.Fatal(err)
 			}
-			s := newPersistenceSampler(t, cfg)
+			s := mustNewPersistenceSampler(t, cfg)
 			if got := s.All(); len(got) != 0 {
 				t.Fatalf("restored invalid history: %v", got)
 			}
@@ -330,7 +339,7 @@ func TestSamplerInvalidState(t *testing.T) {
 // complete file intact and no temporary file behind.
 func TestSamplerPersistFailure(t *testing.T) {
 	cfg := Config{Dir: t.TempDir(), Capacity: 1}
-	s := newPersistenceSampler(t, cfg)
+	s := mustNewPersistenceSampler(t, cfg)
 	s.buffer.add(s.collect())
 	if err := s.persist(); err != nil {
 		t.Fatal(err)
@@ -344,7 +353,7 @@ func TestSamplerPersistFailure(t *testing.T) {
 	if err := s.persist(); err == nil {
 		t.Fatal("persisted a channel")
 	}
-	if got := newPersistenceSampler(t, cfg).All(); !reflect.DeepEqual(got, want) {
+	if got := mustNewPersistenceSampler(t, cfg).All(); !reflect.DeepEqual(got, want) {
 		t.Fatalf("lost previous samples: %v", got)
 	}
 	files, err := os.ReadDir(cfg.Dir)
@@ -353,6 +362,9 @@ func TestSamplerPersistFailure(t *testing.T) {
 	}
 }
 
+// TestSamplerPersistenceRecovery checks that sampling starts even when
+// the history directory is unavailable. If storage recovers before shutdown,
+// the next sampler must restore the full window.
 func TestSamplerPersistenceRecovery(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		// A regular file prevents restoring history at startup.
@@ -360,8 +372,8 @@ func TestSamplerPersistenceRecovery(t *testing.T) {
 		if err := os.WriteFile(cfg.Dir, nil, 0600); err != nil {
 			t.Fatal(err)
 		}
-		s := newPersistenceSampler(t, cfg)
-		stop := runPersistenceSampler(t, s)
+		s := mustNewPersistenceSampler(t, cfg)
+		stop := mustRunPersistenceSampler(t, s)
 		defer stop()
 
 		synctest.Wait()
@@ -375,16 +387,16 @@ func TestSamplerPersistenceRecovery(t *testing.T) {
 		time.Sleep(s.Interval())
 		synctest.Wait()
 		stop()
-		if got := newPersistenceSampler(t, cfg).All(); len(got) != 2 || !reflect.DeepEqual(got, s.All()) {
+		if got := mustNewPersistenceSampler(t, cfg).All(); len(got) != 2 || !reflect.DeepEqual(got, s.All()) {
 			t.Fatalf("did not recover the full window: %v", got)
 		}
 	})
 }
 
-// TestSamplerConcurrentPersistence encodes HTTP responses while the sampler
-// replaces entries in the ring and saves the shared sample maps to disk.
+// TestSamplerConcurrentPersistence checks that readers can encode samples
+// as JSON while the sampler replaces entries in the ring and saves them to disk.
 func TestSamplerConcurrentPersistence(t *testing.T) {
-	s := newPersistenceSampler(t, Config{Dir: t.TempDir(), Capacity: 3})
+	s := mustNewPersistenceSampler(t, Config{Dir: t.TempDir(), Capacity: 3})
 	s.buffer.add(s.collect())
 	var wg sync.WaitGroup
 	wg.Go(func() {
@@ -405,10 +417,12 @@ func TestSamplerConcurrentPersistence(t *testing.T) {
 	wg.Wait()
 }
 
+// TestSamplerPersistenceDisabled checks that leaving Dir empty makes
+// persistence a no-op, even when the sampler has collected a sample.
 func TestSamplerPersistenceDisabled(t *testing.T) {
 	dir := t.TempDir()
 	t.Chdir(dir)
-	s := newPersistenceSampler(t, Config{})
+	s := mustNewPersistenceSampler(t, Config{})
 	s.buffer.add(s.collect())
 	if err := s.persist(); err != nil {
 		t.Fatal(err)
@@ -418,8 +432,10 @@ func TestSamplerPersistenceDisabled(t *testing.T) {
 	}
 }
 
+// BenchmarkSamplerPersist measures the time to save a full sample window
+// and reports the size of the compressed history file.
 func BenchmarkSamplerPersist(b *testing.B) {
-	s := newPersistenceSampler(b, Config{Dir: b.TempDir(), NodeID: "node1"})
+	s := mustNewPersistenceSampler(b, Config{Dir: b.TempDir(), NodeID: "node1"})
 	// Approximate a node's registered metrics with 15 namespaces of 15 fields.
 	now := time.Now().UTC()
 	for i := range DefaultCapacity {
@@ -446,7 +462,7 @@ func BenchmarkSamplerPersist(b *testing.B) {
 	b.ReportMetric(float64(size), "bytes/file")
 }
 
-func newPersistenceSampler(t testing.TB, cfg Config) *Sampler {
+func mustNewPersistenceSampler(t testing.TB, cfg Config) *Sampler {
 	t.Helper()
 	s, err := NewSampler(cfg)
 	if err != nil {
@@ -455,7 +471,7 @@ func newPersistenceSampler(t testing.TB, cfg Config) *Sampler {
 	return s
 }
 
-func runPersistenceSampler(t *testing.T, s *Sampler) func() {
+func mustRunPersistenceSampler(t *testing.T, s *Sampler) func() {
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan struct{})
