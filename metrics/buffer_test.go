@@ -7,9 +7,10 @@ import (
 	"time"
 )
 
-// TestBufferOrderAndLookup checks that lookups follow timestamp order even
-// when samples arrive out of order or replace an earlier reading.
-func TestBufferOrderAndLookup(t *testing.T) {
+// Test_BufferOrderAndLookup checks that the buffer keeps the newest samples
+// in timestamp order and replaces a sample with the same timestamp.
+// A lookup must return the latest sample at or before the requested time.
+func Test_BufferOrderAndLookup(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		buf := newBuffer(3, time.Minute)
 		start := time.Now().Add(-10 * time.Second)
@@ -21,7 +22,8 @@ func TestBufferOrderAndLookup(t *testing.T) {
 			t.Fatal("found a sample in empty buffer")
 		}
 
-		// The final write for second 2 must not displace seconds 3, 4 or 5.
+		// The buffer holds three samples. Adding an older sample last
+		// should leave the samples at seconds 3, 4, and 5 in place.
 		for _, sec := range []int{1, 3, 2, 5, 4, 2} {
 			buf.add(Sample{Timestamp: at(sec)})
 		}
@@ -41,12 +43,12 @@ func TestBufferOrderAndLookup(t *testing.T) {
 			t.Fatal("adding the same timestamp did not replace its value")
 		}
 
-		// A lookup between samples must never return a future reading.
+		// A query just before second 4 should still return the sample at second 3.
 		for _, tc := range []struct {
 			query    time.Time
 			expected int
 		}{
-			{at(2), 0}, // Evicted.
+			{at(2), 0}, // Zero means no retained sample is old enough.
 			{at(3), 3},
 			{at(4).Add(-time.Nanosecond), 3},
 			{at(4), 4},
@@ -64,7 +66,8 @@ func TestBufferOrderAndLookup(t *testing.T) {
 			}
 		}
 
-		// The caller's copy must survive slot reuse, and edits must stay local.
+		// Changing the returned slice must leave the buffer intact, and
+		// adding a sample to the buffer must leave the slice intact.
 		all[2] = Sample{}
 		buf.add(Sample{Timestamp: at(6)})
 		if s, ok := buf.atOrBefore(at(5)); !ok || !s.Timestamp.Equal(at(5)) {
@@ -76,8 +79,10 @@ func TestBufferOrderAndLookup(t *testing.T) {
 	})
 }
 
-// TestBufferExpiry checks the exact age cutoff on both reads and writes.
-func TestBufferExpiry(t *testing.T) {
+// Test_BufferExpiry checks that a sample remains available at the age limit
+// and disappears as soon as it exceeds that limit, even without new writes.
+// The buffer must also discard samples that have already expired on arrival.
+func Test_BufferExpiry(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		const age = time.Minute
 		buf := newBuffer(5, age)
@@ -90,7 +95,7 @@ func TestBufferExpiry(t *testing.T) {
 			t.Fatalf("at the age boundary: got %d samples, expected 2", got)
 		}
 
-		// With no new writes, the reads themselves must enforce the cutoff.
+		// Advance just past the cutoff without adding another sample.
 		time.Sleep(time.Nanosecond)
 		if _, ok := buf.atOrBefore(now.Add(-age)); ok {
 			t.Fatal("lookup returned expired sample")
@@ -109,9 +114,9 @@ func TestBufferExpiry(t *testing.T) {
 	})
 }
 
-// TestBufferConcurrentAccess checks that concurrent readers and writers
+// Test_BufferConcurrentAccess checks that concurrent readers and writers
 // leave the newest samples in timestamp order.
-func TestBufferConcurrentAccess(t *testing.T) {
+func Test_BufferConcurrentAccess(t *testing.T) {
 	const capacity = 10
 	buf := newBuffer(capacity, time.Hour)
 	start := time.Now().Add(-time.Minute)
@@ -128,8 +133,7 @@ func TestBufferConcurrentAccess(t *testing.T) {
 	}
 	wg.Wait()
 
-	// Only samples from goroutines assigned timestamps in the final 10 ms
-	// should survive, regardless of the order in which the goroutines ran.
+	// The ten latest timestamps should remain regardless of write order.
 	all := buf.all()
 	if len(all) != capacity {
 		t.Fatalf("got %d samples, expected %d", len(all), capacity)

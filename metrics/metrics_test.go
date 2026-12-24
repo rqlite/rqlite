@@ -13,10 +13,10 @@ import (
 	"time"
 )
 
-// TestDeclarations checks that counters and gauges register the expected
-// metadata and share their values with expvar. Reset must zero the values
-// and leave the original handles connected to expvar.
-func TestDeclarations(t *testing.T) {
+// Test_Declarations checks that the registry records each metric's type,
+// unit, and description and shares the metric with expvar. After Reset,
+// the values must be zero and expvar must still reflect subsequent updates.
+func Test_Declarations(t *testing.T) {
 	m := newTestMap()
 	counter := m.Counter("received", Bytes, "Bytes received.")
 	gauge := m.Gauge("pending", Count, "Pending requests.")
@@ -60,10 +60,10 @@ func TestDeclarations(t *testing.T) {
 	}
 }
 
-// TestRegisterSourceInvalid checks that RegisterSource rejects a missing
-// namespace or read function and a namespace already used by a metric map
-// or another source.
-func TestRegisterSourceInvalid(t *testing.T) {
+// Test_RegisterSourceInvalid checks that a source needs a namespace and a
+// read function. Registration must fail if a metric map or another source
+// already uses the namespace.
+func Test_RegisterSourceInvalid(t *testing.T) {
 	read := func() (map[string]any, error) { return nil, nil }
 	fields := []Definition{{Name: "count", Type: Counter}}
 	for _, src := range []Source{
@@ -79,10 +79,10 @@ func TestRegisterSourceInvalid(t *testing.T) {
 	}
 }
 
-// TestRegisterSource checks that an existing sampler picks up a new source
+// Test_RegisterSource checks that an existing sampler picks up a new source
 // and drops it after unregistration. Changes to the caller's field slice
 // must leave the registered definitions intact.
-func TestRegisterSource(t *testing.T) {
+func Test_RegisterSource(t *testing.T) {
 	s, err := NewSampler(Config{})
 	if err != nil {
 		t.Fatal(err)
@@ -95,6 +95,7 @@ func TestRegisterSource(t *testing.T) {
 		},
 	}
 	unregister := mustRegisterTestSource(t, src)
+	// Editing the original definition must leave the registered name intact.
 	src.Fields[0].Name = "changed"
 	expected := Definition{Namespace: "local", Name: "index", Type: Gauge}
 	if !slices.Contains(s.Definitions(), expected) {
@@ -112,13 +113,13 @@ func TestRegisterSource(t *testing.T) {
 	}
 }
 
-// TestCollect checks that Collect preserves large integer counters exactly
+// Test_Collect checks that Collect preserves large integer counters exactly
 // and passes infinite gauge values through to the caller.
-func TestCollect(t *testing.T) {
+func Test_Collect(t *testing.T) {
 	m := newTestMap()
 	const count int64 = 1<<53 + 1
 	m.Counter("reads", Count, "Reads.").Add(count)
-	// Filtering for JSON is the sampler's responsibility.
+	// Collect must preserve infinity even though JSON cannot represent it.
 	ratio := m.FloatGauge("ratio", Ratio, "Ratio.")
 	ratio.Set(math.Inf(1))
 	defer ratio.Set(0)
@@ -140,10 +141,10 @@ func TestCollect(t *testing.T) {
 	}
 }
 
-// TestCollectSources checks that Collect reports errors by namespace while
-// still reading a healthy source once and emitting only the declared fields
-// present in its response.
-func TestCollectSources(t *testing.T) {
+// Test_CollectSources checks that an error from one source is reported under
+// its namespace and leaves the other source's readings available. Collect
+// must read that source once and skip missing or undeclared fields.
+func Test_CollectSources(t *testing.T) {
 	mustRegisterTestSource(t, Source{
 		Namespace: "failed",
 		Fields:    []Definition{{Name: "count", Type: Counter}},
@@ -184,9 +185,9 @@ func TestCollectSources(t *testing.T) {
 	}
 }
 
-// TestDuration checks that Since and Set record durations as integer gauges
+// Test_Duration checks that Since and Set record durations as integer gauges
 // in the configured units, truncating fractional milliseconds and microseconds.
-func TestDuration(t *testing.T) {
+func Test_Duration(t *testing.T) {
 	m := newTestMap()
 	ms := m.Duration("coarse", time.Millisecond, "Coarse duration.")
 	us := m.Duration("fine", time.Microsecond, "Fine duration.")
@@ -212,9 +213,9 @@ func TestDuration(t *testing.T) {
 	}
 }
 
-// TestDuplicateMetric checks that declaring a gauge with the same name
+// Test_DuplicateMetric checks that declaring a gauge with the same name
 // as a counter in the same namespace causes a panic.
-func TestDuplicateMetric(t *testing.T) {
+func Test_DuplicateMetric(t *testing.T) {
 	m := newTestMap()
 	m.Counter("requests", Count, "Requests.")
 	defer func() {
@@ -225,13 +226,16 @@ func TestDuplicateMetric(t *testing.T) {
 	m.Gauge("requests", Count, "Requests.")
 }
 
-// Expvar names persist between repeated runs of a test in the same process.
 var testMapID atomic.Uint64
 
+// newTestMap uses a fresh namespace because expvar registrations survive
+// repeated test runs in the same process.
 func newTestMap() *Map {
 	return NewMap(fmt.Sprintf("test.metrics.%d", testMapID.Add(1)))
 }
 
+// mustRegisterTestSource registers src for the duration of the test.
+// Call the returned function to unregister it before test cleanup.
 func mustRegisterTestSource(t *testing.T, src Source) func() {
 	t.Helper()
 	unregister, err := RegisterSource(src)

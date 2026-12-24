@@ -125,8 +125,12 @@ Writes are stored in the Raft log exactly as received. Each statement carries th
 ## Code Style Guidelines
 
 - Always run `go fmt` on modified Go source files
+- Start every Go test function name with `Test_`, as in `Test_SamplerCollection`
 - In table-driven tests, suffix fields that specify an expected failure or error with `Exp`, as in `failExp bool` and `errExp error`
 - In Go test files (`*_test.go`), place unexported helper functions at the end of the file, after all tests
 - Name test helpers that must succeed using the `mustXXX` convention, as in `mustRegisterTestSource`
+- Write function comments for callers. Describe what the function does and what it guarantees. Leave details of when a particular caller invokes it at the call site
+- Give each test a two- or three-line GoDoc comment naming the behavior under test and the expected outcome
+- Use inline comments to explain the intent of the nearby code or a non-obvious constraint. In tests, make clear what an assertion verifies without assuming the reader knows the implementation
 - Prefer standard library packages over third-party dependencies
 - If using a third-party package, explain why it's necessary
