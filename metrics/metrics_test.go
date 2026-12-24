@@ -185,19 +185,16 @@ func Test_CollectSources(t *testing.T) {
 	}
 }
 
-// Test_Duration checks that Since and Set record durations as integer gauges
-// in the configured units, truncating fractional milliseconds and microseconds.
-func Test_Duration(t *testing.T) {
+// Test_DurationSet checks that Set records the same duration in whole
+// milliseconds or microseconds according to each gauge's declared unit.
+func Test_DurationSet(t *testing.T) {
 	m := newTestMap()
 	ms := m.Duration("coarse", time.Millisecond, "Coarse duration.")
 	us := m.Duration("fine", time.Microsecond, "Fine duration.")
-	synctest.Test(t, func(t *testing.T) {
-		start := time.Now()
-		const elapsed = 1234567 * time.Nanosecond
-		time.Sleep(elapsed)
-		ms.Since(start)
-		us.Set(elapsed)
-	})
+	const elapsed = 1_234_567 * time.Nanosecond
+	ms.Set(elapsed)
+	us.Set(elapsed)
+
 	got := make(map[string]int64)
 	Do(func(d Definition, v expvar.Var) {
 		if d.Namespace == m.namespace {
@@ -211,6 +208,22 @@ func Test_Duration(t *testing.T) {
 	if !maps.Equal(got, expected) {
 		t.Fatalf("duration values by unit: got %v, expected %v", got, expected)
 	}
+}
+
+// Test_DurationSince checks that Since records the time elapsed between
+// the supplied start time and the call to Since.
+func Test_DurationSince(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m := newTestMap()
+		d := m.Duration("elapsed", time.Millisecond, "Elapsed time.")
+		start := time.Now()
+		time.Sleep(5 * time.Millisecond)
+		d.Since(start)
+
+		if got := d.value.Value(); got != 5 {
+			t.Fatalf("Since recorded %d ms, expected 5 ms", got)
+		}
+	})
 }
 
 // Test_DuplicateMetric checks that declaring a gauge with the same name
