@@ -164,10 +164,8 @@ func TestSamplerBlockedSource(t *testing.T) {
 			},
 		}
 		registerTestSource(t, slow)
-		s, err := NewSampler(Config{Interval: time.Second, Capacity: 1})
-		if err != nil {
-			t.Fatal(err)
-		}
+		cfg := Config{Dir: t.TempDir(), Interval: time.Second, Capacity: 1}
+		s := newPersistenceSampler(t, cfg)
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
 		done := make(chan error, 1)
@@ -193,10 +191,33 @@ func TestSamplerBlockedSource(t *testing.T) {
 		if got := s.All(); len(got) != 1 || !got[0].Timestamp.Equal(started) || got[0].Values["slow"]["pass"] != 2 {
 			t.Errorf("in-progress pass did not finish with its start time: %+v", got)
 		}
+		// Both the ticker and cancellation were ready when the read finished.
+		if got := newPersistenceSampler(t, cfg).All(); !reflect.DeepEqual(got, s.All()) {
+			t.Errorf("did not persist the last pass on shutdown: %v", got)
+		}
 
 		// Reuse the canceled context to check that Run released the guard.
 		if err := s.Run(ctx); err != nil {
 			t.Fatalf("Run after shutdown: %v", err)
+		}
+	})
+}
+
+func TestSamplerPersistOnStop(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cfg := Config{Dir: t.TempDir()}
+		s := newPersistenceSampler(t, cfg)
+		stop := runPersistenceSampler(t, s)
+		defer stop()
+
+		synctest.Wait()
+		if _, err := os.Stat(filepath.Join(cfg.Dir, stateFile)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("expected no saved history before shutdown, got %v", err)
+		}
+
+		stop()
+		if got := newPersistenceSampler(t, cfg).All(); len(got) != 1 || !reflect.DeepEqual(got, s.All()) {
+			t.Fatalf("did not restore the final sample: %v", got)
 		}
 	})
 }
@@ -232,8 +253,8 @@ func TestSamplerRestart(t *testing.T) {
 		}
 		registerTestSource(t, src)
 		s := newPersistenceSampler(t, cfg)
-		cancel := runPersistenceSampler(t, s)
-		defer cancel()
+		stop := runPersistenceSampler(t, s)
+		defer stop()
 
 		// Inspect the file while Run is active, both at startup and after wraparound.
 		for pass := 1; pass <= cfg.Capacity+1; pass++ {
@@ -247,8 +268,7 @@ func TestSamplerRestart(t *testing.T) {
 				t.Fatalf("pass %d: restored %v, want %v", pass, got, want)
 			}
 		}
-		cancel()
-		synctest.Wait()
+		stop()
 
 		// Apply the new sampler's limits, including the time spent offline.
 		want := s.All()
@@ -343,8 +363,9 @@ func TestSamplerPersistenceRecovery(t *testing.T) {
 			t.Fatal(err)
 		}
 		s := newPersistenceSampler(t, cfg)
-		cancel := runPersistenceSampler(t, s)
-		defer cancel()
+		stop := runPersistenceSampler(t, s)
+		defer stop()
+
 		synctest.Wait()
 		if len(s.All()) != 1 {
 			t.Fatal("failed write prevented sampling")
@@ -352,6 +373,7 @@ func TestSamplerPersistenceRecovery(t *testing.T) {
 		if err := fsutil.Remove(cfg.Dir); err != nil {
 			t.Fatal(err)
 		}
+
 		time.Sleep(s.Interval())
 		synctest.Wait()
 		if got := newPersistenceSampler(t, cfg).All(); len(got) != 2 || !reflect.DeepEqual(got, s.All()) {
@@ -434,13 +456,18 @@ func newPersistenceSampler(t testing.TB, cfg Config) *Sampler {
 	return s
 }
 
-func runPersistenceSampler(t *testing.T, s *Sampler) context.CancelFunc {
+func runPersistenceSampler(t *testing.T, s *Sampler) func() {
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
 	go func() {
+		defer close(done)
 		if err := s.Run(ctx); err != nil {
 			t.Error(err)
 		}
 	}()
-	return cancel
+	return func() {
+		cancel()
+		<-done
+	}
 }

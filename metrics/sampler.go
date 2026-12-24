@@ -104,12 +104,19 @@ func (s *Sampler) AtOrBefore(t time.Time) (Sample, bool) { return s.buffer.atOrB
 
 // Run collects immediately, then once per interval until ctx is canceled.
 // Passes never overlap, so a slow source never has to handle concurrent
-// reads from this sampler. An in-progress pass finishes before Run returns.
+// reads from this sampler. Before returning, Run finishes any in-progress
+// pass and saves the retained samples if a directory is configured.
 func (s *Sampler) Run(ctx context.Context) error {
 	if err := s.runCAS.Begin("sampler"); err != nil {
 		return fmt.Errorf("metrics sampler is already running: %w", err)
 	}
 	defer s.runCAS.End()
+	defer func() {
+		if err := s.persist(); err != nil {
+			s.logger.Printf("failed to persist metrics samples on stop: %s", err)
+		}
+	}()
+
 	ticker := time.NewTicker(s.cfg.Interval)
 	defer ticker.Stop()
 	for ctx.Err() == nil {
@@ -125,9 +132,6 @@ func (s *Sampler) Run(ctx context.Context) error {
 
 		select {
 		case <-ctx.Done():
-			if err := s.persist(); err != nil {
-				s.logger.Printf("failed to persist metrics samples on stop: %s", err)
-			}
 			return nil
 		case <-ticker.C:
 		}
@@ -165,7 +169,7 @@ type persistedState struct {
 	Samples []Sample
 }
 
-// persist replaces the entire window after each collection. The copy from
+// persist replaces the entire saved window. The copy from
 // All lets readers continue while we compress and write the samples.
 func (s *Sampler) persist() error {
 	if s.cfg.Dir == "" {
