@@ -35,6 +35,7 @@ For long-term monitoring and alerting, rqlite now supports **OTLP metrics export
 - [PR #3196](https://github.com/rqlite/rqlite/pull/3196): Honor `-otlp-insecure` when the environment supplies TLS certificates.
 - [PR #3198](https://github.com/rqlite/rqlite/pull/3198): Add _new_ pill to Monitoring tab.
 - [PR #3199](https://github.com/rqlite/rqlite/pull/3199): Curate metrics on console monitoring tab.
+- [PR #3200](https://github.com/rqlite/rqlite/pull/3200): Keep recording metrics when the system clock moves backwards.
 
 ## v10.10.2 (December 15th 2026)
 This release removes another potential source of non-determinism across a cluster, due to the previously asynchronous nature of automatic `ANALYZE`. The `ANALYZE` operation is now sent through the Raft log, with a specific set of tables analyzed each time. Previously certain, very specific, SQL statements (`INSERT` with a sub-`SELECT` and no `ORDER BY`) **could** have resulted in different rows on each node.
