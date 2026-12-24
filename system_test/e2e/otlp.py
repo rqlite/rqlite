@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-"""Requires the OpenTelemetry Collector configured by end_to_end_otlp in .circleci/config.yml."""
 
 import os
 import re
