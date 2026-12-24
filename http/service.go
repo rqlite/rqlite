@@ -297,6 +297,7 @@ type Service struct {
 	BuildInfo map[string]any
 
 	MetricsSampler *metrics.Sampler // Local node metrics, set before Start.
+	CDCEnabled     bool             // CDC metrics are registered even on nodes without CDC configured.
 
 	EnablePprof bool // Whether pprof information is served over HTTP.
 
@@ -1883,6 +1884,7 @@ func (s *Service) handleMetricsSamples(w http.ResponseWriter, r *http.Request, q
 		"start_time":          s.start.UTC(),
 		"time":                time.Now().UTC(),
 		"collection_interval": s.MetricsSampler.Interval().String(),
+		"cdc_enabled":         s.CDCEnabled,
 		"values":              samples,
 	})
 }

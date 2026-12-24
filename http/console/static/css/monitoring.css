@@ -534,12 +534,18 @@ body:has(#monitoring dialog[open]) {
 /* Secondary Health / Counter Strip */
 .monitoring-counters {
     display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 205px), 1fr));
     background: var(--surface);
     border: 1px solid var(--border);
     border-radius: var(--radius-lg);
     box-shadow: var(--shadow-card);
     overflow: hidden;
+}
+
+@media (min-width: 1121px) {
+    .monitoring-counters:has(> :nth-child(6)) {
+        grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
 }
 
 .mon-counter {
@@ -548,6 +554,7 @@ body:has(#monitoring dialog[open]) {
     justify-content: space-between;
     gap: 0.75rem;
     padding: 0.72rem 1.1rem;
+    border-bottom: 1px solid var(--border-light);
     border-right: 1px solid var(--border-light);
     font-size: 0.78rem;
     min-width: 0;
@@ -559,9 +566,6 @@ body:has(#monitoring dialog[open]) {
 
 .mon-counter-label {
     color: var(--text-secondary);
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
 }
 
 .mon-counter-val {

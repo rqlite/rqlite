@@ -1,0 +1,244 @@
+{
+  "rqlite": {
+    "cards": [
+      {"label": "Raft state", "metric": "raft/role", "kind": "info", "sub": "Term {raft/term}"},
+      {"label": "Applied index", "metric": "raft/applied_index", "sub": "Commit index {raft/commit_index}"},
+      {"label": "SQL HTTP requests", "sum": ["http/queries", "http/executions", "http/requests"], "sub": "{http/queued_executions} queued writes"},
+      {"label": "Data Directory Size", "metric": "store.files/dir_size", "kind": "bytes", "sub": "All files and subdirectories"}
+    ],
+    "charts": [
+      {
+        "id": "rqlite-http-rate",
+        "title": "HTTP API Throughput",
+        "desc": "SQL requests per second, by endpoint",
+        "about": "A request counts once even when it contains multiple statements. Execute includes queued writes.",
+        "kind": "rate",
+        "series": [
+          {"label": "Query", "metric": "http/queries"},
+          {"label": "Execute", "metric": "http/executions"},
+          {"label": "Unified", "metric": "http/requests"}
+        ]
+      },
+      {
+        "id": "rqlite-stmt-rate",
+        "title": "SQL Statements Rate",
+        "desc": "Statements per second, including queued writes",
+        "about": "Execute combines synchronous statements as they arrive with queued statements when they leave the queue. A bulk request can contain many statements.",
+        "kind": "rate",
+        "series": [
+          {"label": "Query", "metric": "http/query_stmts_rx"},
+          {"label": "Execute", "sum": ["http/execute_stmts_rx", "http/queued_executions_num_stmts_rx"]},
+          {"label": "Unified", "metric": "http/request_stmts_rx"}
+        ]
+      },
+      {
+        "id": "rqlite-raft-rate",
+        "title": "Raft Applied Rate",
+        "desc": "Log entries sent to the state machine per second",
+        "about": "The change in the Raft applied index measures the number of log entries sent to the state machine. An entry may contain many SQL statements.",
+        "kind": "rate",
+        "series": [
+          {"label": "Applied", "metric": "raft/applied_index"}
+        ]
+      },
+      {
+        "id": "rqlite-fsm-latency",
+        "title": "Raft Apply Duration",
+        "desc": "Latest entry on this node, excluding time waiting for consensus",
+        "about": "Each sample shows how long this node took to apply the most recent Raft log entry. The reading stays the same until the node applies another entry.",
+        "kind": "us",
+        "series": [
+          {"label": "Apply time", "metric": "store/fsm_apply_duration_us"}
+        ]
+      },
+      {
+        "id": "rqlite-raft-log-size",
+        "title": "Raft Log File Size",
+        "desc": "Size of raft.db on disk",
+        "about": "The BoltDB file includes space available for reuse. Removing old Raft entries can leave the file size unchanged.",
+        "kind": "bytes",
+        "series": [
+          {"label": "Raft log", "metric": "store.files/raft_log_size"}
+        ]
+      },
+      {
+        "id": "rqlite-snapshot-duration",
+        "title": "Snapshot Duration",
+        "desc": "Most recent successful snapshot creation and persistence",
+        "about": "These are the latest successful timings for each stage. They may come from different snapshots.",
+        "kind": "ms",
+        "series": [
+          {"label": "Create", "metric": "store/snapshot_create_duration"},
+          {"label": "Persist", "metric": "store/snapshot_persist_duration"}
+        ]
+      },
+      {
+        "id": "rqlite-cdc-backlog",
+        "title": "CDC Backlog",
+        "desc": "Batches waiting in the persistent queue",
+        "about": "A sustained increase means the queue is growing. Each batch may contain multiple change events.",
+        "kind": "count",
+        "cdc": true,
+        "series": [
+          {"label": "Batches", "metric": "cdc.service/fifo_size"}
+        ]
+      },
+      {
+        "id": "rqlite-cdc-throughput",
+        "title": "CDC Throughput",
+        "desc": "Uncompressed bytes submitted to the sink per second",
+        "about": "This includes retries. Repeated attempts to send the same batch can raise the reported rate.",
+        "kind": "bytesRate",
+        "cdc": true,
+        "series": [
+          {"label": "Submitted", "metric": "cdc.service/num_bytes_tx"}
+        ]
+      }
+    ],
+    "counters": [
+      {"label": "Auth failures", "metric": "http/auth_fail", "alert": true},
+      {"label": "Queued write failures", "metric": "http/queued_executions_failed", "alert": true},
+      {"label": "CDC failed attempts", "metric": "cdc.service/num_events_tx_failed", "cdc": true},
+      {"label": "CDC retries", "metric": "cdc.service/retries", "cdc": true},
+      {"label": "CDC batches dropped", "metric": "cdc.service/dropped_failed_to_send", "alert": true, "cdc": true}
+    ]
+  },
+  "sqlite": {
+    "cards": [
+      {"label": "Database file", "metric": "store.files/database_size", "kind": "bytes", "sub": "Main file on disk"},
+      {"label": "WAL file", "metric": "store.files/wal_size", "kind": "bytes", "sub": "Write-ahead log on disk"},
+      {"label": "Checkpoints", "metric": "db/checkpoints", "sub": "{db/checkpoint_wal_truncated} WAL truncations"},
+      {"label": "SQL errors", "sum": ["db/query_errors", "db/execution_errors"], "sub": "{db/query_errors} query · {db/execution_errors} execution"}
+    ],
+    "charts": [
+      {
+        "id": "sqlite-database-size",
+        "title": "Database File Size",
+        "desc": "Main SQLite file on disk",
+        "about": "Changes go to the WAL first. The database file can stay the same size until a checkpoint copies those changes into it.",
+        "kind": "bytes",
+        "series": [
+          {"label": "Database", "metric": "store.files/database_size"}
+        ]
+      },
+      {
+        "id": "sqlite-wal-size",
+        "title": "WAL File Size",
+        "desc": "Current write-ahead log on disk",
+        "about": "The WAL grows with writes and can shrink when truncated. Zero means the file is empty or absent.",
+        "kind": "bytes",
+        "series": [
+          {"label": "WAL", "metric": "store.files/wal_size"}
+        ]
+      },
+      {
+        "id": "sqlite-ops",
+        "title": "SQLite Operations Rate",
+        "desc": "Statements per second, by database path",
+        "about": "Counts statements sent to SQLite. The query path includes internal reads. This count can differ from the number of HTTP requests.",
+        "kind": "rate",
+        "series": [
+          {"label": "Query", "metric": "db/queries"},
+          {"label": "Execute", "metric": "db/executions"},
+          {"label": "Unified", "metric": "db/requests"}
+        ]
+      },
+      {
+        "id": "sqlite-txns",
+        "title": "SQLite Transactions Rate",
+        "desc": "Requests for explicit transactions per second",
+        "about": "One request for an explicit transaction counts once, regardless of the number of statements or whether the transaction commits.",
+        "kind": "rate",
+        "series": [
+          {"label": "Query", "metric": "db/query_transactions"},
+          {"label": "Execute", "metric": "db/execute_transactions"},
+          {"label": "Unified", "metric": "db/request_transactions"}
+        ]
+      },
+      {
+        "id": "sqlite-checkpoint",
+        "title": "Checkpoint & WAL Compaction",
+        "desc": "Latest successful durations",
+        "about": "The last checkpoint and compaction durations can come from different operations.",
+        "kind": "ms",
+        "series": [
+          {"label": "Checkpoint", "metric": "db/checkpoint_duration_ms"},
+          {"label": "WAL compact", "metric": "db/create_compacted_wal_duration_ms"}
+        ]
+      },
+      {
+        "id": "sqlite-wal-sizes",
+        "title": "WAL Compaction Size",
+        "desc": "Last source size check and compacted bytes written",
+        "about": "The latest source size check can occur after the last compaction. See WAL File Size for the current size on disk.",
+        "kind": "bytes",
+        "series": [
+          {"label": "Before compaction", "metric": "db/precompact_wal_size"},
+          {"label": "Compacted", "metric": "db/compacted_wal_size"}
+        ]
+      }
+    ],
+    "counters": [
+      {"label": "Checkpoint errors", "metric": "db/checkpoint_errors", "alert": true},
+      {"label": "Busy checkpoints", "metric": "db/checkpoint_busy_errors", "alert": true},
+      {"label": "Checkpointed frames", "metric": "db/checkpointed_moves"},
+      {"label": "Preupdate hooks", "metric": "db/preupdates"},
+      {"label": "Last auto-vacuum", "metric": "store/auto_vacuum_duration", "kind": "ms"},
+      {"label": "Last auto-optimize", "metric": "store/auto_optimize_duration", "kind": "ms"}
+    ]
+  },
+  "runtime": {
+    "cards": [
+      {"label": "Heap allocated", "metric": "runtime/memstats.HeapAlloc", "kind": "bytes", "sub": "Next GC at {runtime/memstats.NextGC}", "subKind": "bytes"},
+      {"label": "Go runtime memory", "metric": "runtime/memstats.Sys", "kind": "bytes", "sub": "{runtime/memstats.HeapReleased} released", "subKind": "bytes"},
+      {"label": "Goroutines", "metric": "runtime/num_goroutine", "sub": "GOMAXPROCS {runtime/GOMAXPROCS}"},
+      {"label": "GC cycles", "metric": "runtime/memstats.NumGC", "sub": "{runtime/memstats.TotalAlloc} allocated since start", "subKind": "bytes"}
+    ],
+    "charts": [
+      {
+        "id": "go-memory",
+        "title": "Go Memory",
+        "desc": "Heap, stacks and total memory obtained from the OS",
+        "about": "Total includes memory outside the heap and reserved virtual memory. Released shows memory the Go runtime has returned to the OS.",
+        "kind": "bytes",
+        "series": [
+          {"label": "Heap", "metric": "runtime/memstats.HeapAlloc"},
+          {"label": "Released", "metric": "runtime/memstats.HeapReleased"},
+          {"label": "Stacks", "metric": "runtime/memstats.StackInuse"},
+          {"label": "Total", "metric": "runtime/memstats.Sys"}
+        ]
+      },
+      {
+        "id": "go-goroutines",
+        "title": "Goroutines",
+        "desc": "Goroutines in this process",
+        "about": "This includes goroutines waiting for I/O or other work. Look for sustained growth while traffic is steady.",
+        "kind": "count",
+        "series": [
+          {"label": "Goroutines", "metric": "runtime/num_goroutine"}
+        ]
+      },
+      {
+        "id": "go-alloc-rate",
+        "title": "Memory Allocation Rate",
+        "desc": "Heap bytes allocated per second",
+        "about": "The rate comes from the increase in cumulative heap allocations. It can be high even while the heap stays the same size.",
+        "kind": "bytesRate",
+        "series": [
+          {"label": "Allocated", "metric": "runtime/memstats.TotalAlloc"}
+        ]
+      },
+      {
+        "id": "go-heap-objects",
+        "title": "Heap Objects",
+        "desc": "Allocated objects on the Go heap",
+        "about": "The count includes unreachable objects until they are collected.",
+        "kind": "count",
+        "series": [
+          {"label": "Objects", "metric": "runtime/memstats.HeapObjects"}
+        ]
+      }
+    ],
+    "counters": []
+  }
+}

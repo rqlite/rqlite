@@ -547,6 +547,7 @@ func startHTTPService(cfg *Config, str *store.Store, cltr *cluster.Client, credS
 	}
 	s := httpd.New(cfg.HTTPAddr, str, cltr, pxy, cs)
 	s.MetricsSampler = sampler
+	s.CDCEnabled = cfg.CDCConfig != ""
 
 	s.CACertFile = cfg.HTTPx509CACert
 	s.CertFile = cfg.HTTPx509Cert
