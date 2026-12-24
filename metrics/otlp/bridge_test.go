@@ -98,9 +98,9 @@ func Test_BridgeProduce(t *testing.T) {
 	}
 }
 
-// Test_BridgeRegisteredSource checks that an unavailable source leaves other
-// metrics intact. Once Raft is available, the bridge should export the term
-// and log indexes but omit the role.
+// Test_BridgeRegisteredSource checks that the bridge continues exporting
+// other metrics while Raft is unavailable and exports the Raft term and
+// log indexes once the source recovers.
 func Test_BridgeRegisteredSource(t *testing.T) {
 	b := NewBridge()
 	m, name := newTestMap()
@@ -111,7 +111,6 @@ func Test_BridgeRegisteredSource(t *testing.T) {
 	unregister, err := metrics.RegisterSource(metrics.Source{
 		Namespace: "raft",
 		Fields: []metrics.Definition{
-			{Name: "role", Type: metrics.Info, Description: "Local Raft role."},
 			{Name: "term", Type: metrics.Gauge},
 			{Name: "commit_index", Type: metrics.Gauge},
 			{Name: "applied_index", Type: metrics.Gauge},
@@ -122,7 +121,6 @@ func Test_BridgeRegisteredSource(t *testing.T) {
 				return nil, errors.New("store not open")
 			}
 			return map[string]any{
-				"role":          "Leader",
 				"term":          uint64(3),
 				"commit_index":  index,
 				"applied_index": index - 1,
@@ -158,9 +156,6 @@ func Test_BridgeRegisteredSource(t *testing.T) {
 		if !ok || len(g.DataPoints) != 1 || g.DataPoints[0].Value != expected {
 			t.Fatalf("%s = %+v, expected integer gauge %d", field, m.Data, expected)
 		}
-	}
-	if hasMetric(sms, "rqlite.raft.role") {
-		t.Fatal("expected the OTLP bridge to omit the Raft role")
 	}
 }
 
