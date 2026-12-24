@@ -30,11 +30,11 @@ func TestBufferOrderAndLookup(t *testing.T) {
 		buf.add(Sample{Timestamp: at(4), Values: map[string]map[string]any{"new": {"count": 42}}})
 		all := buf.all()
 		if len(all) != 3 {
-			t.Fatalf("got %d samples, want 3", len(all))
+			t.Fatalf("got %d samples, expected 3", len(all))
 		}
 		for i, s := range all {
 			if !s.Timestamp.Equal(at(3 + i)) {
-				t.Errorf("sample %d has timestamp %v, want %v", i, s.Timestamp, at(3+i))
+				t.Errorf("sample %d has timestamp %v, expected %v", i, s.Timestamp, at(3+i))
 			}
 		}
 		if all[1].Values["new"]["count"] != 42 {
@@ -43,8 +43,8 @@ func TestBufferOrderAndLookup(t *testing.T) {
 
 		// A lookup between samples must never return a future reading.
 		for _, tc := range []struct {
-			query time.Time
-			want  int
+			query    time.Time
+			expected int
 		}{
 			{at(2), 0}, // Evicted.
 			{at(3), 3},
@@ -53,8 +53,14 @@ func TestBufferOrderAndLookup(t *testing.T) {
 			{at(6), 5},
 		} {
 			s, ok := buf.atOrBefore(tc.query)
-			if ok != (tc.want != 0) || (ok && !s.Timestamp.Equal(at(tc.want))) {
-				t.Errorf("lookup %v returned (%v, %v), want sample %d", tc.query, s.Timestamp, ok, tc.want)
+			if tc.expected == 0 {
+				if ok {
+					t.Errorf("lookup at %v returned sample at %v, expected no sample", tc.query, s.Timestamp)
+				}
+			} else if !ok {
+				t.Errorf("lookup at %v returned no sample, expected sample at %v", tc.query, at(tc.expected))
+			} else if !s.Timestamp.Equal(at(tc.expected)) {
+				t.Errorf("lookup at %v returned sample at %v, expected %v", tc.query, s.Timestamp, at(tc.expected))
 			}
 		}
 
@@ -81,7 +87,7 @@ func TestBufferExpiry(t *testing.T) {
 		buf.add(Sample{Timestamp: now.Add(-age)})
 		buf.add(Sample{Timestamp: now})
 		if got := len(buf.all()); got != 2 {
-			t.Fatalf("at the age boundary: got %d samples, want 2", got)
+			t.Fatalf("at the age boundary: got %d samples, expected 2", got)
 		}
 
 		// With no new writes, the reads themselves must enforce the cutoff.
@@ -98,7 +104,7 @@ func TestBufferExpiry(t *testing.T) {
 		buf.add(Sample{Timestamp: now})
 		buf.add(Sample{Timestamp: time.Now()})
 		if got := buf.all(); len(got) != 1 || !got[0].Timestamp.Equal(time.Now()) {
-			t.Fatalf("got %v after adding expired and fresh samples", got)
+			t.Fatalf("expected only the fresh sample at %v, got %v", time.Now(), got)
 		}
 	})
 }
@@ -126,12 +132,12 @@ func TestBufferConcurrentAccess(t *testing.T) {
 	// should survive, regardless of the order in which the goroutines ran.
 	all := buf.all()
 	if len(all) != capacity {
-		t.Fatalf("got %d samples, want %d", len(all), capacity)
+		t.Fatalf("got %d samples, expected %d", len(all), capacity)
 	}
 	for i, s := range all {
-		want := start.Add(time.Duration(100-capacity+i) * time.Millisecond)
-		if !s.Timestamp.Equal(want) {
-			t.Errorf("sample %d has timestamp %v, want %v", i, s.Timestamp, want)
+		expected := start.Add(time.Duration(100-capacity+i) * time.Millisecond)
+		if !s.Timestamp.Equal(expected) {
+			t.Errorf("sample %d has timestamp %v, expected %v", i, s.Timestamp, expected)
 		}
 	}
 }

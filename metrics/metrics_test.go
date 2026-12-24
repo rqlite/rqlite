@@ -21,12 +21,13 @@ func TestDeclarations(t *testing.T) {
 	counter := m.Counter("received", Bytes, "Bytes received.")
 	gauge := m.Gauge("pending", Count, "Pending requests.")
 	ratio := m.FloatGauge("compression", Ratio, "Compression ratio.")
-	counter.Add(1<<53 + 1)
+	const count int64 = 1<<53 + 1
+	counter.Add(count)
 	gauge.Set(5)
 	gauge.Add(-1)
 	ratio.Set(0.75)
 
-	want := map[Definition]expvar.Var{
+	expected := map[Definition]expvar.Var{
 		{m.namespace, "received", Counter, "By", "Bytes received."}:    counter,
 		{m.namespace, "pending", Gauge, "", "Pending requests."}:       gauge,
 		{m.namespace, "compression", Gauge, "1", "Compression ratio."}: ratio,
@@ -37,21 +38,21 @@ func TestDeclarations(t *testing.T) {
 			got[d] = v
 		}
 	})
-	if !maps.Equal(got, want) {
-		t.Fatalf("registered metrics = %v, want %v", got, want)
+	if !maps.Equal(got, expected) {
+		t.Fatalf("registered metrics = %v, expected %v", got, expected)
 	}
 	published := expvar.Get(m.namespace).(*expvar.Map)
-	for def, handle := range want {
+	for def, handle := range expected {
 		if published.Get(def.Name) != handle {
-			t.Errorf("expvar and registry have different values for %s", def.Name)
+			t.Errorf("expvar and the registry do not share the same handle for %q", def.Name)
 		}
 	}
-	if counter.Value() != 1<<53+1 || gauge.Value() != 4 || ratio.Value() != 0.75 {
-		t.Fatalf("unexpected values: %s", published)
+	if counter.Value() != count || gauge.Value() != 4 || ratio.Value() != 0.75 {
+		t.Fatalf("expected received=%d, pending=4 and compression=0.75, got %s", count, published)
 	}
 	m.Reset()
 	if counter.Value() != 0 || gauge.Value() != 0 || ratio.Value() != 0 {
-		t.Fatalf("values after reset: %s", published)
+		t.Fatalf("expected all metric values to be zero after Reset, got %s", published)
 	}
 	counter.Add(1)
 	if published.Get("received").(*expvar.Int).Value() != 1 {
@@ -73,7 +74,7 @@ func TestRegisterSourceInvalid(t *testing.T) {
 	} {
 		if unregister, err := RegisterSource(src); err == nil {
 			unregister()
-			t.Errorf("accepted invalid source %q", src.Namespace)
+			t.Errorf("RegisterSource accepted an invalid source with namespace %q", src.Namespace)
 		}
 	}
 }
@@ -95,13 +96,19 @@ func TestRegisterSource(t *testing.T) {
 	}
 	unregister := mustRegisterTestSource(t, src)
 	src.Fields[0].Name = "changed"
-	want := Definition{Namespace: "local", Name: "index", Type: Gauge}
-	if !slices.Contains(s.Definitions(), want) || s.collect().Values["local"]["index"] != uint64(42) {
-		t.Fatal("sampler did not discover the registered source")
+	expected := Definition{Namespace: "local", Name: "index", Type: Gauge}
+	if !slices.Contains(s.Definitions(), expected) {
+		t.Fatalf("sampler missing registered definition %+v", expected)
+	}
+	if got := s.collect().Values["local"]["index"]; got != uint64(42) {
+		t.Fatalf("local.index after registration: got %v (%T), expected uint64(42)", got, got)
 	}
 	unregister()
-	if slices.Contains(s.Definitions(), want) || s.collect().Values["local"] != nil {
-		t.Fatal("sampler retained an unregistered source")
+	if slices.Contains(s.Definitions(), expected) {
+		t.Fatalf("sampler retained unregistered definition %+v", expected)
+	}
+	if got := s.collect().Values["local"]; got != nil {
+		t.Fatalf("sampler collected values from unregistered source local: %v", got)
 	}
 }
 
@@ -122,8 +129,14 @@ func TestCollect(t *testing.T) {
 			got[d.Name] = value
 		}
 	})
-	if errs != nil || got["reads"] != count || got["ratio"] != math.Inf(1) {
-		t.Fatalf("collected %v, errors %v", got, errs)
+	if errs != nil {
+		t.Fatalf("expected Collect to return no errors, got %v", errs)
+	}
+	if v := got["reads"]; v != count {
+		t.Errorf("collected reads = %v (%T), expected int64(%d)", v, v, count)
+	}
+	if v := got["ratio"]; v != math.Inf(1) {
+		t.Errorf("collected ratio = %v, expected +Inf", v)
 	}
 }
 
@@ -156,15 +169,18 @@ func TestCollectSources(t *testing.T) {
 			got[d] = value
 		}
 	})
-	if reads != 1 || !maps.Equal(errs, map[string]string{"failed": "unavailable"}) {
-		t.Fatalf("reads = %d, errors = %v", reads, errs)
+	if reads != 1 {
+		t.Errorf("Collect read the local source %d times, expected 1", reads)
 	}
-	want := map[Definition]any{
+	if expected := map[string]string{"failed": "unavailable"}; !maps.Equal(errs, expected) {
+		t.Errorf("source errors = %v, expected %v", errs, expected)
+	}
+	expected := map[Definition]any{
 		{Namespace: "local", Name: "log.index", Type: Gauge, Description: "Last index."}: uint64(math.MaxUint64),
 		{Namespace: "local", Name: "role", Type: Info}:                                   "Leader",
 	}
-	if !maps.Equal(got, want) {
-		t.Fatalf("collected %v, want %v", got, want)
+	if !maps.Equal(got, expected) {
+		t.Fatalf("collected %v, expected %v", got, expected)
 	}
 }
 
@@ -185,13 +201,14 @@ func TestDuration(t *testing.T) {
 	Do(func(d Definition, v expvar.Var) {
 		if d.Namespace == m.namespace {
 			if d.Type != Gauge {
-				t.Errorf("duration %s has type %s", d.Name, d.Type)
+				t.Errorf("duration %s has type %s, expected %s", d.Name, d.Type, Gauge)
 			}
 			got[d.Unit] = v.(*expvar.Int).Value()
 		}
 	})
-	if !maps.Equal(got, map[string]int64{"ms": 1, "us": 1234}) {
-		t.Fatalf("duration values by unit: %v", got)
+	expected := map[string]int64{"ms": 1, "us": 1234}
+	if !maps.Equal(got, expected) {
+		t.Fatalf("duration values by unit: got %v, expected %v", got, expected)
 	}
 }
 
@@ -202,7 +219,7 @@ func TestDuplicateMetric(t *testing.T) {
 	m.Counter("requests", Count, "Requests.")
 	defer func() {
 		if recover() == nil {
-			t.Fatal("duplicate metric accepted")
+			t.Fatal("expected a panic when declaring a gauge with an existing counter name")
 		}
 	}()
 	m.Gauge("requests", Count, "Requests.")
