@@ -230,6 +230,29 @@
     var tabContents = document.querySelectorAll(".tab-content");
     var homeLink = document.getElementById("home-link");
     var nodeInfoBtn = document.getElementById("node-info");
+    var MONITORING_SEEN_KEY = "rqlite_monitoring_seen";
+    var MONITORING_BADGE_EXPIRY_KEY = "rqlite_monitoring_badge_expiry";
+    var monitoringBadge = document.getElementById("monitoring-new-badge");
+
+    function updateMonitoringBadge() {
+        if (readSetting(MONITORING_SEEN_KEY) === "1") {
+            monitoringBadge.hidden = true;
+            return;
+        }
+        var day = 24 * 60 * 60 * 1000;
+        var now = Date.now();
+        var expiry = Number(readSetting(MONITORING_BADGE_EXPIRY_KEY));
+        if (!expiry) {
+            expiry = now + 30 * day;
+            writeSetting(MONITORING_BADGE_EXPIRY_KEY, String(expiry));
+        }
+        monitoringBadge.hidden = now >= expiry;
+        if (!monitoringBadge.hidden) {
+            // A single 30-day delay exceeds the browser's setTimeout limit.
+            setTimeout(updateMonitoringBadge, Math.min(expiry - now, day));
+        }
+    }
+    updateMonitoringBadge();
 
     function showStatus() {
         showTab("status");
@@ -265,6 +288,10 @@
 
     function showTab(target) {
         activeTab = target;
+        if (target === "monitoring" && !monitoringBadge.hidden) {
+            monitoringBadge.hidden = true;
+            writeSetting(MONITORING_SEEN_KEY, "1");
+        }
         tabs.forEach(function (t) {
             var selected = t.getAttribute("data-tab") === target;
             t.classList.toggle("active", selected);
