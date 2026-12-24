@@ -18,12 +18,13 @@ func newBuffer(capacity int, maxAge time.Duration) buffer {
 	return buffer{samples: make([]Sample, capacity), maxAge: maxAge}
 }
 
-// add stores a sample, replacing any sample with the same timestamp.
+// add ignores samples outside the retention window. Within the window,
+// a new sample replaces any sample with the same timestamp.
 func (s *buffer) add(sample Sample) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	cutoff := s.expire()
-	if sample.Timestamp.Before(cutoff) {
+	cutoff, now := s.expire()
+	if sample.Timestamp.Before(cutoff) || sample.Timestamp.After(now) {
 		return
 	}
 
@@ -44,8 +45,7 @@ func (s *buffer) add(sample Sample) {
 		pos-- // Removing the oldest sample shifts the insertion point back one.
 	}
 
-	// If the clock moved backwards, shift newer samples to make room.
-	// Normally samples arrive in timestamp order and this loop does nothing.
+	// Make room for a sample that arrived out of order.
 	for i := s.count; i > pos; i-- {
 		s.samples[s.slot(i)] = s.samples[s.slot(i-1)]
 	}
@@ -123,12 +123,23 @@ func (s *buffer) dropOldest() {
 	s.count--
 }
 
-// expire runs on reads as well as writes so stale samples disappear even
-// when collection has stopped.
-func (s *buffer) expire() time.Time {
-	cutoff := time.Now().Add(-s.maxAge)
+// expire removes samples outside the retention window and returns its
+// inclusive bounds. The caller must hold s.mu.
+func (s *buffer) expire() (time.Time, time.Time) {
+	now := time.Now().UTC()
+	cutoff := now.Add(-s.maxAge)
 	for s.count > 0 && s.samples[s.oldest].Timestamp.Before(cutoff) {
 		s.dropOldest()
 	}
-	return cutoff
+	// If the clock moves backwards, future samples can fill the buffer
+	// and prevent it from accepting any new readings.
+	for s.count > 0 {
+		newest := s.slot(s.count - 1)
+		if !s.samples[newest].Timestamp.After(now) {
+			break
+		}
+		s.samples[newest] = Sample{}
+		s.count--
+	}
+	return cutoff, now
 }

@@ -114,6 +114,68 @@ func Test_BufferExpiry(t *testing.T) {
 	})
 }
 
+// Test_BufferClockRollback checks that a full buffer accepts the first live
+// sample after the clock moves behind every retained timestamp.
+func Test_BufferClockRollback(t *testing.T) {
+	buf := newBuffer(DefaultCapacity, DefaultMaxAge)
+	// Each synctest starts at the same time. Fill the buffer over the
+	// last 30 minutes of a 35-minute run, then reset the clock.
+	synctest.Test(t, func(t *testing.T) {
+		time.Sleep(5 * time.Minute)
+		for range DefaultCapacity {
+			time.Sleep(DefaultInterval)
+			buf.add(Sample{Timestamp: time.Now().UTC()})
+		}
+	})
+
+	synctest.Test(t, func(t *testing.T) {
+		now := time.Now().UTC()
+		buf.add(Sample{Timestamp: now})
+		if got, ok := buf.atOrBefore(now); !ok || !got.Timestamp.Equal(now) {
+			t.Fatalf("expected a live sample at %v, got %v", now, got.Timestamp)
+		}
+		if got := buf.since(now); len(got) != 0 {
+			t.Fatalf("expected no future samples after rollback, got %d", len(got))
+		}
+	})
+}
+
+// Test_BufferPartialClockRollback checks that a read after a clock rollback
+// keeps samples up to and including the corrected time, even after the ring wraps.
+func Test_BufferPartialClockRollback(t *testing.T) {
+	buf := newBuffer(4, time.Minute)
+	// After six samples the buffer holds seconds 3, 4, 5, and 6.
+	synctest.Test(t, func(t *testing.T) {
+		for range 6 {
+			time.Sleep(time.Second)
+			buf.add(Sample{Timestamp: time.Now().UTC()})
+		}
+	})
+
+	synctest.Test(t, func(t *testing.T) {
+		time.Sleep(4 * time.Second)
+		now := time.Now().UTC()
+		got := buf.all()
+		if len(got) != 2 || !got[0].Timestamp.Equal(now.Add(-time.Second)) || !got[1].Timestamp.Equal(now) {
+			t.Fatalf("expected only the samples at seconds 3 and 4, got %v", got)
+		}
+	})
+}
+
+// Test_BufferFutureSample checks that a sample even one nanosecond ahead of
+// the clock cannot displace a valid sample when the buffer is full.
+func Test_BufferFutureSample(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		buf := newBuffer(1, time.Minute)
+		now := time.Now().UTC()
+		buf.add(Sample{Timestamp: now})
+		buf.add(Sample{Timestamp: now.Add(time.Nanosecond)})
+		if got := buf.all(); len(got) != 1 || !got[0].Timestamp.Equal(now) {
+			t.Fatalf("expected only the sample at %v, got %v", now, got)
+		}
+	})
+}
+
 // Test_BufferConcurrentAccess checks that concurrent readers and writers
 // leave the newest samples in timestamp order.
 func Test_BufferConcurrentAccess(t *testing.T) {

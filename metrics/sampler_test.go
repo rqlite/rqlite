@@ -353,6 +353,39 @@ func Test_SamplerRestart(t *testing.T) {
 	})
 }
 
+// Test_SamplerRestartAfterClockRollback checks that a restart with a corrected
+// clock restores valid history and immediately accepts new samples.
+func Test_SamplerRestartAfterClockRollback(t *testing.T) {
+	cfg := Config{Dir: t.TempDir(), NodeID: "node1", Capacity: 2}
+	var valid time.Time
+	synctest.Test(t, func(t *testing.T) {
+		s := mustNewPersistenceSampler(t, cfg)
+		valid = time.Now().UTC()
+		s.buffer.add(Sample{Timestamp: valid})
+		time.Sleep(time.Minute)
+		s.buffer.add(Sample{Timestamp: time.Now().UTC()})
+		if err := s.persist(); err != nil {
+			t.Fatal(err)
+		}
+	})
+
+	// The second clock starts at the same instant as the first. Restart
+	// halfway between the two saved samples.
+	synctest.Test(t, func(t *testing.T) {
+		time.Sleep(30 * time.Second)
+		s := mustNewPersistenceSampler(t, cfg)
+		if got := s.All(); len(got) != 1 || !got[0].Timestamp.Equal(valid) {
+			t.Fatalf("expected only the saved sample at %v, got %v", valid, got)
+		}
+		stop := mustRunPersistenceSampler(t, s)
+		synctest.Wait()
+		stop()
+		if got, ok := s.AtOrBefore(time.Now()); !ok || !got.Timestamp.Equal(time.Now()) {
+			t.Fatalf("expected a new sample at %v, got %v", time.Now(), got.Timestamp)
+		}
+	})
+}
+
 // Test_SamplerInvalidState checks that the sampler starts with an empty
 // history if the saved file is corrupt, uses an unsupported format version,
 // or belongs to another node.
