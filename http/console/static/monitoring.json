@@ -64,12 +64,13 @@
       {
         "id": "rqlite-snapshot-duration",
         "title": "Snapshot Duration",
-        "desc": "Most recent successful snapshot creation and persistence",
-        "about": "These are the latest successful timings for each stage. They may come from different snapshots.",
+        "desc": "Latest snapshot creation, persistence and automatic cleanup times",
+        "about": "Create and Persist show the latest successful timings for each stage. Autoreap shows how long the last automatic snapshot cleanup took, including time waiting for readers. The three readings can come from different operations.",
         "kind": "ms",
         "series": [
           {"label": "Create", "metric": "store/snapshot_create_duration"},
-          {"label": "Persist", "metric": "store/snapshot_persist_duration"}
+          {"label": "Persist", "metric": "store/snapshot_persist_duration"},
+          {"label": "Autoreap", "metric": "snapshot/auto_reap_duration_ms"}
         ]
       },
       {

@@ -581,14 +581,27 @@ test("rqlite combines queued and synchronous statements without counting queued 
     const reading = n => sample(n, {
         http: { queries: n, executions: 2*n, requests: n, queued_executions: n,
             execute_stmts_rx: n, queued_executions_num_stmts_rx: 3*n },
-        "store.files": { raft_log_size: 8192 },
-        store: { snapshot_create_duration: 16, snapshot_persist_duration: 53 }
+        "store.files": { raft_log_size: 8192 }
     });
     const ui = await dashboard(response(11, reading(0), reading(10)));
     assert.match(ui.get("monitoring-kpis").innerHTML, /SQL HTTP requests<\/div><div class="mon-kpi-value">40</);
     assert.match(ui.card(1).legend, /Execute 4\/s/);
     assert.match(ui.card(4).legend, /Raft log 8\.0 kB/);
-    assert.match(ui.card(5).legend, /Create 16 ms .*Persist 53 ms/);
+});
+
+test("Snapshot Duration plots the full automatic reap time alongside creation and persistence", async () => {
+    const ui = await dashboard(response(11, sample(10, {
+        store: { snapshot_create_duration: 16, snapshot_persist_duration: 53 },
+        snapshot: { auto_reap_duration_ms: 87, reap_execute_duration_ms: 42 }
+    })));
+    assert.match(ui.card(5).legend, /Create 16 ms .*Persist 53 ms .*Autoreap 87 ms/);
+    await ui.refresh(response(21, sample(20, { snapshot: { auto_reap_duration_ms: 0 } })));
+    assert.match(ui.card(5).legend, /Autoreap 0 ms/);
+    ui.action(5, "mon-csv");
+    assert.equal(await ui.downloads[0].blob.text(), [
+        'timestamp,"Create (ms)","Persist (ms)","Autoreap (ms)"',
+        time(10) + ",16,53,87", time(20) + ",,,0", ""
+    ].join("\r\n"));
 });
 
 test("the runtime dashboard has no footer and shows stack memory with the other memory readings", async () => {
