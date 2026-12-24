@@ -3,7 +3,7 @@
 - [PR #3165](https://github.com/rqlite/rqlite/pull/3165): Expose database optimization via HTTP API.
 - [PR #3153](https://github.com/rqlite/rqlite/pull/3153): Add new Monitoring tab to the web console.
 - [PR #3183](https://github.com/rqlite/rqlite/pull/3183): Add `/metrics/samples` to query the last 30 minutes of node metrics and `/metrics/metadata` to look up metric definitions.
-- [PR #3184](https://github.com/rqlite/rqlite/pull/3184): Preserve up to 30 minutes of node metrics across restarts.
+- [PR #3184](https://github.com/rqlite/rqlite/pull/3184), [PR #3194](https://github.com/rqlite/rqlite/pull/3194): Preserve up to 30 minutes of node metrics across graceful restarts.
 - [PR #3185](https://github.com/rqlite/rqlite/pull/3185): Add `.web` to the rqlite shell to open the connected node's web console in the default browser.
 - [PR #3186](https://github.com/rqlite/rqlite/pull/3186): Add time ranges, maximization and exports to console monitoring charts.
 - [PR #3191](https://github.com/rqlite/rqlite/pull/3191): Enable OTLP metrics export from the rqlited command line.

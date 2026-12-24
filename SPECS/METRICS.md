@@ -4,16 +4,17 @@ Each node samples its own metrics at startup and every 10 seconds thereafter.
 It keeps up to 180 samples from the last 30 minutes in memory. Requests read
 the local buffer without contacting the leader.
 
-After each collection the node writes the entire window to a temporary file
-and atomically replaces `metrics/samples.gob.gz` in its data directory. The
-file contains gzip-compressed Go gob data. Writes skip `fsync`, so a power
-loss can discard recent samples.
+On graceful shutdown the node writes the retained window to a temporary
+file and atomically replaces `metrics/samples.gob.gz` in its data directory.
+The file contains gzip-compressed Go gob data. A failed write leaves the
+previous file in place. If the process crashes, samples collected since
+startup are lost. Writes skip `fsync`, so a power loss can also discard
+recent samples.
 
 On startup the node restores unexpired samples for its node ID before
 collecting a new sample. Live process counters still reset on restart.
 If the file is missing, corrupt, incompatible, or belongs to a different
-node, sampling starts with an empty window. A failed write leaves the
-previous file in place and the node retries at the next collection.
+node, sampling starts with an empty window.
 
 Both endpoints accept `GET` and support `?pretty` for indented JSON. With
 authentication enabled, both require the `status` permission.

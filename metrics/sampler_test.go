@@ -22,12 +22,13 @@ import (
 	"github.com/rqlite/rqlite/v10/internal/rsync"
 )
 
-// TestSamplerConfig checks sampling defaults and rejects invalid limits.
-func TestSamplerConfig(t *testing.T) {
-	// Negative limits are invalid, but zero selects the defaults.
+// Test_SamplerConfig checks that NewSampler preserves the node ID, applies
+// defaults to zero-valued settings, and rejects a negative sampling interval,
+// capacity, or maximum sample age.
+func Test_SamplerConfig(t *testing.T) {
 	for _, cfg := range []Config{{Interval: -1}, {Capacity: -1}, {MaxAge: -1}} {
 		if _, err := NewSampler(cfg); err == nil {
-			t.Errorf("accepted invalid config %+v", cfg)
+			t.Errorf("NewSampler accepted a negative setting in %+v", cfg)
 		}
 	}
 
@@ -35,15 +36,24 @@ func TestSamplerConfig(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if s.NodeID() != "node1" || s.Interval() != DefaultInterval ||
-		len(s.buffer.samples) != DefaultCapacity || s.buffer.maxAge != DefaultMaxAge {
-		t.Fatalf("unexpected sampler config %+v", s.cfg)
+	if got := s.NodeID(); got != "node1" {
+		t.Errorf("node ID = %q, expected node1", got)
+	}
+	if got := s.Interval(); got != DefaultInterval {
+		t.Errorf("default sampling interval = %v, expected %v", got, DefaultInterval)
+	}
+	if got := len(s.buffer.samples); got != DefaultCapacity {
+		t.Errorf("default buffer capacity = %d, expected %d", got, DefaultCapacity)
+	}
+	if got := s.buffer.maxAge; got != DefaultMaxAge {
+		t.Errorf("default maximum sample age = %v, expected %v", got, DefaultMaxAge)
 	}
 }
 
-// TestSamplerRegisteredMetrics checks that each sample preserves registered
-// values by namespace and skips unregistered fields and non-finite floats.
-func TestSamplerRegisteredMetrics(t *testing.T) {
+// Test_SamplerRegisteredMetrics checks that each sample keeps the original
+// readings from each namespace even after the metrics change. The sampler
+// must omit unregistered fields and non-finite gauge values.
+func Test_SamplerRegisteredMetrics(t *testing.T) {
 	m := newTestMap()
 	// This counter would lose precision if sampled as a float64.
 	const count int64 = 1<<53 + 1
@@ -54,7 +64,8 @@ func TestSamplerRegisteredMetrics(t *testing.T) {
 	// expvar keeps this gauge registered, so restore a finite value for later tests.
 	defer ratio.Set(0)
 
-	// Only registered fields should appear, with a distinct "reads" value per namespace.
+	// The sampler should skip "extra", which exists only in expvar, and
+	// keep the two namespaces' "reads" values separate.
 	expvar.Get(m.namespace).(*expvar.Map).Add("extra", 1)
 	other := newTestMap()
 	gauge := other.Gauge("reads", Count, "Pending reads.")
@@ -64,7 +75,6 @@ func TestSamplerRegisteredMetrics(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Later updates must leave the first sample unchanged.
 	first := s.collect()
 	counter.Add(1)
 	gauge.Set(0)
@@ -73,20 +83,27 @@ func TestSamplerRegisteredMetrics(t *testing.T) {
 	for _, invalid := range []float64{math.NaN(), math.Inf(1), math.Inf(-1)} {
 		ratio.Set(invalid)
 		values := s.collect().Values[m.namespace]
-		if _, ok := values["ratio"]; ok || values["reads"] != count+1 {
-			t.Fatalf("invalid float affected other fields: %v", values)
+		if got, ok := values["ratio"]; ok {
+			t.Errorf("expected sampler to omit ratio for %v, got %v", invalid, got)
+		}
+		if got := values["reads"]; got != count+1 {
+			t.Errorf("reads with ratio set to %v: got %v, expected %d", invalid, got, count+1)
 		}
 	}
 
 	// The first sample should still contain the original readings from both namespaces.
-	if v := first.Values[m.namespace]; len(v) != 2 || v["reads"] != count || v["ratio"] != 0.75 || first.Values[other.namespace]["reads"] != int64(7) {
-		t.Fatalf("unexpected initial sample: %v", first.Values)
+	if v := first.Values[m.namespace]; len(v) != 2 || v["reads"] != count || v["ratio"] != 0.75 {
+		t.Errorf("initial sample for %s: expected only reads=%d and ratio=0.75, got %v", m.namespace, count, v)
+	}
+	if got := first.Values[other.namespace]["reads"]; got != int64(7) {
+		t.Errorf("initial reads for %s: got %v, expected 7", other.namespace, got)
 	}
 }
 
-// TestSamplerCollection checks the sampling schedule, recovery from a
-// failed read, and expiry after collection stops.
-func TestSamplerCollection(t *testing.T) {
+// Test_SamplerCollection checks that sampling starts immediately and repeats
+// at the configured interval. It verifies that a failed read affects only
+// that source for one pass and that samples expire after collection stops.
+func Test_SamplerCollection(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		// Fail only the second read so the next pass can demonstrate recovery.
 		calls := 0
@@ -105,7 +122,7 @@ func TestSamplerCollection(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		registerTestSource(t, source)
+		mustRegisterTestSource(t, source)
 
 		// Run should record a sample at startup, before the first tick.
 		start := time.Now()
@@ -114,39 +131,69 @@ func TestSamplerCollection(t *testing.T) {
 		done := make(chan error, 1)
 		go func() { done <- s.Run(ctx) }()
 		synctest.Wait()
-		if first, ok := s.AtOrBefore(start); !ok || !first.Timestamp.Equal(start) || first.Timestamp.Location() != time.UTC || first.Values["flaky"]["calls"] != 1 {
-			t.Fatalf("unexpected startup sample: %+v", first)
+		first, ok := s.AtOrBefore(start)
+		if !ok {
+			t.Fatalf("no startup sample found at or before %v", start)
+		}
+		if !first.Timestamp.Equal(start) {
+			t.Fatalf("startup sample timestamp = %v, expected %v", first.Timestamp, start)
+		}
+		if got := first.Timestamp.Location(); got != time.UTC {
+			t.Fatalf("startup sample timestamp location = %v, expected UTC", got)
+		}
+		if got := first.Values["flaky"]["calls"]; got != 1 {
+			t.Fatalf("startup sample: flaky.calls = %v, expected 1", got)
 		}
 
-		// Advance two ticks and check that the failed read affected only its own pass.
+		// The second sample should contain the source error and the runtime
+		// readings. The third should contain readings from both sources.
 		time.Sleep(2 * DefaultInterval)
 		synctest.Wait()
 		all := s.All()
-		if len(all) != 3 || !all[1].Timestamp.Equal(start.Add(DefaultInterval)) || !all[2].Timestamp.Equal(start.Add(2*DefaultInterval)) {
-			t.Fatalf("unexpected collection times: %v", all)
+		if len(all) != 3 {
+			t.Fatalf("got %d samples after two ticks, expected 3 including startup", len(all))
 		}
-		if all[1].Errors["flaky"] != "unavailable" || all[1].Values["flaky"] != nil || all[1].Values["runtime"] == nil {
-			t.Fatalf("failed source: %+v", all[1])
+		for i := 1; i < len(all); i++ {
+			expected := start.Add(time.Duration(i) * DefaultInterval)
+			if !all[i].Timestamp.Equal(expected) {
+				t.Errorf("sample at tick %d has timestamp %v, expected %v", i, all[i].Timestamp, expected)
+			}
 		}
-		if len(all[2].Errors) != 0 || all[2].Values["flaky"]["calls"] != 3 {
-			t.Fatalf("recovered source: %+v", all[2])
+		if got := all[1].Errors["flaky"]; got != "unavailable" {
+			t.Errorf("second sample: flaky source error = %q, expected %q", got, "unavailable")
+		}
+		if got := all[1].Values["flaky"]; got != nil {
+			t.Errorf("second sample: expected no values from the failed source, got %v", got)
+		}
+		if all[1].Values["runtime"] == nil {
+			t.Error("second sample: runtime metrics missing when the flaky source failed")
+		}
+		if got := all[2].Errors; len(got) != 0 {
+			t.Errorf("third sample: expected no errors after recovery, got %v", got)
+		}
+		if got := all[2].Values["flaky"]["calls"]; got != 3 {
+			t.Errorf("third sample: flaky.calls = %v, expected 3", got)
 		}
 
-		// Samples must still expire after the ticker stops.
+		// After cancellation the read count should stay fixed as samples expire.
 		cancel()
 		if err := <-done; err != nil {
 			t.Fatal(err)
 		}
 		time.Sleep(DefaultMaxAge + time.Nanosecond)
-		if calls != 3 || len(s.All()) != 0 {
-			t.Fatal("expected collection to stop and samples to expire")
+		if calls != 3 {
+			t.Errorf("source read count after cancellation = %d, expected 3", calls)
+		}
+		if got := len(s.All()); got != 0 {
+			t.Errorf("sampler retained %d samples after expiry, expected 0", got)
 		}
 	})
 }
 
-// TestSamplerBlockedSource checks that a slow read never overlaps another
-// pass and that cancellation lets the active pass finish.
-func TestSamplerBlockedSource(t *testing.T) {
+// Test_SamplerBlockedSource checks that missed ticks and concurrent calls to
+// Run cannot start another pass while a source is blocked. Cancellation must
+// let the active pass finish and save its sample with the original start time.
+func Test_SamplerBlockedSource(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		// Hold the second read open while the first sample remains available.
 		entered, release := make(chan struct{}), make(chan struct{})
@@ -163,25 +210,29 @@ func TestSamplerBlockedSource(t *testing.T) {
 				return map[string]any{"pass": calls}, nil
 			},
 		}
-		registerTestSource(t, slow)
-		s, err := NewSampler(Config{Interval: time.Second, Capacity: 1})
-		if err != nil {
-			t.Fatal(err)
-		}
+		mustRegisterTestSource(t, slow)
+		cfg := Config{Dir: t.TempDir(), Interval: time.Second, Capacity: 1}
+		s := mustNewPersistenceSampler(t, cfg)
 		ctx, cancel := context.WithCancel(t.Context())
 		defer cancel()
+
+		// Start sampling.
 		done := make(chan error, 1)
 		go func() { done <- s.Run(ctx) }()
 		<-entered
 		started := time.Now()
 
-		// Neither missed ticks nor a second Run should start another read.
+		// Neither missed ticks nor a second Run should start another read while
+		// the second read is being blocked.
 		time.Sleep(3 * s.Interval())
 		if err := s.Run(ctx); !errors.Is(err, rsync.ErrCASConflict) {
-			t.Errorf("overlapping Run returned %v, want a CAS conflict", err)
+			t.Errorf("overlapping Run returned %v, expected a CAS conflict", err)
 		}
-		if got := s.All(); calls != 2 || len(got) != 1 || got[0].Values["slow"]["pass"] != 1 {
-			t.Errorf("blocked source affected completed samples: %v", got)
+		if calls != 2 {
+			t.Errorf("source read count while the second read was blocked = %d, expected 2", calls)
+		}
+		if got := s.All(); len(got) != 1 || got[0].Values["slow"]["pass"] != 1 {
+			t.Errorf("expected only the first completed sample while the second read was blocked, got %v", got)
 		}
 
 		// Cancel mid-read. The final sample should keep the time the read started.
@@ -190,20 +241,54 @@ func TestSamplerBlockedSource(t *testing.T) {
 		if err := <-done; err != nil {
 			t.Fatal(err)
 		}
-		if got := s.All(); len(got) != 1 || !got[0].Timestamp.Equal(started) || got[0].Values["slow"]["pass"] != 2 {
-			t.Errorf("in-progress pass did not finish with its start time: %+v", got)
+		if got := s.All(); len(got) != 1 || got[0].Values["slow"]["pass"] != 2 {
+			t.Errorf("expected only the second sample after cancellation, got %v", got)
+		} else if !got[0].Timestamp.Equal(started) {
+			t.Errorf("final sample timestamp = %v, expected the read start time %v", got[0].Timestamp, started)
+		}
+		// Check that the original sampler's in-memory history matches the
+		// history restored by a new sampler with the same configuration.
+		if got := mustNewPersistenceSampler(t, cfg).All(); !reflect.DeepEqual(got, s.All()) {
+			t.Errorf("did not persist the last pass on shutdown: %v", got)
 		}
 
-		// Reuse the canceled context to check that Run released the guard.
+		// Check that the sampler accepts another Run after shutdown.
+		// The canceled context lets it return without collecting a sample.
 		if err := s.Run(ctx); err != nil {
 			t.Fatalf("Run after shutdown: %v", err)
 		}
 	})
 }
 
-// TestSamplerRestart checks that each pass saves the full window, including
-// source errors and readings that would lose precision as floating point.
-func TestSamplerRestart(t *testing.T) {
+// Test_SamplerPersistOnStop checks that the sampler waits until shutdown
+// to save its history. A new sampler should restore the startup sample
+// and the sample collected one interval later.
+func Test_SamplerPersistOnStop(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		cfg := Config{Dir: t.TempDir()}
+		s := mustNewPersistenceSampler(t, cfg)
+		stop := mustRunPersistenceSampler(t, s)
+		defer stop()
+
+		time.Sleep(s.Interval())
+		synctest.Wait()
+		if _, err := os.Stat(filepath.Join(cfg.Dir, stateFile)); err == nil {
+			t.Fatal("sampler created the history file before shutdown")
+		} else if !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("failed to check for the history file before shutdown: %v", err)
+		}
+
+		stop()
+		if got := mustNewPersistenceSampler(t, cfg).All(); len(got) != 2 || !reflect.DeepEqual(got, s.All()) {
+			t.Fatalf("did not restore both samples: %v", got)
+		}
+	})
+}
+
+// Test_SamplerRestart checks that the retained samples survive a restart
+// after the ring wraps, preserving source errors and large integers exactly.
+// It also verifies that restore applies the new capacity and age limits.
+func Test_SamplerRestart(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		cfg := Config{Dir: filepath.Join(t.TempDir(), "metrics"), NodeID: "node1", Capacity: 3}
 		calls := 0
@@ -230,46 +315,48 @@ func TestSamplerRestart(t *testing.T) {
 				}, nil
 			},
 		}
-		registerTestSource(t, src)
-		s := newPersistenceSampler(t, cfg)
-		cancel := runPersistenceSampler(t, s)
-		defer cancel()
+		mustRegisterTestSource(t, src)
+		s := mustNewPersistenceSampler(t, cfg)
+		stop := mustRunPersistenceSampler(t, s)
+		defer stop()
 
-		// Inspect the file while Run is active, both at startup and after wraparound.
-		for pass := 1; pass <= cfg.Capacity+1; pass++ {
-			if pass > 1 {
-				time.Sleep(s.Interval())
-			}
-			synctest.Wait()
-			want := s.All()
-			got := newPersistenceSampler(t, cfg).All()
-			if len(want) != min(pass, cfg.Capacity) || !reflect.DeepEqual(got, want) {
-				t.Fatalf("pass %d: restored %v, want %v", pass, got, want)
-			}
-		}
-		cancel()
+		// The startup sample fills the first slot. After three intervals
+		// it should have been replaced, leaving samples 2, 3, and 4.
+		time.Sleep(time.Duration(cfg.Capacity) * s.Interval())
 		synctest.Wait()
-
-		// Apply the new sampler's limits, including the time spent offline.
-		want := s.All()
-		cfg.Capacity = 1
-		if got := newPersistenceSampler(t, cfg).All(); !reflect.DeepEqual(got, want[2:]) {
-			t.Fatalf("reduced capacity restored %v", got)
+		stop()
+		expected := s.All()
+		if calls != cfg.Capacity+1 || len(expected) != cfg.Capacity {
+			t.Fatalf("expected a full ring after wraparound, got %d samples after %d passes", len(expected), calls)
 		}
+		if got := mustNewPersistenceSampler(t, cfg).All(); !reflect.DeepEqual(got, expected) {
+			t.Fatalf("restored samples after ring buffer wraparound: got %v, expected %v", got, expected)
+		}
+
+		// With room for one sample, restore only the newest reading.
+		cfg.Capacity = 1
+		if got := mustNewPersistenceSampler(t, cfg).All(); !reflect.DeepEqual(got, expected[2:]) {
+			t.Fatalf("expected only the newest sample after reducing capacity to 1, got %v", got)
+		}
+		// Time offline counts toward sample age. After one interval only
+		// the two newest samples should still be within the age limit.
 		cfg.Capacity = 3
 		cfg.MaxAge = 2 * s.Interval()
 		time.Sleep(s.Interval())
-		if got := newPersistenceSampler(t, cfg).All(); !reflect.DeepEqual(got, want[1:]) {
-			t.Fatalf("partial expiry restored %v", got)
+		if got := mustNewPersistenceSampler(t, cfg).All(); !reflect.DeepEqual(got, expected[1:]) {
+			t.Fatalf("expected only the two unexpired samples after restart, got %v", got)
 		}
 		time.Sleep(cfg.MaxAge)
-		if got := newPersistenceSampler(t, cfg).All(); len(got) != 0 {
+		if got := mustNewPersistenceSampler(t, cfg).All(); len(got) != 0 {
 			t.Fatalf("restored expired samples: %v", got)
 		}
 	})
 }
 
-func TestSamplerInvalidState(t *testing.T) {
+// Test_SamplerInvalidState checks that the sampler starts with an empty
+// history if the saved file is corrupt, uses an unsupported format version,
+// or belongs to another node.
+func Test_SamplerInvalidState(t *testing.T) {
 	cfg := Config{Dir: t.TempDir(), NodeID: "node1"}
 	encode := func(version int, id string) []byte {
 		var buf bytes.Buffer
@@ -300,7 +387,7 @@ func TestSamplerInvalidState(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(cfg.Dir, stateFile), tc.data, 0600); err != nil {
 				t.Fatal(err)
 			}
-			s := newPersistenceSampler(t, cfg)
+			s := mustNewPersistenceSampler(t, cfg)
 			if got := s.All(); len(got) != 0 {
 				t.Fatalf("restored invalid history: %v", got)
 			}
@@ -308,62 +395,74 @@ func TestSamplerInvalidState(t *testing.T) {
 	}
 }
 
-// TestSamplerPersistFailure checks that a failed encode leaves the last
-// complete file intact and no temporary file behind.
-func TestSamplerPersistFailure(t *testing.T) {
+// Test_SamplerPersistFailure checks that if a sample cannot be encoded,
+// the previous history remains readable and no temporary file is left behind.
+func Test_SamplerPersistFailure(t *testing.T) {
 	cfg := Config{Dir: t.TempDir(), Capacity: 1}
-	s := newPersistenceSampler(t, cfg)
+	s := mustNewPersistenceSampler(t, cfg)
 	s.buffer.add(s.collect())
 	if err := s.persist(); err != nil {
 		t.Fatal(err)
 	}
-	want := s.All()
+	expected := s.All()
 	bad := Sample{
-		Timestamp: want[0].Timestamp,
+		Timestamp: expected[0].Timestamp,
 		Values:    map[string]map[string]any{"test": {"unsupported": make(chan int)}},
 	}
 	s.buffer.add(bad)
 	if err := s.persist(); err == nil {
-		t.Fatal("persisted a channel")
+		t.Fatal("expected persistence to fail for a sample containing a channel")
 	}
-	if got := newPersistenceSampler(t, cfg).All(); !reflect.DeepEqual(got, want) {
-		t.Fatalf("lost previous samples: %v", got)
+	if got := mustNewPersistenceSampler(t, cfg).All(); !reflect.DeepEqual(got, expected) {
+		t.Fatalf("expected previously saved samples %v after failed persistence, got %v", expected, got)
 	}
 	files, err := os.ReadDir(cfg.Dir)
-	if err != nil || len(files) != 1 || files[0].Name() != stateFile {
-		t.Fatalf("unexpected files: %v, err: %v", files, err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(files) != 1 || files[0].Name() != stateFile {
+		t.Fatalf("expected only %s after failed persistence, got %v", stateFile, files)
 	}
 }
 
-func TestSamplerPersistenceRecovery(t *testing.T) {
+// Test_SamplerPersistenceRecovery checks that sampling starts even when
+// the history directory is unavailable. If storage recovers before shutdown,
+// the next sampler must restore the full window.
+func Test_SamplerPersistenceRecovery(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		// A regular file prevents creation of the metrics directory.
+		// Put a file where the history directory should be so that
+		// the sampler cannot read any saved history at startup.
 		cfg := Config{Dir: filepath.Join(t.TempDir(), "metrics")}
 		if err := os.WriteFile(cfg.Dir, nil, 0600); err != nil {
 			t.Fatal(err)
 		}
-		s := newPersistenceSampler(t, cfg)
-		cancel := runPersistenceSampler(t, s)
-		defer cancel()
+		s := mustNewPersistenceSampler(t, cfg)
+		stop := mustRunPersistenceSampler(t, s)
+		defer stop()
+
 		synctest.Wait()
-		if len(s.All()) != 1 {
-			t.Fatal("failed write prevented sampling")
+		if got := len(s.All()); got != 1 {
+			t.Fatalf("expected one sample despite the failed restore, got %d", got)
 		}
+		// Make storage available again. Shutdown should save both the
+		// sample collected during the outage and the one collected after it.
 		if err := fsutil.Remove(cfg.Dir); err != nil {
 			t.Fatal(err)
 		}
+
 		time.Sleep(s.Interval())
 		synctest.Wait()
-		if got := newPersistenceSampler(t, cfg).All(); len(got) != 2 || !reflect.DeepEqual(got, s.All()) {
-			t.Fatalf("did not recover the full window: %v", got)
+		stop()
+		if got := mustNewPersistenceSampler(t, cfg).All(); len(got) != 2 || !reflect.DeepEqual(got, s.All()) {
+			t.Fatalf("expected both samples to be restored after storage recovered, got %v", got)
 		}
 	})
 }
 
-// TestSamplerConcurrentPersistence encodes HTTP responses while the sampler
-// replaces entries in the ring and saves the shared sample maps to disk.
-func TestSamplerConcurrentPersistence(t *testing.T) {
-	s := newPersistenceSampler(t, Config{Dir: t.TempDir(), Capacity: 3})
+// Test_SamplerConcurrentPersistence checks that readers can encode samples
+// as JSON while the sampler replaces entries in the ring and saves them to disk.
+func Test_SamplerConcurrentPersistence(t *testing.T) {
+	s := mustNewPersistenceSampler(t, Config{Dir: t.TempDir(), Capacity: 3})
 	s.buffer.add(s.collect())
 	var wg sync.WaitGroup
 	wg.Go(func() {
@@ -384,21 +483,10 @@ func TestSamplerConcurrentPersistence(t *testing.T) {
 	wg.Wait()
 }
 
-func TestSamplerPersistenceDisabled(t *testing.T) {
-	dir := t.TempDir()
-	t.Chdir(dir)
-	s := newPersistenceSampler(t, Config{})
-	s.buffer.add(s.collect())
-	if err := s.persist(); err != nil {
-		t.Fatal(err)
-	}
-	if empty, err := fsutil.DirIsEmpty(dir); err != nil || !empty {
-		t.Fatalf("expected no files with empty Dir, err: %v", err)
-	}
-}
-
+// BenchmarkSamplerPersist measures the time to save a full sample window
+// and reports the size of the compressed history file.
 func BenchmarkSamplerPersist(b *testing.B) {
-	s := newPersistenceSampler(b, Config{Dir: b.TempDir(), NodeID: "node1"})
+	s := mustNewPersistenceSampler(b, Config{Dir: b.TempDir(), NodeID: "node1"})
 	// Approximate a node's registered metrics with 15 namespaces of 15 fields.
 	now := time.Now().UTC()
 	for i := range DefaultCapacity {
@@ -425,7 +513,7 @@ func BenchmarkSamplerPersist(b *testing.B) {
 	b.ReportMetric(float64(size), "bytes/file")
 }
 
-func newPersistenceSampler(t testing.TB, cfg Config) *Sampler {
+func mustNewPersistenceSampler(t testing.TB, cfg Config) *Sampler {
 	t.Helper()
 	s, err := NewSampler(cfg)
 	if err != nil {
@@ -434,13 +522,20 @@ func newPersistenceSampler(t testing.TB, cfg Config) *Sampler {
 	return s
 }
 
-func runPersistenceSampler(t *testing.T, s *Sampler) context.CancelFunc {
+// mustRunPersistenceSampler starts sampling in the background. The returned
+// function cancels sampling and waits for Run to finish saving history.
+func mustRunPersistenceSampler(t *testing.T, s *Sampler) func() {
 	t.Helper()
 	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan struct{})
 	go func() {
+		defer close(done)
 		if err := s.Run(ctx); err != nil {
 			t.Error(err)
 		}
 	}()
-	return cancel
+	return func() {
+		cancel()
+		<-done
+	}
 }

@@ -13,17 +13,21 @@ import (
 	"time"
 )
 
-func TestDeclarations(t *testing.T) {
+// Test_Declarations checks that the registry records each metric's type,
+// unit, and description and shares the metric with expvar. After Reset,
+// the values must be zero and expvar must still reflect subsequent updates.
+func Test_Declarations(t *testing.T) {
 	m := newTestMap()
 	counter := m.Counter("received", Bytes, "Bytes received.")
 	gauge := m.Gauge("pending", Count, "Pending requests.")
 	ratio := m.FloatGauge("compression", Ratio, "Compression ratio.")
-	counter.Add(1<<53 + 1)
+	const count int64 = 1<<53 + 1
+	counter.Add(count)
 	gauge.Set(5)
 	gauge.Add(-1)
 	ratio.Set(0.75)
 
-	want := map[Definition]expvar.Var{
+	expected := map[Definition]expvar.Var{
 		{m.namespace, "received", Counter, "By", "Bytes received."}:    counter,
 		{m.namespace, "pending", Gauge, "", "Pending requests."}:       gauge,
 		{m.namespace, "compression", Gauge, "1", "Compression ratio."}: ratio,
@@ -34,21 +38,21 @@ func TestDeclarations(t *testing.T) {
 			got[d] = v
 		}
 	})
-	if !maps.Equal(got, want) {
-		t.Fatalf("registered metrics = %v, want %v", got, want)
+	if !maps.Equal(got, expected) {
+		t.Fatalf("registered metrics = %v, expected %v", got, expected)
 	}
 	published := expvar.Get(m.namespace).(*expvar.Map)
-	for def, handle := range want {
+	for def, handle := range expected {
 		if published.Get(def.Name) != handle {
-			t.Errorf("expvar and registry have different values for %s", def.Name)
+			t.Errorf("expvar and the registry do not share the same handle for %q", def.Name)
 		}
 	}
-	if counter.Value() != 1<<53+1 || gauge.Value() != 4 || ratio.Value() != 0.75 {
-		t.Fatalf("unexpected values: %s", published)
+	if counter.Value() != count || gauge.Value() != 4 || ratio.Value() != 0.75 {
+		t.Fatalf("expected received=%d, pending=4 and compression=0.75, got %s", count, published)
 	}
 	m.Reset()
 	if counter.Value() != 0 || gauge.Value() != 0 || ratio.Value() != 0 {
-		t.Fatalf("values after reset: %s", published)
+		t.Fatalf("expected all metric values to be zero after Reset, got %s", published)
 	}
 	counter.Add(1)
 	if published.Get("received").(*expvar.Int).Value() != 1 {
@@ -56,7 +60,10 @@ func TestDeclarations(t *testing.T) {
 	}
 }
 
-func TestRegisterSourceInvalid(t *testing.T) {
+// Test_RegisterSourceInvalid checks that a source needs a namespace and a
+// read function. Registration must fail if a metric map or another source
+// already uses the namespace.
+func Test_RegisterSourceInvalid(t *testing.T) {
 	read := func() (map[string]any, error) { return nil, nil }
 	fields := []Definition{{Name: "count", Type: Counter}}
 	for _, src := range []Source{
@@ -67,12 +74,15 @@ func TestRegisterSourceInvalid(t *testing.T) {
 	} {
 		if unregister, err := RegisterSource(src); err == nil {
 			unregister()
-			t.Errorf("accepted invalid source %q", src.Namespace)
+			t.Errorf("RegisterSource accepted an invalid source with namespace %q", src.Namespace)
 		}
 	}
 }
 
-func TestRegisterSource(t *testing.T) {
+// Test_RegisterSource checks that an existing sampler picks up a new source
+// and drops it after unregistration. Changes to the caller's field slice
+// must leave the registered definitions intact.
+func Test_RegisterSource(t *testing.T) {
 	s, err := NewSampler(Config{})
 	if err != nil {
 		t.Fatal(err)
@@ -84,23 +94,32 @@ func TestRegisterSource(t *testing.T) {
 			return map[string]any{"index": uint64(42)}, nil
 		},
 	}
-	unregister := registerTestSource(t, src)
+	unregister := mustRegisterTestSource(t, src)
+	// Editing the original definition must leave the registered name intact.
 	src.Fields[0].Name = "changed"
-	want := Definition{Namespace: "local", Name: "index", Type: Gauge}
-	if !slices.Contains(s.Definitions(), want) || s.collect().Values["local"]["index"] != uint64(42) {
-		t.Fatal("sampler did not discover the registered source")
+	expected := Definition{Namespace: "local", Name: "index", Type: Gauge}
+	if !slices.Contains(s.Definitions(), expected) {
+		t.Fatalf("sampler missing registered definition %+v", expected)
+	}
+	if got := s.collect().Values["local"]["index"]; got != uint64(42) {
+		t.Fatalf("local.index after registration: got %v (%T), expected uint64(42)", got, got)
 	}
 	unregister()
-	if slices.Contains(s.Definitions(), want) || s.collect().Values["local"] != nil {
-		t.Fatal("sampler retained an unregistered source")
+	if slices.Contains(s.Definitions(), expected) {
+		t.Fatalf("sampler retained unregistered definition %+v", expected)
+	}
+	if got := s.collect().Values["local"]; got != nil {
+		t.Fatalf("sampler collected values from unregistered source local: %v", got)
 	}
 }
 
-func TestCollect(t *testing.T) {
+// Test_Collect checks that Collect preserves large integer counters exactly
+// and passes infinite gauge values through to the caller.
+func Test_Collect(t *testing.T) {
 	m := newTestMap()
 	const count int64 = 1<<53 + 1
 	m.Counter("reads", Count, "Reads.").Add(count)
-	// Filtering for JSON is the sampler's responsibility.
+	// Collect must preserve infinity even though JSON cannot represent it.
 	ratio := m.FloatGauge("ratio", Ratio, "Ratio.")
 	ratio.Set(math.Inf(1))
 	defer ratio.Set(0)
@@ -111,19 +130,28 @@ func TestCollect(t *testing.T) {
 			got[d.Name] = value
 		}
 	})
-	if errs != nil || got["reads"] != count || got["ratio"] != math.Inf(1) {
-		t.Fatalf("collected %v, errors %v", got, errs)
+	if errs != nil {
+		t.Fatalf("expected Collect to return no errors, got %v", errs)
+	}
+	if v := got["reads"]; v != count {
+		t.Errorf("collected reads = %v (%T), expected int64(%d)", v, v, count)
+	}
+	if v := got["ratio"]; v != math.Inf(1) {
+		t.Errorf("collected ratio = %v, expected +Inf", v)
 	}
 }
 
-func TestCollectSources(t *testing.T) {
-	registerTestSource(t, Source{
+// Test_CollectSources checks that an error from one source is reported under
+// its namespace and leaves the other source's readings available. Collect
+// must read that source once and skip missing or undeclared fields.
+func Test_CollectSources(t *testing.T) {
+	mustRegisterTestSource(t, Source{
 		Namespace: "failed",
 		Fields:    []Definition{{Name: "count", Type: Counter}},
 		Read:      func() (map[string]any, error) { return nil, errors.New("unavailable") },
 	})
 	reads := 0
-	registerTestSource(t, Source{
+	mustRegisterTestSource(t, Source{
 		Namespace: "local",
 		Fields: []Definition{
 			{Name: "log.index", Type: Gauge, Description: "Last index."},
@@ -142,62 +170,86 @@ func TestCollectSources(t *testing.T) {
 			got[d] = value
 		}
 	})
-	if reads != 1 || !maps.Equal(errs, map[string]string{"failed": "unavailable"}) {
-		t.Fatalf("reads = %d, errors = %v", reads, errs)
+	if reads != 1 {
+		t.Errorf("Collect read the local source %d times, expected 1", reads)
 	}
-	want := map[Definition]any{
+	if expected := map[string]string{"failed": "unavailable"}; !maps.Equal(errs, expected) {
+		t.Errorf("source errors = %v, expected %v", errs, expected)
+	}
+	expected := map[Definition]any{
 		{Namespace: "local", Name: "log.index", Type: Gauge, Description: "Last index."}: uint64(math.MaxUint64),
 		{Namespace: "local", Name: "role", Type: Info}:                                   "Leader",
 	}
-	if !maps.Equal(got, want) {
-		t.Fatalf("collected %v, want %v", got, want)
+	if !maps.Equal(got, expected) {
+		t.Fatalf("collected %v, expected %v", got, expected)
 	}
 }
 
-func TestDuration(t *testing.T) {
+// Test_DurationSet checks that Set records the same duration in whole
+// milliseconds or microseconds according to each gauge's declared unit.
+func Test_DurationSet(t *testing.T) {
 	m := newTestMap()
 	ms := m.Duration("coarse", time.Millisecond, "Coarse duration.")
 	us := m.Duration("fine", time.Microsecond, "Fine duration.")
-	synctest.Test(t, func(t *testing.T) {
-		start := time.Now()
-		const elapsed = 1234567 * time.Nanosecond
-		time.Sleep(elapsed)
-		ms.Since(start)
-		us.Set(elapsed)
-	})
+	const elapsed = 1_234_567 * time.Nanosecond
+	ms.Set(elapsed)
+	us.Set(elapsed)
+
 	got := make(map[string]int64)
 	Do(func(d Definition, v expvar.Var) {
 		if d.Namespace == m.namespace {
 			if d.Type != Gauge {
-				t.Errorf("duration %s has type %s", d.Name, d.Type)
+				t.Errorf("duration %s has type %s, expected %s", d.Name, d.Type, Gauge)
 			}
 			got[d.Unit] = v.(*expvar.Int).Value()
 		}
 	})
-	if !maps.Equal(got, map[string]int64{"ms": 1, "us": 1234}) {
-		t.Fatalf("duration values by unit: %v", got)
+	expected := map[string]int64{"ms": 1, "us": 1234}
+	if !maps.Equal(got, expected) {
+		t.Fatalf("duration values by unit: got %v, expected %v", got, expected)
 	}
 }
 
-func TestDuplicateMetric(t *testing.T) {
+// Test_DurationSince checks that Since records the time elapsed between
+// the supplied start time and the call to Since.
+func Test_DurationSince(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		m := newTestMap()
+		d := m.Duration("elapsed", time.Millisecond, "Elapsed time.")
+		start := time.Now()
+		time.Sleep(5 * time.Millisecond)
+		d.Since(start)
+
+		if got := d.value.Value(); got != 5 {
+			t.Fatalf("Since recorded %d ms, expected 5 ms", got)
+		}
+	})
+}
+
+// Test_DuplicateMetric checks that declaring a gauge with the same name
+// as a counter in the same namespace causes a panic.
+func Test_DuplicateMetric(t *testing.T) {
 	m := newTestMap()
 	m.Counter("requests", Count, "Requests.")
 	defer func() {
 		if recover() == nil {
-			t.Fatal("duplicate metric accepted")
+			t.Fatal("expected a panic when declaring a gauge with an existing counter name")
 		}
 	}()
 	m.Gauge("requests", Count, "Requests.")
 }
 
-// Expvar names persist between repeated runs of a test in the same process.
 var testMapID atomic.Uint64
 
+// newTestMap uses a fresh namespace because expvar registrations survive
+// repeated test runs in the same process.
 func newTestMap() *Map {
 	return NewMap(fmt.Sprintf("test.metrics.%d", testMapID.Add(1)))
 }
 
-func registerTestSource(t *testing.T, src Source) func() {
+// mustRegisterTestSource registers src for the duration of the test.
+// Call the returned function to unregister it before test cleanup.
+func mustRegisterTestSource(t *testing.T, src Source) func() {
 	t.Helper()
 	unregister, err := RegisterSource(src)
 	if err != nil {
