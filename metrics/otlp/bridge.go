@@ -6,7 +6,6 @@ import (
 	"time"
 
 	"github.com/rqlite/rqlite/v10/metrics"
-	"go.opentelemetry.io/otel/attribute"
 	"go.opentelemetry.io/otel/sdk/instrumentation"
 	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 )
@@ -29,8 +28,7 @@ func NewBridge() *Bridge {
 	}
 }
 
-// Produce reads the current values of registered metrics on each call.
-// Only metrics explicitly registered with the metrics package are exported.
+// Produce exports the current values of registered counters and gauges.
 // Produce never returns an error because doing so would suppress the export
 // of all other metrics gathered in the same collection cycle.
 func (b *Bridge) Produce(_ context.Context) ([]metricdata.ScopeMetrics, error) {
@@ -42,11 +40,7 @@ func (b *Bridge) Produce(_ context.Context) ([]metricdata.ScopeMetrics, error) {
 		if d.Namespace == "runtime" {
 			return
 		}
-		if d.Type == metrics.Info {
-			// Represent descriptive state as a gauge, e.g. raft.role{role="Leader"} = 1.
-			if state, ok := value.(string); ok {
-				out = append(out, newMetric(d, int64(1), b.startTime, now, attribute.String(d.Name, state)))
-			}
+		if d.Type != metrics.Counter && d.Type != metrics.Gauge {
 			return
 		}
 		switch v := value.(type) {
@@ -76,16 +70,15 @@ func (b *Bridge) Produce(_ context.Context) ([]metricdata.ScopeMetrics, error) {
 
 // newMetric returns a single metric holding the given value, either as a
 // gauge, or as a monotonic cumulative sum starting at startTime.
-func newMetric[N int64 | float64](d metrics.Definition, value N, startTime, now time.Time, attrs ...attribute.KeyValue) metricdata.Metrics {
+func newMetric[N int64 | float64](d metrics.Definition, value N, startTime, now time.Time) metricdata.Metrics {
 	m := metricdata.Metrics{
 		Name:        "rqlite." + d.Namespace + "." + d.Name,
 		Unit:        d.Unit,
 		Description: d.Description,
 	}
 	dp := metricdata.DataPoint[N]{
-		Attributes: attribute.NewSet(attrs...),
-		Time:       now,
-		Value:      value,
+		Time:  now,
+		Value: value,
 	}
 	if d.Type != metrics.Counter {
 		m.Data = metricdata.Gauge[N]{
