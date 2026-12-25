@@ -2,10 +2,36 @@ package wal
 
 import (
 	"bytes"
+	"encoding/binary"
 	"io"
 	"os"
 	"testing"
 )
+
+// Test_WALChecksum verifies that each byte order extends a nonzero running
+// checksum across multiple pairs of words, including uint32 wraparound.
+func Test_WALChecksum(t *testing.T) {
+	data := []byte{0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15}
+	for _, tc := range []struct {
+		name         string
+		order        binary.ByteOrder
+		want0, want1 uint32
+	}{
+		{"little", binary.LittleEndian, 0x0cb359cc, 0x6d778134},
+		{"big", binary.BigEndian, 0x00af5dd8, 0x58708849},
+		{"wrapped", struct{ binary.ByteOrder }{binary.BigEndian}, 0x00af5dd8, 0x58708849},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s0, s1, err := WALChecksum(tc.order, 0x12345678, 0x9abcdef0, data)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if s0 != tc.want0 || s1 != tc.want1 {
+				t.Fatalf("checksum = (%08x, %08x), want (%08x, %08x)", s0, s1, tc.want0, tc.want1)
+			}
+		})
+	}
+}
 
 func TestReader(t *testing.T) {
 	t.Run("OK", func(t *testing.T) {
@@ -239,4 +265,17 @@ func TestReader(t *testing.T) {
 			t.Fatalf("unexpected error: %#v", err)
 		}
 	})
+}
+
+// BenchmarkWALChecksum measures the cost of checksumming one 4 KiB WAL page.
+func BenchmarkWALChecksum(b *testing.B) {
+	page := make([]byte, 4096)
+	for _, order := range []binary.ByteOrder{binary.LittleEndian, binary.BigEndian} {
+		b.Run(order.String(), func(b *testing.B) {
+			b.SetBytes(int64(len(page)))
+			for b.Loop() {
+				WALChecksum(order, 0, 0, page)
+			}
+		})
+	}
 }
