@@ -9,7 +9,7 @@ from concurrent.futures import ThreadPoolExecutor
 from helpers import Cluster, Node, TIMEOUT
 
 RQLITED_PATH = os.environ['RQLITED_PATH']
-CLIENTS = 5
+CLIENTS = 10
 REQUESTS_PER_CLIENT = 1500
 ROWS_PER_TABLE = CLIENTS * REQUESTS_PER_CLIENT
 
