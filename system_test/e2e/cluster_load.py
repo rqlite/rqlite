@@ -10,7 +10,8 @@ from helpers import Cluster, Node, TIMEOUT
 
 RQLITED_PATH = os.environ['RQLITED_PATH']
 CLIENTS = 5
-REQUESTS_PER_CLIENT = 500
+REQUESTS_PER_CLIENT = 1500
+ROWS_PER_TABLE = CLIENTS * REQUESTS_PER_CLIENT
 
 SCHEMA = [
   """CREATE TABLE orders (
@@ -56,6 +57,9 @@ class TestClusterLoad(unittest.TestCase):
     result = self.cluster.wait_for_leader().execute_raw(json.dumps(SCHEMA))
     self.assertEqual(result, {'results': [{}] * len(SCHEMA)})
 
+    tables = ('orders', 'receipts', 'items')
+    print(f'Inserting {ROWS_PER_TABLE * len(tables):,} rows total ({ROWS_PER_TABLE:,} per table) '
+          f'with {CLIENTS} clients sending {REQUESTS_PER_CLIENT:,} requests each', flush=True)
     start = threading.Barrier(CLIENTS, timeout=TIMEOUT)
     with ThreadPoolExecutor(max_workers=CLIENTS) as pool:
       clients = [pool.submit(self.write_orders, client_id, start) for client_id in range(CLIENTS)]
@@ -68,7 +72,7 @@ class TestClusterLoad(unittest.TestCase):
     for node in self.cluster.nodes:
       node.wait_for_fsm_index(index)
 
-    for table in ('orders', 'receipts', 'items'):
+    for table in tables:
       expected = self.read_table(leader, table)
       for node in self.cluster.nodes:
         if node != leader:
@@ -100,7 +104,8 @@ class TestClusterLoad(unittest.TestCase):
     context = f'{table} on node {node.node_id}'
     self.assertNotIn('error', result, context)
     rows = result.get('values', [])
-    self.assertEqual(len(rows), CLIENTS * REQUESTS_PER_CLIENT, context)
+    print(f'Read {len(rows):,} rows from {context}', flush=True)
+    self.assertEqual(len(rows), ROWS_PER_TABLE, context)
     return rows
 
 if __name__ == "__main__":
