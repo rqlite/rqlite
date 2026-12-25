@@ -17,11 +17,16 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/rqlite/rqlite/v10/auth"
+	_ "github.com/rqlite/rqlite/v10/cdc" // Register CDC metrics for the console metadata test.
 	cluster "github.com/rqlite/rqlite/v10/cluster/proto"
 	command "github.com/rqlite/rqlite/v10/command/proto"
 	"github.com/rqlite/rqlite/v10/db"
+	"github.com/rqlite/rqlite/v10/http/console"
+	"github.com/rqlite/rqlite/v10/metrics"
 	"github.com/rqlite/rqlite/v10/proxy"
 	"github.com/rqlite/rqlite/v10/queue"
 	"github.com/rqlite/rqlite/v10/store"
@@ -1389,6 +1394,264 @@ func Test_getSubJSON_RejectsTrailingData(t *testing.T) {
 	}
 }
 
+// TestMetricsSamples checks that a client can poll from its last timestamp
+// without duplicating samples or missing a sample when the ring wraps.
+func TestMetricsSamples(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		// Use a fractional start time so rounding a timestamp would repeat a sample.
+		time.Sleep(123_456_789 * time.Nanosecond)
+		start := time.Now().UTC()
+		cfg := metrics.Config{NodeID: "node1", Capacity: 3, Interval: time.Second}
+		unregister, err := metrics.RegisterSource(store.New(&store.Config{}, nil).RaftMetrics())
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(unregister)
+		sampler, err := metrics.NewSampler(cfg)
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := New("", nil, nil, nil, nil)
+		s.MetricsSampler = sampler
+		s.CDCEnabled = true
+
+		if got := fetchSamples(t, s, ""); len(got) != 0 {
+			t.Fatal("expected an empty array before sampling starts")
+		}
+
+		// A closed store should leave the other namespaces available at startup.
+		ctx, cancel := context.WithCancel(t.Context())
+		defer cancel()
+		go func() {
+			if err := sampler.Run(ctx); err != nil {
+				t.Error(err)
+			}
+		}()
+		synctest.Wait()
+		first := fetchSamples(t, s, "?pretty")
+		if len(first) != 1 || first[0].Errors["raft"] != store.ErrNotOpen.Error() || first[0].Values["http"] == nil {
+			t.Fatalf("unexpected startup sample: %v", first)
+		}
+
+		// Poll twice at the same timestamp, first before and then after new data arrives.
+		cursor := "?since=" + url.QueryEscape(first[0].Timestamp.Format(time.RFC3339Nano))
+		if got := fetchSamples(t, s, cursor); len(got) != 0 {
+			t.Fatal("poll repeated the previous sample")
+		}
+		time.Sleep(2 * cfg.Interval)
+		synctest.Wait()
+		got := fetchSamples(t, s, cursor)
+		if len(got) != 2 || !got[0].Timestamp.Equal(start.Add(cfg.Interval)) || !got[1].Timestamp.Equal(start.Add(2*cfg.Interval)) {
+			t.Fatalf("unexpected incremental samples: %v", got)
+		}
+
+		// Once the cursor has been evicted, return everything still available.
+		time.Sleep(cfg.Interval)
+		synctest.Wait()
+		got = fetchSamples(t, s, cursor)
+		if len(got) != cfg.Capacity {
+			t.Fatalf("got %d samples after wrap, want %d", len(got), cfg.Capacity)
+		}
+		for i, sample := range got {
+			if !sample.Timestamp.Equal(start.Add(time.Duration(i+1) * cfg.Interval)) {
+				t.Fatalf("sample %d out of order: %v", i, sample.Timestamp)
+			}
+		}
+
+		// Between ticks, at returns the earlier reading and since starts with the next.
+		between := url.QueryEscape(got[0].Timestamp.Add(time.Nanosecond).Format(time.RFC3339Nano))
+		at := fetchSamples(t, s, "?at="+between)
+		newer := fetchSamples(t, s, "?since="+between)
+		if len(at) != 1 || !at[0].Timestamp.Equal(got[0].Timestamp) || len(newer) != 2 || !newer[0].Timestamp.Equal(got[1].Timestamp) {
+			t.Fatalf("incorrect boundary at %s", between)
+		}
+
+		// Even without another write, a poll must discard expired samples.
+		cancel()
+		synctest.Wait()
+		time.Sleep(metrics.DefaultMaxAge + time.Nanosecond)
+		if got := fetchSamples(t, s, cursor); len(got) != 0 {
+			t.Fatal("poll returned expired samples")
+		}
+	})
+}
+
+// TestMetricsMetadata checks that clients can interpret samples without
+// splitting dotted names or waiting for every source to become available.
+func TestMetricsMetadata(t *testing.T) {
+	// The sampler hasn't run, so a response derived from live samples would be empty.
+	st := store.New(&store.Config{}, nil)
+	for _, src := range []metrics.Source{st.RaftMetrics(), st.FileMetrics()} {
+		unregister, err := metrics.RegisterSource(src)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(unregister)
+	}
+	sampler, err := metrics.NewSampler(metrics.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := New("", nil, nil, nil, nil)
+	s.MetricsSampler = sampler
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/metrics/metadata?pretty", nil))
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), "\n    ") {
+		t.Fatalf("expected indented metadata, got %d: %s", w.Code, w.Body)
+	}
+
+	// Check the exact keys the console will use to look up a sample's units and type.
+	var defs map[string]map[string]map[string]string
+	if err := json.Unmarshal(w.Body.Bytes(), &defs); err != nil {
+		t.Fatal(err)
+	}
+	if defs["runtime"]["memstats.HeapAlloc"]["unit"] != metrics.Bytes ||
+		defs["raft"]["role"]["type"] != string(metrics.Info) ||
+		defs["http"]["queries"]["type"] != string(metrics.Counter) {
+		t.Fatal("missing runtime, Raft or HTTP metadata")
+	}
+	for _, d := range sampler.Definitions() {
+		f := defs[d.Namespace][d.Name]
+		if f["type"] != string(d.Type) || f["unit"] != d.Unit || f["description"] != d.Description {
+			t.Errorf("unexpected definition for %s.%s: %v", d.Namespace, d.Name, f)
+		}
+	}
+
+	// Check every card, chart and footer against the node's actual metric definitions.
+	data, err := console.Assets.ReadFile("static/monitoring.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	type reading struct {
+		Metric  string
+		Sum     []string
+		Kind    string
+		Sub     string
+		SubKind string
+	}
+	var layout map[string]struct {
+		Cards  []reading
+		Charts []struct {
+			Kind   string
+			Series []reading
+		}
+		Counters []reading
+	}
+	if err := json.Unmarshal(data, &layout); err != nil {
+		t.Fatal(err)
+	}
+	units := map[string]string{
+		"": metrics.Count, "info": metrics.Count, "count": metrics.Count, "rate": metrics.Count,
+		"bytes": metrics.Bytes, "bytesRate": metrics.Bytes, "ms": "ms", "us": "us",
+	}
+	check := func(ref, kind string) {
+		namespace, name, _ := strings.Cut(ref, "/")
+		d := defs[namespace][name]
+		if d == nil {
+			t.Errorf("dashboard references unknown metric %q", ref)
+			return
+		}
+		unit, ok := units[kind]
+		if !ok {
+			t.Errorf("unknown dashboard format %q for %s", kind, ref)
+		} else if d["unit"] != unit {
+			t.Errorf("dashboard expects unit %q for %s, got %q", unit, ref, d["unit"])
+		}
+		if (kind == "info") != (d["type"] == string(metrics.Info)) {
+			t.Errorf("dashboard format %q does not match %s type %q", kind, ref, d["type"])
+		}
+		// Raft's applied index is a gauge that advances as entries are applied.
+		if (kind == "rate" || kind == "bytesRate") && ref != "raft/applied_index" && d["type"] != string(metrics.Counter) {
+			t.Errorf("expected a counter for the rate of %s, got %s", ref, d["type"])
+		}
+	}
+	sub := regexp.MustCompile(`\{([^}]+)\}`)
+	checkReading := func(r reading, kind string) {
+		if len(r.Sum) == 0 {
+			check(r.Metric, kind)
+		}
+		for _, ref := range r.Sum {
+			check(ref, kind)
+		}
+		for _, match := range sub.FindAllStringSubmatch(r.Sub, -1) {
+			check(match[1], r.SubKind)
+		}
+	}
+	for _, group := range layout {
+		for _, chart := range group.Charts {
+			for _, series := range chart.Series {
+				checkReading(series, chart.Kind)
+			}
+		}
+		for _, r := range append(group.Cards, group.Counters...) {
+			checkReading(r, r.Kind)
+		}
+	}
+}
+
+// TestMetricsRequests checks access control and errors for both metrics endpoints.
+func TestMetricsRequests(t *testing.T) {
+	// A user with only status permission should be able to read both endpoints.
+	creds := &mockCredentialStore{aaFunc: func(user, password, perm string) bool {
+		return user == "reader" && perm == auth.PermStatus
+	}}
+	s := New("", nil, nil, nil, creds)
+	sampler, err := metrics.NewSampler(metrics.Config{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{"/metrics/samples", "/metrics/metadata"} {
+		s.MetricsSampler = nil
+		r := httptest.NewRequest(http.MethodGet, path, nil)
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, r)
+		if w.Code != http.StatusUnauthorized {
+			t.Errorf("%s: unauthenticated request got %d", path, w.Code)
+		}
+
+		// Authenticate before revealing whether the node has a sampler.
+		r.SetBasicAuth("reader", "")
+		w = httptest.NewRecorder()
+		s.ServeHTTP(w, r)
+		if w.Code != http.StatusServiceUnavailable {
+			t.Errorf("%s: missing sampler got %d", path, w.Code)
+		}
+		s.MetricsSampler = sampler
+		w = httptest.NewRecorder()
+		s.ServeHTTP(w, r)
+		if w.Code != http.StatusOK {
+			t.Errorf("%s: status permission got %d", path, w.Code)
+		}
+		r.Method = http.MethodPost
+		w = httptest.NewRecorder()
+		s.ServeHTTP(w, r)
+		if w.Code != http.StatusMethodNotAllowed || w.Header().Get("Allow") != http.MethodGet {
+			t.Errorf("%s: POST got %d, Allow %q", path, w.Code, w.Header().Get("Allow"))
+		}
+	}
+
+	// A valid point lookup with no match differs from a malformed filter.
+	for _, tc := range []struct {
+		query     string
+		statusExp int
+	}{
+		{"at=", http.StatusBadRequest},
+		{"since=", http.StatusBadRequest},
+		{"at=bad", http.StatusBadRequest},
+		{"since=bad", http.StatusBadRequest},
+		{"at=2026-01-01T00:00:00Z&since=2026-01-01T00:00:00Z", http.StatusBadRequest},
+		{"at=2026-01-01T00:00:00Z", http.StatusNotFound},
+	} {
+		r := httptest.NewRequest(http.MethodGet, "/metrics/samples?"+tc.query, nil)
+		r.SetBasicAuth("reader", "")
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, r)
+		if w.Code != tc.statusExp {
+			t.Errorf("%s: got %d, want %d", tc.query, w.Code, tc.statusExp)
+		}
+	}
+}
+
 func Test_RegisterStatus(t *testing.T) {
 	var stats *mockStatusReporter
 	m := &MockStore{}
@@ -1906,10 +2169,15 @@ func Test_UIStaticAssets(t *testing.T) {
 	// Every script index.html loads must be served from the embedded assets.
 	for _, asset := range []string{
 		"/console/static/css/style.css",
+		"/console/static/css/cluster.css",
+		"/console/static/css/monitoring.css",
 		"/console/static/js/api.js",
 		"/console/static/js/schema.js",
 		"/console/static/js/app.js",
 		"/console/static/js/cluster.js",
+		"/console/static/js/monitoring-export.js",
+		"/console/static/js/monitoring.js",
+		"/console/static/monitoring.json",
 	} {
 		resp, err := client.Get(host + asset)
 		if err != nil {
@@ -4287,4 +4555,32 @@ func Test_ErrorsParam(t *testing.T) {
 	if got, exp := do("/db/query", q+"&errors=v1", false), `{"results":[{`+v1+`}]}`; got != exp {
 		t.Fatalf("GET /db/query errors=v1: exp %s, got %s", exp, got)
 	}
+}
+
+func fetchSamples(t *testing.T, s *Service, query string) []metrics.Sample {
+	t.Helper()
+	w := httptest.NewRecorder()
+	s.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/metrics/samples"+query, nil))
+	if w.Code != http.StatusOK || w.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("%s: got %d, headers %v", query, w.Code, w.Header())
+	}
+	if query == "?pretty" && !strings.Contains(w.Body.String(), "\n    ") {
+		t.Fatal("expected indented samples")
+	}
+	var resp struct {
+		ID         string           `json:"id"`
+		Start      time.Time        `json:"start_time"`
+		Time       time.Time        `json:"time"`
+		Interval   string           `json:"collection_interval"`
+		CDCEnabled bool             `json:"cdc_enabled"`
+		Values     []metrics.Sample `json:"values"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if !resp.Start.Equal(s.start) || resp.ID != s.MetricsSampler.NodeID() || resp.Interval != s.MetricsSampler.Interval().String() ||
+		resp.CDCEnabled != s.CDCEnabled || !resp.Time.Equal(time.Now()) || resp.Values == nil {
+		t.Fatalf("unexpected samples response: %s", w.Body)
+	}
+	return resp.Values
 }

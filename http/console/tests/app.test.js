@@ -31,7 +31,8 @@ function consoleApp(overrides = {}) {
     }
     const document = {
         ...element(), documentElement: element(), getElementById: get,
-        createElement: element, createTextNode: text => text
+        createElement: element, createTextNode: text => text,
+        dispatchEvent() {}
     };
     const uploads = [];
     const intervals = new Set();
@@ -43,6 +44,7 @@ function consoleApp(overrides = {}) {
         ConsoleAPI: require("../static/js/api.js"),
         ConsoleSchema: require("../static/js/schema.js"),
         localStorage: { getItem() { return null; }, setItem() {} },
+        setTimeout() {},
         setInterval(fn) { intervals.add(fn); return fn; },
         clearInterval(fn) { intervals.delete(fn); },
         XMLHttpRequest: class {
@@ -264,4 +266,99 @@ test("schema includes both kinds of generated columns", async () => {
     assert.match(html, /3 columns/);
     assert.match(html, /Generated \(virtual\)/);
     assert.match(html, /Generated \(stored\)/);
+});
+
+function memoryStorage() {
+    const settings = new Map();
+    return {
+        getItem: key => settings.get(key) ?? null,
+        setItem: (key, value) => settings.set(key, value)
+    };
+}
+
+test("the new badge stays hidden after visiting Monitoring, even on reload", () => {
+    const localStorage = memoryStorage();
+    const window = { ...element(), location: { hash: "" } };
+    const { get } = consoleApp({ localStorage, window, CustomEvent: class {} });
+    const badge = get("monitoring-new-badge");
+    assert.equal(badge.hidden, false);
+
+    window.location.hash = "#monitoring";
+    window.events.hashchange();
+    assert.equal(badge.hidden, true);
+    assert.equal(consoleApp({ localStorage }).get("monitoring-new-badge").hidden, true);
+});
+
+test("the Monitoring badge expires 30 days after first display, even across reloads", () => {
+    const localStorage = memoryStorage();
+    const day = 24 * 60 * 60 * 1000;
+    let now = Date.now();
+    let timer;
+    function loadBadge() {
+        const { get } = consoleApp({
+            localStorage,
+            Date: class extends Date { static now() { return now; } },
+            setTimeout(fn, delay) { timer = { fn, delay }; }
+        });
+        return get("monitoring-new-badge");
+    }
+
+    assert.equal(loadBadge().hidden, false);
+    now += 30 * day - 1;
+    const badge = loadBadge();
+    assert.equal(badge.hidden, false);
+    assert.equal(timer.delay, 1);
+    now++;
+    timer.fn();
+    assert.equal(badge.hidden, true);
+    assert.equal(loadBadge().hidden, true);
+});
+
+test("breadcrumb group is clickable only under Workspace, not Operations or Nodes", () => {
+    const tabs = ["status", "query", "monitoring"].map(name => {
+        const el = element();
+        el.getAttribute = attr => attr === "data-tab" ? name : null;
+        el.removeAttribute = () => {};
+        return el;
+    });
+    const elements = new Map();
+    const get = id => elements.has(id) ? elements.get(id) : (elements.set(id, element()), elements.get(id));
+    const doc = {
+        ...element(), documentElement: element(), getElementById: get,
+        createElement: element, createTextNode: text => text,
+        querySelectorAll: sel => sel === ".tab" ? tabs : [],
+        dispatchEvent() {}
+    };
+    consoleApp({ document: doc, CustomEvent: function (type) { this.type = type; } });
+
+    const root = get("breadcrumb-root");
+    const group = get("breadcrumb-group");
+    const current = get("breadcrumb-current");
+    assert.equal(root.hidden, false);
+    assert.equal(group.hidden, true);
+    assert.equal(root.textContent, "Workspace");
+
+    // Operations -> Monitoring: static group label is shown, clickable root is hidden.
+    tabs[2].events.click();
+    assert.equal(root.hidden, true);
+    assert.equal(group.hidden, false);
+    assert.equal(group.textContent, "Operations");
+    assert.equal(current.textContent, "Monitoring");
+    root.events.click();
+    assert.equal(current.textContent, "Monitoring");
+
+    // Nodes -> This node: static group label is shown, clickable root is hidden.
+    doc.events["rqlite:show-node"]();
+    assert.equal(root.hidden, true);
+    assert.equal(group.hidden, false);
+    assert.equal(group.textContent, "Nodes");
+    assert.equal(current.textContent, "This node");
+
+    // Workspace -> Query: clickable Workspace root returns to Topology.
+    tabs[1].events.click();
+    assert.equal(root.hidden, false);
+    assert.equal(group.hidden, true);
+    assert.equal(current.textContent, "Query");
+    root.events.click();
+    assert.equal(current.textContent, "Topology");
 });

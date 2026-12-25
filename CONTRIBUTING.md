@@ -19,7 +19,7 @@ If the author of an AI-generated doesn't engage with comments on the PR, the PR 
 The value of PRs has decreased significantly. Producing code is now cheap, and PRs are a poor signal for understanding. But some things remain valuable.
 - A feature request that explains what value it would deliver and why it is coherent with the existing feature set.
 - A feature request that shows a new potential application of rqlite.
-- A bug report with a clear reproduction scenario, ideally a unit test as filed as a PR that then fails in CI.
+- A bug report with a clear reproduction scenario, ideally a unit test filed as a PR that then fails in CI.
 - A bug report from the field. Issues with an actual production use cases are very valuable because it shows you're really using the system.
 
 Specifications are the new thing of value. Providing a PR is often of little value. Anyone can produce a PR now.

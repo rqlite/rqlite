@@ -1,0 +1,230 @@
+package metrics
+
+import (
+	"bufio"
+	"compress/gzip"
+	"context"
+	"encoding/gob"
+	"errors"
+	"expvar"
+	"fmt"
+	"io"
+	"log"
+	"math"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/rqlite/rqlite/v10/internal/fsutil"
+	"github.com/rqlite/rqlite/v10/internal/rsync"
+)
+
+// Default sampling interval and retention limits.
+const (
+	DefaultInterval = 10 * time.Second
+	DefaultMaxAge   = 30 * time.Minute
+	DefaultCapacity = int(DefaultMaxAge / DefaultInterval)
+)
+
+// Config controls a Sampler. Zero values select the defaults.
+type Config struct {
+	NodeID   string
+	Dir      string // Restore history at startup and save it on shutdown. Empty keeps samples in memory only.
+	Interval time.Duration
+	Capacity int
+	MaxAge   time.Duration
+}
+
+// Sample holds one collection pass. Timestamp is the UTC start of the pass.
+// Values and Errors are keyed by namespace. Readers share these maps with
+// the sampler and must treat them as read-only.
+type Sample struct {
+	Timestamp time.Time                 `json:"timestamp"`
+	Values    map[string]map[string]any `json:"values"`
+	Errors    map[string]string         `json:"errors,omitempty"`
+}
+
+// Sampler periodically records all registered metrics.
+type Sampler struct {
+	cfg    Config
+	runCAS rsync.CheckAndSet
+	buffer buffer
+	logger *log.Logger
+}
+
+// NewSampler prepares a sampler and restores any saved history for this node.
+// Collection begins when Run is called.
+func NewSampler(cfg Config) (*Sampler, error) {
+	if cfg.Interval < 0 || cfg.Capacity < 0 || cfg.MaxAge < 0 {
+		return nil, errors.New("sampling interval, capacity and maximum age must be non-negative")
+	}
+	if cfg.Interval == 0 {
+		cfg.Interval = DefaultInterval
+	}
+	if cfg.Capacity == 0 {
+		cfg.Capacity = DefaultCapacity
+	}
+	if cfg.MaxAge == 0 {
+		cfg.MaxAge = DefaultMaxAge
+	}
+	s := &Sampler{cfg: cfg}
+	s.buffer = newBuffer(cfg.Capacity, cfg.MaxAge)
+	s.logger = log.New(os.Stderr, "[metrics-sampler] ", log.LstdFlags)
+	if err := s.restore(); err != nil {
+		s.logger.Printf("failed to restore metrics samples: %s", err)
+	}
+	return s, nil
+}
+
+// Definitions returns the metadata for all sources, including unavailable ones.
+func (s *Sampler) Definitions() []Definition {
+	var defs []Definition
+	Do(func(d Definition, _ expvar.Var) { defs = append(defs, d) })
+	for _, src := range registeredSources() {
+		defs = append(defs, src.Fields...)
+	}
+	return defs
+}
+
+// NodeID returns the ID of the node collecting the samples.
+func (s *Sampler) NodeID() string { return s.cfg.NodeID }
+
+// Interval returns the time between collection passes.
+func (s *Sampler) Interval() time.Duration { return s.cfg.Interval }
+
+// All returns the retained samples in timestamp order, oldest first.
+func (s *Sampler) All() []Sample { return s.buffer.all() }
+
+// Since returns retained samples strictly newer than t, oldest first.
+func (s *Sampler) Since(t time.Time) []Sample { return s.buffer.since(t) }
+
+// AtOrBefore returns the newest retained sample at or before t.
+func (s *Sampler) AtOrBefore(t time.Time) (Sample, bool) { return s.buffer.atOrBefore(t) }
+
+// Run collects immediately, then once per interval until ctx is canceled.
+// Passes never overlap, so a slow source never has to handle concurrent
+// reads from this sampler. Before returning, Run finishes any in-progress
+// pass and saves the retained samples if a directory is configured.
+func (s *Sampler) Run(ctx context.Context) error {
+	if err := s.runCAS.Begin("sampler"); err != nil {
+		return fmt.Errorf("metrics sampler is already running: %w", err)
+	}
+	defer s.runCAS.End()
+	defer func() {
+		if err := s.persist(); err != nil {
+			s.logger.Printf("failed to persist metrics samples on stop: %s", err)
+		}
+	}()
+
+	ticker := time.NewTicker(s.cfg.Interval)
+	defer ticker.Stop()
+	for ctx.Err() == nil {
+		s.buffer.add(s.collect())
+
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-ticker.C:
+		}
+	}
+	return nil
+}
+
+func (s *Sampler) collect() Sample {
+	sample := Sample{Timestamp: time.Now().UTC(), Values: make(map[string]map[string]any)}
+	sample.Errors = Collect(func(d Definition, value any) {
+		// Non-finite floats cannot be represented in JSON.
+		if f, ok := value.(float64); ok && (math.IsNaN(f) || math.IsInf(f, 0)) {
+			return
+		}
+		fields := sample.Values[d.Namespace]
+		if fields == nil {
+			fields = make(map[string]any)
+			sample.Values[d.Namespace] = fields
+		}
+		fields[d.Name] = value
+	})
+	return sample
+}
+
+const (
+	stateFile    = "samples.gob.gz"
+	stateVersion = 1
+)
+
+// Gob preserves the concrete numeric types in Sample.Values, including
+// counters and Raft indexes too large to represent exactly as float64.
+type persistedState struct {
+	Version int
+	NodeID  string
+	Samples []Sample
+}
+
+// persist atomically replaces the saved sample window. The copy from
+// All lets readers continue while we compress and write the samples.
+func (s *Sampler) persist() error {
+	if s.cfg.Dir == "" {
+		return nil
+	}
+	// Storage may have been unavailable at startup.
+	if err := fsutil.EnsureDirExists(s.cfg.Dir); err != nil {
+		return err
+	}
+	state := persistedState{Version: stateVersion, NodeID: s.cfg.NodeID, Samples: s.All()}
+	f, err := os.CreateTemp(s.cfg.Dir, stateFile+".tmp-*")
+	if err != nil {
+		return err
+	}
+	defer fsutil.Remove(f.Name())
+
+	gz := gzip.NewWriter(f)
+	encodeErr := gob.NewEncoder(gz).Encode(&state)
+	if err := errors.Join(encodeErr, gz.Close(), f.Close()); err != nil {
+		return err
+	}
+	// A restart should see a complete window. We don't need to sync it to disk.
+	return fsutil.Rename(f.Name(), filepath.Join(s.cfg.Dir, stateFile))
+}
+
+// restore validates the complete file before adding any samples, so a bad
+// file leaves the sampler empty. The current retention limits still apply.
+func (s *Sampler) restore() error {
+	if s.cfg.Dir == "" {
+		return nil
+	}
+	f, err := os.Open(filepath.Join(s.cfg.Dir, stateFile))
+	if errors.Is(err, os.ErrNotExist) {
+		return fsutil.EnsureDirExists(s.cfg.Dir)
+	}
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	gz, err := gzip.NewReader(f)
+	if err != nil {
+		return err
+	}
+	defer gz.Close()
+
+	var state persistedState
+	r := bufio.NewReader(gz)
+	if err := gob.NewDecoder(r).Decode(&state); err != nil {
+		return err
+	}
+	// Gob can finish before gzip has checked the trailer. Require EOF.
+	if _, err := r.ReadByte(); err == nil {
+		return errors.New("unexpected data after metrics samples")
+	} else if err != io.EOF {
+		return err
+	}
+	if state.Version != stateVersion {
+		return fmt.Errorf("unsupported metrics sample version %d", state.Version)
+	}
+	if state.NodeID != s.cfg.NodeID {
+		return fmt.Errorf("metrics samples belong to node %q, expected %q", state.NodeID, s.cfg.NodeID)
+	}
+	for _, sample := range state.Samples {
+		s.buffer.add(sample)
+	}
+	return nil
+}

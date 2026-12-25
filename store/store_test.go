@@ -25,7 +25,7 @@ import (
 
 // testRaftTimeout is the Raft heartbeat, election, and leader-lease timeout
 // used by Stores created for testing.
-const testRaftTimeout = 100 * time.Millisecond
+const testRaftTimeout = 150 * time.Millisecond
 
 // Test_NonOpenStore tests that a non-open Store handles public methods correctly.
 func Test_NonOpenStore(t *testing.T) {
@@ -544,6 +544,11 @@ func Test_StoreSingleNodeNotOpen(t *testing.T) {
 
 	if _, err := s.Stats(); err != nil {
 		t.Fatalf("stats fetch returned error for non-open store: %s", err)
+	}
+
+	// Sampling can begin before the store has created its Raft instance.
+	if values, err := s.RaftMetrics().Read(); err != ErrNotOpen || values != nil {
+		t.Fatalf("Raft metrics before Open: got %v, %v", values, err)
 	}
 
 	// Check key methods handle being called when Store is not open.

@@ -1,7 +1,6 @@
 package cdc
 
 import (
-	"expvar"
 	"fmt"
 	"io"
 	"math"
@@ -381,10 +380,10 @@ func Test_ServiceRestart_NoDupes(t *testing.T) {
 
 	// Send the same event, ensure it is not forwarded because the
 	// FIFO's highest-key-written logic will drop it.
-	currentDrop := stats.Get(numFIFOEnqueueIgnored).(*expvar.Int).Value()
+	currentDrop := numFIFOEnqueueIgnored.Value()
 	in2 <- evs
 	testPoll(t, func() bool {
-		return stats.Get(numFIFOEnqueueIgnored).(*expvar.Int).Value() == currentDrop+1
+		return numFIFOEnqueueIgnored.Value() == currentDrop+1
 	}, 2*time.Second)
 }
 
@@ -746,7 +745,7 @@ func Test_ServiceSingleEvent_Dropped(t *testing.T) {
 	}
 
 	testPoll(t, func() bool {
-		return stats.Get(numDroppedFailedToSend).(*expvar.Int).Value() == 1
+		return numDroppedFailedToSend.Value() == 1
 	}, 2*time.Second)
 	testPoll(t, func() bool {
 		return svc.HighWatermark() == 10 && svc.fifo.Len() == 0

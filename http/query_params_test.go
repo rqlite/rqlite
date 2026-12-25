@@ -5,6 +5,7 @@ import (
 	"net/url"
 	"reflect"
 	"testing"
+	"time"
 
 	"github.com/rqlite/rqlite/v10/command/encoding"
 	"github.com/rqlite/rqlite/v10/command/proto"
@@ -70,6 +71,42 @@ func Test_NewQueryParamsTimes(t *testing.T) {
 	qp := QueryParams{}
 	if qp.Freshness() != 0 {
 		t.Errorf("Expected 0, got %v", qp.Freshness())
+	}
+}
+
+// Test_QueryParams_MetricsTimes checks that timestamp presence is independent
+// of whether the supplied value is valid.
+func Test_QueryParams_MetricsTimes(t *testing.T) {
+	// Both filters must distinguish an omitted key from an empty or invalid value.
+	for key, parse := range map[string]func(QueryParams) (time.Time, bool, error){
+		"at":    QueryParams.AtTime,
+		"since": QueryParams.SinceTime,
+	} {
+		t.Run(key, func(t *testing.T) {
+			// Even a valid zero timestamp is present. Preserve fractional seconds and offsets.
+			for _, tc := range []struct {
+				query   string
+				want    time.Time
+				present bool
+				errExp  bool
+			}{
+				{"", time.Time{}, false, false},
+				{key, time.Time{}, true, true},
+				{key + "=", time.Time{}, true, true},
+				{key + "=bad", time.Time{}, true, true},
+				{key + "=0001-01-01T00:00:00Z", time.Time{}, true, false},
+				{key + "=2026-01-01T01:00:00.123456789%2B01:00", time.Date(2026, 1, 1, 0, 0, 0, 123456789, time.UTC), true, false},
+			} {
+				qp, err := NewQueryParams(&http.Request{URL: &url.URL{RawQuery: tc.query}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				got, present, err := parse(qp)
+				if present != tc.present || (err != nil) != tc.errExp || !got.Equal(tc.want) {
+					t.Errorf("query %q: got (%v, %t, %v), want (%v, %t, error=%t)", tc.query, got, present, err, tc.want, tc.present, tc.errExp)
+				}
+			}
+		})
 	}
 }
 

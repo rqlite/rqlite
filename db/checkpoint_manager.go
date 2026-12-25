@@ -1,7 +1,6 @@
 package db
 
 import (
-	"expvar"
 	"fmt"
 	"io"
 	"log"
@@ -111,13 +110,13 @@ func (m *CheckpointManagerMeta) String() string {
 // timeout duration. If the checkpoint operation fails to complete within the
 // timeout, an error is returned.
 func (cm *CheckpointManager) Checkpoint(w io.Writer, timeout time.Duration) (*CheckpointManagerMeta, int64, error) {
-	stats.Add(numCheckpointTotal, 1)
+	numCheckpointTotal.Add(1)
 
 	walSzPre, err := fsutil.FileSize(cm.walPath)
 	if err != nil {
 		return nil, 0, fmt.Errorf("stat WAL file: %w", err)
 	}
-	stats.Get(preCompactWALSize).(*expvar.Int).Set(walSzPre)
+	preCompactWALSize.Set(walSzPre)
 
 	if walSzPre == 0 {
 		cm.resetWatch.Disarm()
@@ -168,8 +167,8 @@ func (cm *CheckpointManager) Checkpoint(w io.Writer, timeout time.Duration) (*Ch
 	if err != nil {
 		return nil, 0, fmt.Errorf("write WAL data: %w", err)
 	}
-	recordDuration(createCompactedWALDuration, compactStartTime)
-	stats.Get(compactedWALSize).(*expvar.Int).Set(n)
+	createCompactedWALDuration.Since(compactStartTime)
+	compactedWALSize.Set(n)
 
 	/////////////////////////////////////////////////////////////////////////////////
 	// Now, attempt to perform a TRUNCATE checkpoint of the database. Close the WAL
@@ -189,7 +188,7 @@ func (cm *CheckpointManager) Checkpoint(w io.Writer, timeout time.Duration) (*Ch
 	rc, pnLog, pnCkpt := meta.Code, meta.Pages, meta.Moved
 	if rc == 0 {
 		// WAL was reset. Next write will start at the beginning of the WAL file.
-		stats.Add(numCheckpointWALTruncated, 1)
+		numCheckpointWALTruncated.Add(1)
 		cm.resetWatch.Disarm()
 		return mmeta, n, nil
 	}
@@ -198,7 +197,7 @@ func (cm *CheckpointManager) Checkpoint(w io.Writer, timeout time.Duration) (*Ch
 		// this checkpoint as failed; nothing about our state needs to be updated.
 		// Next time we will retry the checkpoint from the same offset and attempt
 		// to move all pages.
-		stats.Add(numCheckpointBusyErrors, 1)
+		numCheckpointBusyErrors.Add(1)
 		return mmeta, 0, ErrDatabaseCheckpointBusy
 	} else if pnCkpt == pnLog {
 		// In this case, the checkpoint failed, all pages were moved, but the WAL
@@ -210,11 +209,11 @@ func (cm *CheckpointManager) Checkpoint(w io.Writer, timeout time.Duration) (*Ch
 		// of the WAL file, or it might reset the WAL and write from the start. The
 		// only way to tell on the next checkpoint attempt is to compare salt
 		// values, so arm the watch with the salt and resume frame we will need.
-		stats.Add(numCheckpointPartial, 1)
+		numCheckpointPartial.Add(1)
 		cm.resetWatch.Arm(preChkSalt, int64(pnCkpt))
 		return mmeta, n, nil
 	}
-	stats.Add(numCheckpointInvariantErrors, 1)
+	numCheckpointInvariantErrors.Add(1)
 	return mmeta, 0, ErrDatabaseCheckpointInvariant
 }
 

@@ -173,7 +173,7 @@ func Test_NewServiceSetGetNodeMetaLocal(t *testing.T) {
 	s.SetAPIAddr("foo")
 
 	// Check stats to confirm no local request yet.
-	if stats.Get(numGetNodeAPIRequestLocal).String() != "0" {
+	if numGetNodeAPIRequestLocal.Value() != 0 {
 		t.Fatalf("failed to confirm request served locally")
 	}
 
@@ -191,7 +191,7 @@ func Test_NewServiceSetGetNodeMetaLocal(t *testing.T) {
 	}
 
 	// Check stats to confirm local response.
-	if stats.Get(numGetNodeAPIRequestLocal).String() != "1" {
+	if numGetNodeAPIRequestLocal.Value() != 1 {
 		t.Fatalf("failed to confirm request served locally")
 	}
 }

@@ -27,11 +27,11 @@ type Config struct {
 	// Enable serving of pprof profiling information over HTTP
 	HTTPPprof bool
 	// Path to HTTPS X.509 certificate
-	HTTPx509Cert string
+	HTTPx509Cert string `filepath:"true"`
 	// Path to HTTPS X.509 private key
-	HTTPx509Key string
+	HTTPx509Key string `filepath:"true"`
 	// Path to X.509 CA certificate for HTTPS
-	HTTPx509CACert string
+	HTTPx509CACert string `filepath:"true"`
 	// Enable mutual TLS for HTTPS
 	HTTPVerifyClient bool
 	// Required Common Name on client certificates. If not set, no Common Name required
@@ -39,11 +39,11 @@ type Config struct {
 	// Path to authentication and authorization file. If not set, not enabled
 	AuthFile string
 	// Path to X.509 certificate for node-to-node mutual authentication and encryption
-	NodeX509Cert string
+	NodeX509Cert string `filepath:"true"`
 	// Path to X.509 private key for node-to-node mutual authentication and encryption
-	NodeX509Key string
+	NodeX509Key string `filepath:"true"`
 	// Path to X.509 CA certificate for node-to-node encryption
-	NodeX509CACert string
+	NodeX509CACert string `filepath:"true"`
 	// Skip verification of any presented certificate
 	NoNodeVerify bool
 	// Enable mutual TLS for node-to-node communication
@@ -133,27 +133,27 @@ type Config struct {
 	// How many times to retry a queued write
 	WriteQueueRetry int
 	// Path to automatic backup configuration file. If not set, not enabled
-	AutoBackupFile string
+	AutoBackupFile string `filepath:"true"`
 	// Path to automatic restore configuration file. If not set, not enabled
-	AutoRestoreFile string
+	AutoRestoreFile string `filepath:"true"`
 	// Set CDC HTTP endpoint, or path to CDC config file. If not set, CDC not enabled
 	CDCConfig string
 	// Username in authentication file to perform internode CDC operations. If not set, performs CDC operations anonymously
 	CDCAs string
-	// Address of OpenTelemetry Collector for metrics. If not set, OTLP reporting not enabled
+	// OpenTelemetry Collector address (host:port) for OTLP metrics over gRPC. Disabled if unset
 	OTLPEndpoint string
-	// Period between OTLP metric exports
+	// Interval between OTLP metric exports
 	OTLPMetricsInterval time.Duration
-	// Use plaintext gRPC when communicating with the OpenTelemetry Collector
+	// Use plaintext gRPC without TLS for the OpenTelemetry Collector
 	OTLPInsecure bool
-	// Skip verification of the OpenTelemetry Collector certificate
+	// Use TLS but skip verification of the OpenTelemetry Collector certificate
 	OTLPNoVerify bool
-	// Path to X.509 CA certificate for verifying the OpenTelemetry Collector
-	OTLPCACert string
-	// Path to X.509 certificate for mutual TLS with the OpenTelemetry Collector
-	OTLPCert string
-	// Path to X.509 private key for mutual TLS with the OpenTelemetry Collector
-	OTLPKey string
+	// Path to the CA certificate file for verifying the OpenTelemetry Collector
+	OTLPCACert string `filepath:"true"`
+	// Path to the client certificate for mutual TLS with the OpenTelemetry Collector
+	OTLPCert string `filepath:"true"`
+	// Path to the client private key for mutual TLS with the OpenTelemetry Collector
+	OTLPKey string `filepath:"true"`
 	// Path to file for CPU profiling information
 	CPUProfile string
 	// Path to file for memory profiling information
@@ -230,6 +230,13 @@ func Forge(arguments []string) (*flag.FlagSet, *Config, error) {
 	fs.StringVar(&config.AutoRestoreFile, "auto-restore", "", "Path to automatic restore configuration file. If not set, not enabled")
 	fs.StringVar(&config.CDCConfig, "cdc-config", "", "Set CDC HTTP endpoint, or path to CDC config file. If not set, CDC not enabled")
 	fs.StringVar(&config.CDCAs, "cdc-as", "", "Username in authentication file to perform internode CDC operations. If not set, performs CDC operations anonymously")
+	fs.StringVar(&config.OTLPEndpoint, "otlp-endpoint", "", "OpenTelemetry Collector address (host:port) for OTLP metrics over gRPC. Disabled if unset")
+	fs.DurationVar(&config.OTLPMetricsInterval, "otlp-metrics-interval", mustParseDuration("30s"), "Interval between OTLP metric exports")
+	fs.BoolVar(&config.OTLPInsecure, "otlp-insecure", false, "Use plaintext gRPC without TLS for the OpenTelemetry Collector")
+	fs.BoolVar(&config.OTLPNoVerify, "otlp-no-verify", false, "Use TLS but skip verification of the OpenTelemetry Collector certificate")
+	fs.StringVar(&config.OTLPCACert, "otlp-ca-cert", "", "Path to the CA certificate file for verifying the OpenTelemetry Collector")
+	fs.StringVar(&config.OTLPCert, "otlp-cert", "", "Path to the client certificate for mutual TLS with the OpenTelemetry Collector")
+	fs.StringVar(&config.OTLPKey, "otlp-key", "", "Path to the client private key for mutual TLS with the OpenTelemetry Collector")
 	fs.StringVar(&config.CPUProfile, "cpu-profile", "", "Path to file for CPU profiling information")
 	fs.StringVar(&config.MemProfile, "mem-profile", "", "Path to file for memory profiling information")
 	fs.StringVar(&config.TraceProfile, "trace-profile", "", "Path to file for trace profiling information")

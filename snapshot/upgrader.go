@@ -28,7 +28,7 @@ const (
 func Upgrade7To8(old, new string, logger *log.Logger) (retErr error) {
 	defer func() {
 		if retErr != nil {
-			stats.Add(upgradeFail, 1)
+			upgradeFail.Add(1)
 		}
 	}()
 	newTmpDir := tmpName(new)
@@ -170,7 +170,7 @@ func Upgrade7To8(old, new string, logger *log.Logger) (retErr error) {
 		return fmt.Errorf("failed to remove old snapshot directory %s: %s", old, err)
 	}
 	logger.Printf("upgraded v7 snapshot directory %s to %s", old, new)
-	stats.Add(upgradeOk, 1)
+	upgradeOk.Add(1)
 
 	return nil
 }
@@ -188,7 +188,7 @@ func Upgrade7To8(old, new string, logger *log.Logger) (retErr error) {
 func Upgrade8To10(old, new string, logger *log.Logger) (retErr error) {
 	defer func() {
 		if retErr != nil {
-			stats.Add(upgradeFail, 1)
+			upgradeFail.Add(1)
 		}
 	}()
 
@@ -209,7 +209,7 @@ func Upgrade8To10(old, new string, logger *log.Logger) (retErr error) {
 		}
 		fsutil.Remove(planPath)
 		logger.Printf("resumed and completed upgrade of v8 snapshot directory to %s", new)
-		stats.Add(upgradeOk, 1)
+		upgradeOk.Add(1)
 		return nil
 	}
 
@@ -285,7 +285,7 @@ func Upgrade8To10(old, new string, logger *log.Logger) (retErr error) {
 		logger.Printf("failed to remove upgrade plan file %s: %v", planPath, err)
 	}
 	logger.Printf("upgraded v8 snapshot directory %s to %s", old, new)
-	stats.Add(upgradeOk, 1)
+	upgradeOk.Add(1)
 
 	return nil
 }

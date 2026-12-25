@@ -120,6 +120,7 @@
     var sidebarToggle = document.getElementById("sidebar-toggle");
     var sidebarBackdrop = document.getElementById("sidebar-backdrop");
     var breadcrumbRoot = document.getElementById("breadcrumb-root");
+    var breadcrumbGroup = document.getElementById("breadcrumb-group");
     var breadcrumbCurrent = document.getElementById("breadcrumb-current");
     var activeTab = "status";
     var currentNodeId = "";
@@ -130,6 +131,7 @@
         node: ["Nodes", "This node"],
         schema: ["Workspace", "Schema"],
         query: ["Workspace", "Query"],
+        monitoring: ["Operations", "Monitoring"],
         backup: ["Operations", "Backup"],
         restore: ["Operations", "Restore"]
     };
@@ -156,7 +158,13 @@
     function updateBreadcrumb() {
         if (!breadcrumbRoot || !breadcrumbCurrent) return;
         var pair = TAB_BREADCRUMBS[activeTab] || ["Workspace", activeTab];
+        var isWorkspace = pair[0] === "Workspace";
         breadcrumbRoot.textContent = pair[0];
+        breadcrumbRoot.hidden = !isWorkspace;
+        if (breadcrumbGroup) {
+            breadcrumbGroup.textContent = pair[0];
+            breadcrumbGroup.hidden = isWorkspace;
+        }
         if (activeTab === "node" && currentNodeId) {
             breadcrumbCurrent.textContent = "Node " + currentNodeId;
         } else {
@@ -222,6 +230,29 @@
     var tabContents = document.querySelectorAll(".tab-content");
     var homeLink = document.getElementById("home-link");
     var nodeInfoBtn = document.getElementById("node-info");
+    var MONITORING_SEEN_KEY = "rqlite_monitoring_seen";
+    var MONITORING_BADGE_EXPIRY_KEY = "rqlite_monitoring_badge_expiry";
+    var monitoringBadge = document.getElementById("monitoring-new-badge");
+
+    function updateMonitoringBadge() {
+        if (readSetting(MONITORING_SEEN_KEY) === "1") {
+            monitoringBadge.hidden = true;
+            return;
+        }
+        var day = 24 * 60 * 60 * 1000;
+        var now = Date.now();
+        var expiry = Number(readSetting(MONITORING_BADGE_EXPIRY_KEY));
+        if (!expiry) {
+            expiry = now + 30 * day;
+            writeSetting(MONITORING_BADGE_EXPIRY_KEY, String(expiry));
+        }
+        monitoringBadge.hidden = now >= expiry;
+        if (!monitoringBadge.hidden) {
+            // A single 30-day delay exceeds the browser's setTimeout limit.
+            setTimeout(updateMonitoringBadge, Math.min(expiry - now, day));
+        }
+    }
+    updateMonitoringBadge();
 
     function showStatus() {
         showTab("status");
@@ -229,7 +260,9 @@
 
     homeLink.addEventListener("click", showStatus);
     if (breadcrumbRoot) {
-        breadcrumbRoot.addEventListener("click", showStatus);
+        breadcrumbRoot.addEventListener("click", function () {
+            if (!breadcrumbRoot.hidden) showStatus();
+        });
     }
     if (nodeInfoBtn) {
         nodeInfoBtn.addEventListener("click", function () {
@@ -255,6 +288,10 @@
 
     function showTab(target) {
         activeTab = target;
+        if (target === "monitoring" && !monitoringBadge.hidden) {
+            monitoringBadge.hidden = true;
+            writeSetting(MONITORING_SEEN_KEY, "1");
+        }
         tabs.forEach(function (t) {
             var selected = t.getAttribute("data-tab") === target;
             t.classList.toggle("active", selected);
@@ -768,7 +805,7 @@
                 rows: [
                     ["Version", sqlite.version],
                     ["DB Size", sqlite.db_size_friendly],
-                    ["WAL Size", sqlite.wal_size],
+                    ["WAL Size", sqlite.wal_size_friendly],
                     ["Path", sqlite.path],
                     ["Last Modified", sqlite.last_modified],
                     ["Page Size", sqlite.mem_stats ? sqlite.mem_stats.page_size : undefined],
@@ -890,6 +927,8 @@
             showTab("backup");
         } else if (hashTab === "#node") {
             showTab("node");
+        } else if (hashTab === "#monitoring") {
+            showTab("monitoring");
         } else if (hashTab === "#home" || hashTab === "#status" || hashTab === "#topology" || hashTab === "#cluster") {
             showTab("status");
         }

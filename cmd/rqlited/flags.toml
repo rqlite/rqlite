@@ -79,7 +79,7 @@ default = false
 name = "HTTPx509Cert"
 cli = "http-cert"
 section = "HTTPS and client authentication"
-type = "string"
+type = "filepath"
 short_help = "Path to HTTPS X.509 certificate"
 long_help = """
 This is the certificate rqlite will present to any client connecting to it via HTTPS.
@@ -90,7 +90,7 @@ default = ""
 name = "HTTPx509Key"
 cli = "http-key"
 section = "HTTPS and client authentication"
-type = "string"
+type = "filepath"
 short_help = "Path to HTTPS X.509 private key"
 long_help = """
 This is the private key corresponding to the X509 certificate.
@@ -101,7 +101,7 @@ default = ""
 name = "HTTPx509CACert"
 cli = "http-ca-cert"
 section = "HTTPS and client authentication"
-type = "string"
+type = "filepath"
 short_help = "Path to X.509 CA certificate for HTTPS"
 long_help = """
 If this value is set rqlite will use this CA certificate to validate any other X509 certificate presented to it, if the node needs to contact another node's HTTP API. It also uses this CA to verify any X509 certificates presented to it by clients connecting to its HTTPS API.
@@ -144,7 +144,7 @@ default = ""
 name = "NodeX509Cert"
 cli = "node-cert"
 section = "Node-to-node encryption"
-type = "string"
+type = "filepath"
 short_help = "Path to X.509 certificate for node-to-node mutual authentication and encryption"
 long_help = """
 Setting this path enables one-way TLS-encrypted inter-node communications. Specifically this is the certificate presented by this node when another node connects to it. If not set the node does not enable TLS.
@@ -155,7 +155,7 @@ default = ""
 name = "NodeX509Key"
 cli = "node-key"
 section = "Node-to-node encryption"
-type = "string"
+type = "filepath"
 short_help = "Path to X.509 private key for node-to-node mutual authentication and encryption"
 long_help = """
 This is the private key corresponding to the node's X509 certificate, which it uses for encrypting inter-node communications.
@@ -166,7 +166,7 @@ default = ""
 name = "NodeX509CACert"
 cli = "node-ca-cert"
 section = "Node-to-node encryption"
-type = "string"
+type = "filepath"
 short_help = "Path to X.509 CA certificate for node-to-node encryption"
 long_help = """
 If this path is configured and nodes use TLS for Raft connections, then any certificate presented during connection setup must be signed by this Certificate Authority -- whether it's the node's certificate in one-way TLS or both certificates in mutual TLS.
@@ -654,7 +654,7 @@ default = 1
 name = "AutoBackupFile"
 cli = "auto-backup"
 section = "Backup and restore"
-type = "string"
+type = "filepath"
 short_help = "Path to automatic backup configuration file. If not set, not enabled"
 long_help = """
 """
@@ -664,7 +664,7 @@ default = ""
 name = "AutoRestoreFile"
 cli = "auto-restore"
 section = "Backup and restore"
-type = "string"
+type = "filepath"
 short_help = "Path to automatic restore configuration file. If not set, not enabled"
 long_help = """
 """
@@ -697,80 +697,77 @@ name = "OTLPEndpoint"
 cli = "otlp-endpoint"
 section = "Observability and profiling"
 type = "string"
-short_help = "Address of OpenTelemetry Collector for metrics. If not set, OTLP reporting not enabled"
+short_help = "OpenTelemetry Collector address (host:port) for OTLP metrics over gRPC. Disabled if unset"
 long_help = """
-If set, rqlite periodically pushes its metrics, in OTLP format over gRPC, to the OpenTelemetry Collector at the given address. The address must be in host:port form e.g. localhost:4317, and must not include a protocol scheme.
+Set this to the Collector's OTLP gRPC address, for example <code>collector:4317</code>, without a URL scheme. Each node exports its own rqlite and Go runtime metrics. The connection uses TLS by default. Check <code>otlp_metrics</code> in <code>/status</code> for export counts and the most recent error.
 """
 default = ""
-hide = true
 
 [[flags]]
 name = "OTLPMetricsInterval"
 cli = "otlp-metrics-interval"
 section = "Observability and profiling"
 type = "time.Duration"
-short_help = "Period between OTLP metric exports"
+short_help = "Interval between OTLP metric exports"
 long_help = """
-The interval at which rqlite periodically pushes its metrics, in OTLP format over gRPC, to the OpenTelemetry Collector. rqlite generates the metrics by walking all expvar metrics and emitting those values as the metrics.
+Set a positive duration such as <code>15s</code> or <code>1m</code>. This interval is independent of the web console's sampling interval.
 """
 default = "30s"
-hide = true
 
 [[flags]]
 name = "OTLPInsecure"
 cli = "otlp-insecure"
 section = "Observability and profiling"
 type = "bool"
-short_help = "Use plaintext gRPC when communicating with the OpenTelemetry Collector"
+short_help = "Use plaintext gRPC without TLS for the OpenTelemetry Collector"
 long_help = """
+Use this when the Collector accepts plaintext gRPC, for example on <code>localhost:4317</code>. This flag disables encryption and overrides TLS settings from OpenTelemetry environment variables, including <code>OTEL_EXPORTER_OTLP_CERTIFICATE</code> and <code>OTEL_EXPORTER_OTLP_METRICS_CERTIFICATE</code>. You cannot combine it with OTLP TLS command-line flags.
 """
 default = false
-hide = true
 
 [[flags]]
 name = "OTLPNoVerify"
 cli = "otlp-no-verify"
 section = "Observability and profiling"
 type = "bool"
-short_help = "Skip verification of the OpenTelemetry Collector certificate"
+short_help = "Use TLS but skip verification of the OpenTelemetry Collector certificate"
 long_help = """
+The connection remains encrypted, but rqlite cannot verify the Collector's identity. For a private CA, use <code>-otlp-ca-cert</code> to enable verification.
 """
 default = false
-hide = true
 
 [[flags]]
 name = "OTLPCACert"
 cli = "otlp-ca-cert"
 section = "Observability and profiling"
-type = "string"
-short_help = "Path to X.509 CA certificate for verifying the OpenTelemetry Collector"
+type = "filepath"
+short_help = "Path to the CA certificate file for verifying the OpenTelemetry Collector"
 long_help = """
-If not set, the operating system's CA certificates are used to verify the Collector's certificate.
+Supply a PEM file containing the trusted CA certificates. If unset, rqlite uses the operating system's trusted CAs.
 """
 default = ""
-hide = true
 
 [[flags]]
 name = "OTLPCert"
 cli = "otlp-cert"
 section = "Observability and profiling"
-type = "string"
-short_help = "Path to X.509 certificate for mutual TLS with the OpenTelemetry Collector"
+type = "filepath"
+short_help = "Path to the client certificate for mutual TLS with the OpenTelemetry Collector"
 long_help = """
+Set this together with <code>-otlp-key</code> when the Collector requires a client certificate.
 """
 default = ""
-hide = true
 
 [[flags]]
 name = "OTLPKey"
 cli = "otlp-key"
 section = "Observability and profiling"
-type = "string"
-short_help = "Path to X.509 private key for mutual TLS with the OpenTelemetry Collector"
+type = "filepath"
+short_help = "Path to the client private key for mutual TLS with the OpenTelemetry Collector"
 long_help = """
+Supply the private key matching the client certificate specified by <code>-otlp-cert</code>.
 """
 default = ""
-hide = true
 
 [[flags]]
 name = "CPUProfile"

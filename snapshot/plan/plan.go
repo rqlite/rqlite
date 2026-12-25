@@ -2,37 +2,25 @@ package plan
 
 import (
 	"encoding/json"
-	"expvar"
 	"fmt"
 	"os"
 	"runtime"
 	"time"
 
 	"github.com/rqlite/rqlite/v10/internal/fsutil"
+	"github.com/rqlite/rqlite/v10/metrics"
 )
 
-const (
-	checkpointDuration = "checkpoint_duration_ms"
-	calcCRC32Duration  = "calc_crc32_duration_ms"
+var (
+	stats = metrics.NewMap("snapshot.plan")
+
+	checkpointDuration = stats.Duration("checkpoint_duration_ms", time.Millisecond, "Time spent on the last checkpoint during snapshot plan execution.")
+	calcCRC32Duration  = stats.Duration("calc_crc32_duration_ms", time.Millisecond, "Time spent computing the last checksum during snapshot plan execution.")
 )
-
-// stats captures stats for the plan package.
-var stats *expvar.Map
-
-func init() {
-	stats = expvar.NewMap("snapshot.plan")
-	ResetStats()
-}
-
-func recordDuration(stat string, startT time.Time) {
-	stats.Get(stat).(*expvar.Int).Set(time.Since(startT).Milliseconds())
-}
 
 // ResetStats resets the expvar stats for this module. Mostly for test purposes.
 func ResetStats() {
-	stats.Init()
-	stats.Add(checkpointDuration, 0)
-	stats.Add(calcCRC32Duration, 0)
+	stats.Reset()
 }
 
 // OpType represents the type of a snapshot store operation.

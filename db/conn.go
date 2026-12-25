@@ -135,7 +135,7 @@ func (c *Conn) Execute(ctx context.Context, req *command.Request, xTime bool) (a
 	eqer := execerQueryer(c.conn)
 	var tx *sql.Tx
 	if req.Transaction {
-		stats.Add(numETx, 1)
+		numETx.Add(1)
 		var err error
 		tx, err = c.conn.BeginTx(ctx, nil)
 		if err != nil {
@@ -156,7 +156,7 @@ func (c *Conn) Execute(ctx context.Context, req *command.Request, xTime bool) (a
 		if isFatalError(err) {
 			retErr = err
 		}
-		stats.Add(numExecutionErrors, 1)
+		numExecutionErrors.Add(1)
 		if result == nil {
 			result = &command.ExecuteQueryResponse{}
 		}
@@ -264,7 +264,7 @@ func (c *Conn) executeStmt(ctx context.Context, stmt *command.Statement, pinTime
 	}
 
 	if stmt.ForceQuery {
-		stats.Add(numExecutionsForceQueries, 1)
+		numExecutionsForceQueries.Add(1)
 		rows, err := c.queryStmt(ctx, stmt, xTime, eq)
 		if err != nil {
 			response.Result = &command.ExecuteQueryResponse_Q{
@@ -380,7 +380,7 @@ func (c *Conn) Query(ctx context.Context, req *command.Request, xTime bool) ([]*
 	queryer := queryer(c.conn)
 	var tx *sql.Tx
 	if req.Transaction {
-		stats.Add(numQTx, 1)
+		numQTx.Add(1)
 		tx, err = c.conn.BeginTx(ctx, nil)
 		if err != nil {
 			return nil, err
@@ -438,14 +438,14 @@ func (c *Conn) queryStmt(ctx context.Context, stmt *command.Statement, xTime boo
 
 	parameters, err := parametersToValues(stmt.Parameters)
 	if err != nil {
-		stats.Add(numQueryErrors, 1)
+		numQueryErrors.Add(1)
 		setQueryRowsError(rows, err)
 		return rows, nil
 	}
 
 	rs, err := q.QueryContext(ctx, stmt.Sql, parameters...)
 	if err != nil {
-		stats.Add(numQueryErrors, 1)
+		numQueryErrors.Add(1)
 		setQueryRowsError(rows, err)
 		return rows, err
 	}
@@ -507,7 +507,7 @@ func (c *Conn) queryStmt(ctx context.Context, stmt *command.Statement, xTime boo
 
 	// Check for errors from iterating over rows.
 	if err := rs.Err(); err != nil {
-		stats.Add(numQueryErrors, 1)
+		numQueryErrors.Add(1)
 		return rows, err
 	}
 
@@ -556,7 +556,7 @@ func (c *Conn) Request(ctx context.Context, req *command.Request, xTime bool) (e
 	eq := execerQueryer(c.conn)
 	var tx *sql.Tx
 	if req.Transaction {
-		stats.Add(numRTx, 1)
+		numRTx.Add(1)
 		tx, err = c.conn.BeginTx(ctx, nil)
 		if err != nil {
 			return nil, err
@@ -899,15 +899,15 @@ func copyDatabaseConnection(dst, src *sqlite3.SQLiteConn) error {
 	for {
 		done, err := bk.Step(-1)
 		if err != nil {
-			stats.Add(numBackupStepErrors, 1)
+			numBackupStepErrors.Add(1)
 			_ = bk.Finish() // Return the outer error
 			return err
 		}
 		if done {
-			stats.Add(numBackupStepDones, 1)
+			numBackupStepDones.Add(1)
 			break
 		}
-		stats.Add(numBackupSleeps, 1)
+		numBackupSleeps.Add(1)
 		time.Sleep(bkDelay)
 	}
 	return bk.Finish()

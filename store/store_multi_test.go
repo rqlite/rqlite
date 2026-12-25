@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"errors"
-	"expvar"
 	"fmt"
 	"net"
 	"path/filepath"
@@ -293,6 +292,18 @@ func Test_MultiNodeSimple(t *testing.T) {
 	}
 	if err := s0.WaitForCommitIndex(5, 500*time.Millisecond); err == nil {
 		t.Fatalf("unexpectedly waited successfully for commit index")
+	}
+
+	// Both nodes should report the replicated index, each with its own Raft role.
+	for node, role := range map[*Store]string{s0: "Leader", s1: "Follower"} {
+		values, err := node.RaftMetrics().Read()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if values["role"] != role || values["term"] != node.raft.CurrentTerm() ||
+			values["commit_index"] != ci || values["applied_index"] != idx {
+			t.Fatalf("unexpected Raft metrics for %s: %v", role, values)
+		}
 	}
 
 	// Now, do a NONE consistency query on each node, to actually confirm the data
@@ -1421,9 +1432,13 @@ func Test_MultiNodeSnapshot_BlockedSnapshot(t *testing.T) {
 				t.Fatalf("unexpected results for query\nexp: %s\ngot: %s", tc.expectedJSON, got)
 			}
 
-			// Snapshotting should work now and drain the staged WAL directory.
+			// Snapshotting should work now and drain the staged WAL directory via an incremental snapshot.
+			beforeInc := s0.numIncSnapshots.Load()
 			if err := s0.Snapshot(tc.trailingLogs); err != nil {
 				t.Fatalf("failed to snapshot single-node store: %s", err.Error())
+			}
+			if got := s0.numIncSnapshots.Load(); got != beforeInc+1 {
+				t.Fatalf("expected incremental snapshot count to advance from %d to %d, got %d", beforeInc, beforeInc+1, got)
 			}
 			files, err = s0.StagedWALs()
 			if err != nil {
@@ -1434,7 +1449,7 @@ func Test_MultiNodeSnapshot_BlockedSnapshot(t *testing.T) {
 			}
 
 			// Fire up third node, which will join and catch up via the snapshot.
-			beforeRestores := stats.Get(numRestores).(*expvar.Int).Value()
+			beforeRestores := numRestores.Value()
 			s2, ln2 := mustNewStore(t)
 			defer ln2.Close()
 			if err := s2.Open(); err != nil {
@@ -1450,7 +1465,7 @@ func Test_MultiNodeSnapshot_BlockedSnapshot(t *testing.T) {
 
 			// Check that the joining node eventually gets the right records.
 			testPoll(t, func() bool {
-				if tc.requireRestore && stats.Get(numRestores).(*expvar.Int).Value() <= beforeRestores {
+				if tc.requireRestore && numRestores.Value() <= beforeRestores {
 					return false
 				}
 				qr := queryRequestFromString("SELECT COUNT(*) FROM foo", false, true, false)
@@ -1966,8 +1981,8 @@ func Test_MultiNodeStoreAutoRestoreBootstrap(t *testing.T) {
 		t.Fatalf("an auto-restore file was not removed")
 	}
 
-	numAuto := stats.Get(numAutoRestores).(*expvar.Int).Value()
-	numAutoSkipped := stats.Get(numAutoRestoresSkipped).(*expvar.Int).Value()
+	numAuto := numAutoRestores.Value()
+	numAutoSkipped := numAutoRestoresSkipped.Value()
 	if exp, got := int64(1), numAuto; exp != got {
 		t.Fatalf("unexpected number of auto-restores\nexp: %d\ngot: %d", exp, got)
 	}
@@ -2691,7 +2706,7 @@ func Test_MultiNodeStoreLogTruncation(t *testing.T) {
 		t.Fatalf("Error waiting for leader: %s", err)
 	}
 
-	nSnaps := stats.Get(numSnapshots).String()
+	nSnaps := numSnapshots.Value()
 
 	// Write more than s.SnapshotThreshold statements.
 	queries := []string{
@@ -2711,7 +2726,7 @@ func Test_MultiNodeStoreLogTruncation(t *testing.T) {
 
 	// Wait for the snapshot to happen and log to be truncated.
 	f := func() bool {
-		return stats.Get(numSnapshots).String() != nSnaps
+		return numSnapshots.Value() != nSnaps
 	}
 	testPoll(t, f, 100*time.Millisecond, 2*time.Second)
 

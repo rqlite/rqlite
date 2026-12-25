@@ -329,6 +329,21 @@ body {
     opacity: 1;
 }
 
+.nav-new-badge {
+    align-content: center;
+    text-align: center;
+    text-box: trim-both ex alphabetic;
+    min-width: 2.25rem;
+    height: 1rem;
+    padding: 0 0.4rem;
+    background: #7be4af;
+    color: #06452b;
+    border-radius: 999px;
+    font-size: 0.6875rem;
+    font-weight: 700;
+    line-height: 1;
+}
+
 /* Sidebar dynamic cluster nodes list */
 .sidebar-nodes-list {
     display: flex;
@@ -543,6 +558,17 @@ body {
     text-decoration: underline;
 }
 
+.breadcrumb-group {
+    font-weight: 600;
+    color: var(--text-secondary);
+    flex-shrink: 0;
+}
+
+.breadcrumb-link[hidden],
+.breadcrumb-group[hidden] {
+    display: none;
+}
+
 .breadcrumb-sep {
     color: var(--text-muted);
     flex-shrink: 0;
@@ -679,6 +705,7 @@ main {
 
 .tab-content {
     display: none;
+    scroll-margin-top: calc(var(--topbar-height) + 1.5rem);
 }
 
 .tab-content.active {

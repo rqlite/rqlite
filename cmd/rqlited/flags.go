@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"crypto/tls"
 	"errors"
 	"flag"
 	"fmt"
@@ -33,13 +34,13 @@ const (
 	NodeX509CertFlag = "node-cert"
 	NodeX509KeyFlag  = "node-key"
 
-	OTLPEndpointFlag = "otlp-endpoint"
-	OTLPIntervalFlag = "otlp-interval"
-	OTLPInsecureFlag = "otlp-insecure"
-	OTLPNoVerifyFlag = "otlp-no-verify"
-	OTLPCACertFlag   = "otlp-ca-cert"
-	OTLPCertFlag     = "otlp-cert"
-	OTLPKeyFlag      = "otlp-key"
+	OTLPEndpointFlag        = "otlp-endpoint"
+	OTLPMetricsIntervalFlag = "otlp-metrics-interval"
+	OTLPInsecureFlag        = "otlp-insecure"
+	OTLPNoVerifyFlag        = "otlp-no-verify"
+	OTLPCACertFlag          = "otlp-ca-cert"
+	OTLPCertFlag            = "otlp-cert"
+	OTLPKeyFlag             = "otlp-key"
 )
 
 // Validate checks the configuration for internal consistency, and activates
@@ -57,7 +58,7 @@ func (c *Config) Validate() error {
 	}
 	c.DataPath = dataPath
 
-	err = c.CheckFilePaths()
+	err = c.CheckFilePathsExist()
 	if err != nil {
 		return err
 	}
@@ -195,7 +196,7 @@ func (c *Config) Validate() error {
 			return fmt.Errorf("-%s is not a valid address", OTLPEndpointFlag)
 		}
 		if c.OTLPMetricsInterval <= 0 {
-			return fmt.Errorf("-%s must be greater than zero", OTLPIntervalFlag)
+			return fmt.Errorf("-%s must be greater than zero", OTLPMetricsIntervalFlag)
 		}
 		if c.OTLPInsecure && (c.OTLPNoVerify || c.OTLPCACert != "" || c.OTLPCert != "") {
 			return fmt.Errorf("-%s cannot be used with other OTLP TLS options", OTLPInsecureFlag)
@@ -216,6 +217,20 @@ func (c *Config) Validate() error {
 	default:
 		return fmt.Errorf("disco mode must be one of %s, %s, %s, or %s",
 			DiscoModeConsulKV, DiscoModeEtcdKV, DiscoModeDNS, DiscoModeDNSSRV)
+	}
+
+	// Certs and keys ok?
+	for _, pair := range []struct{ cert, key string }{
+		{c.HTTPx509Cert, c.HTTPx509Key},
+		{c.NodeX509Cert, c.NodeX509Key},
+		{c.OTLPCert, c.OTLPKey},
+	} {
+		if pair.cert == "" && pair.key == "" {
+			continue
+		}
+		if _, err := tls.LoadX509KeyPair(pair.cert, pair.key); err != nil {
+			return fmt.Errorf("invalid keypair (%s, %s): %w", pair.cert, pair.key, err)
+		}
 	}
 
 	return nil
@@ -273,9 +288,9 @@ func (c *Config) DiscoConfigReader() io.ReadCloser {
 	return rc
 }
 
-// CheckFilePaths checks that all file paths in the config exist.
+// CheckFilePathsExist checks that all file paths in the config exist.
 // Empty filepaths are ignored.
-func (c *Config) CheckFilePaths() error {
+func (c *Config) CheckFilePathsExist() error {
 	v := reflect.ValueOf(c).Elem()
 
 	// Iterate through the fields of the struct

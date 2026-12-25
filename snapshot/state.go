@@ -1,7 +1,6 @@
 package snapshot
 
 import (
-	"expvar"
 	"fmt"
 	"io"
 	"log"
@@ -120,8 +119,8 @@ func (s *StateReader) Persist(sink raft.SnapshotSink) error {
 		return err
 	}
 
-	stats.Get(persistSize).(*expvar.Int).Set(n)
-	recordDuration(persistDuration, startT)
+	persistSize.Set(n)
+	persistDuration.Since(startT)
 	return err
 }
 

@@ -3,7 +3,6 @@ package tcp
 import (
 	"crypto/tls"
 	"errors"
-	"expvar"
 	"fmt"
 	"io"
 	"log"
@@ -13,6 +12,7 @@ import (
 	"time"
 
 	"github.com/rqlite/rqlite/v10/internal/rtls"
+	"github.com/rqlite/rqlite/v10/metrics"
 )
 
 const (
@@ -20,21 +20,13 @@ const (
 	DefaultTimeout = 30 * time.Second
 )
 
-// stats captures stats for the mux system.
-var stats *expvar.Map
+var (
+	stats = metrics.NewMap("mux")
 
-const (
-	numConnectionsHandled   = "num_connections_handled"
-	numUnregisteredHandlers = "num_unregistered_handlers"
-	numTLSCertFetched       = "num_tls_cert_fetched"
+	numConnectionsHandled   = stats.Counter("num_connections_handled", metrics.Count, "Connections handled by the TCP multiplexer.")
+	numUnregisteredHandlers = stats.Counter("num_unregistered_handlers", metrics.Count, "Connections closed because no handler was registered for the header byte.")
+	numTLSCertFetched       = stats.Counter("num_tls_cert_fetched", metrics.Count, "Calls to fetch the multiplexer certificate during TLS negotiation.")
 )
-
-func init() {
-	stats = expvar.NewMap("mux")
-	stats.Add(numConnectionsHandled, 0)
-	stats.Add(numUnregisteredHandlers, 0)
-	stats.Add(numTLSCertFetched, 0)
-}
 
 // Layer represents the connection between nodes. It can be used both to
 // make connections to other nodes (client), and receive connections from other
@@ -146,7 +138,7 @@ func newTLSMux(ln net.Listener, adv net.Addr, cert, key, caCert string, mutual b
 
 	// Wrap the GetCertificate function so we update the stats.
 	getCertFunc := func() (*tls.Certificate, error) {
-		stats.Add(numTLSCertFetched, 1)
+		numTLSCertFetched.Add(1)
 		return mux.certReloader.GetCertificate()
 	}
 	mux.tlsConfig, err = rtls.CreateServerConfigWithFunc(getCertFunc, caCert, mtlsState, verifyCN)
@@ -297,7 +289,7 @@ func (c *trackedConn) Close() error {
 }
 
 func (mux *Mux) handleConn(conn net.Conn) {
-	stats.Add(numConnectionsHandled, 1)
+	numConnectionsHandled.Add(1)
 
 	defer mux.wg.Done()
 	// Set a read deadline so connections that never send a header byte time out.
@@ -326,7 +318,7 @@ func (mux *Mux) handleConn(conn net.Conn) {
 	handler := mux.m[typ[0]]
 	if handler == nil {
 		conn.Close()
-		stats.Add(numUnregisteredHandlers, 1)
+		numUnregisteredHandlers.Add(1)
 		return
 	}
 

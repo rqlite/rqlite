@@ -1,8 +1,5 @@
-// Package otlp provides OpenTelemetry metrics reporting for rqlite. It
-// bridges rqlite's expvar metrics to the OpenTelemetry metrics data model,
-// and periodically pushes them, along with Go runtime metrics, in OTLP
-// format over gRPC to an OpenTelemetry Collector. The expvar metrics
-// themselves are not modified in any way by this package.
+// Package otlp periodically pushes registered rqlite metrics and Go runtime
+// metrics to an OpenTelemetry Collector using OTLP over gRPC.
 package otlp
 
 import (
@@ -10,21 +7,32 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"sync/atomic"
 	"time"
 
 	"github.com/rqlite/rqlite/v10/internal/rsync"
+	"github.com/rqlite/rqlite/v10/metrics"
 	"go.opentelemetry.io/contrib/instrumentation/runtime"
 	"go.opentelemetry.io/otel"
 	"go.opentelemetry.io/otel/exporters/otlp/otlpmetric/otlpmetricgrpc"
 	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	"go.opentelemetry.io/otel/sdk/resource"
 	semconv "go.opentelemetry.io/otel/semconv/v1.43.0"
+	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
+	"google.golang.org/grpc/credentials/insecure"
 )
 
 // stopTimeout bounds the final export of metrics performed when the Service
 // is stopped.
 const stopTimeout = 5 * time.Second
+
+var (
+	stats           = metrics.NewMap("otlp")
+	numExports      = stats.Counter("exports", metrics.Count, "Successful OTLP metric exports.")
+	numExportErrors = stats.Counter("export_errors", metrics.Count, "OTLP metric exports that returned an error.")
+)
 
 // Service periodically pushes rqlite metrics, in OTLP format, to an
 // OpenTelemetry Collector.
@@ -32,6 +40,15 @@ type Service struct {
 	cfg     Config
 	mp      *sdkmetric.MeterProvider
 	running *rsync.AtomicBool
+
+	// Keep separate counts for /status so a new Service starts at zero.
+	// The registered counters accumulate exports across all Services for
+	// the lifetime of the process.
+	exports       atomic.Int64
+	exportErrors  atomic.Int64
+	lastSuccess   rsync.AtomicTime
+	lastError     rsync.AtomicString
+	lastErrorTime rsync.AtomicTime
 
 	logger *log.Logger
 }
@@ -77,15 +94,16 @@ func (s *Service) Start() error {
 
 	opts := []otlpmetricgrpc.Option{
 		otlpmetricgrpc.WithEndpoint(s.cfg.Endpoint),
-		// Disable retry of failed exports. Exported metrics are cumulative,
-		// so the next export makes up for any failed one. More importantly,
-		// retrying can block the final export at shutdown until stopTimeout
-		// expires, needlessly delaying node shutdown when the Collector is
-		// unreachable.
+		// Let the next interval send updated gauges and cumulative counters.
+		// Retrying an export can delay shutdown when the Collector is offline.
 		otlpmetricgrpc.WithRetry(otlpmetricgrpc.RetryConfig{Enabled: false}),
 	}
 	if s.cfg.Insecure {
-		opts = append(opts, otlpmetricgrpc.WithInsecure())
+		// Ensure -otlp-insecure forces a plaintext connection even when
+		// OpenTelemetry environment variables specify TLS certificates.
+		opts = append(opts, otlpmetricgrpc.WithDialOption(
+			grpc.WithTransportCredentials(insecure.NewCredentials()),
+		))
 	} else {
 		tlsCfg, err := s.cfg.TLSConfig()
 		if err != nil {
@@ -98,9 +116,10 @@ func (s *Service) Start() error {
 		return fmt.Errorf("failed to create OTLP exporter: %s", err)
 	}
 
+	reporter := &reportingExporter{Exporter: exp, service: s}
 	s.mp = sdkmetric.NewMeterProvider(
 		sdkmetric.WithResource(res),
-		sdkmetric.WithReader(sdkmetric.NewPeriodicReader(exp,
+		sdkmetric.WithReader(sdkmetric.NewPeriodicReader(reporter,
 			sdkmetric.WithInterval(s.cfg.Interval),
 			sdkmetric.WithProducer(NewBridge()))),
 	)
@@ -131,15 +150,26 @@ func (s *Service) Stop() {
 	s.running.Unset()
 }
 
-// Stats returns the status of the Service.
+// Stats returns the status of the Service. The last error remains visible
+// after recovery, alongside the time of the most recent successful export.
 func (s *Service) Stats() (map[string]any, error) {
-	return map[string]any{
-		"endpoint":  s.cfg.Endpoint,
-		"interval":  s.cfg.Interval.String(),
-		"insecure":  s.cfg.Insecure,
-		"no_verify": s.cfg.InsecureSkipVerify,
-		"running":   s.running.Is(),
-	}, nil
+	status := map[string]any{
+		"endpoint":      s.cfg.Endpoint,
+		"interval":      s.cfg.Interval.String(),
+		"insecure":      s.cfg.Insecure,
+		"no_verify":     s.cfg.InsecureSkipVerify,
+		"running":       s.running.Is(),
+		"exports":       s.exports.Load(),
+		"export_errors": s.exportErrors.Load(),
+	}
+	if t := s.lastSuccess.Load(); !t.IsZero() {
+		status["last_success"] = t
+	}
+	if t := s.lastErrorTime.Load(); !t.IsZero() {
+		status["last_error"] = s.lastError.Load()
+		status["last_error_time"] = t
+	}
+	return status, nil
 }
 
 func (s *Service) shutdownProvider() {
@@ -148,4 +178,26 @@ func (s *Service) shutdownProvider() {
 	if err := s.mp.Shutdown(ctx); err != nil {
 		s.logger.Printf("error shutting down metrics provider: %s", err)
 	}
+}
+
+// reportingExporter records the result of each periodic and shutdown export.
+type reportingExporter struct {
+	sdkmetric.Exporter
+	service *Service
+}
+
+func (e *reportingExporter) Export(ctx context.Context, rm *metricdata.ResourceMetrics) error {
+	err := e.Exporter.Export(ctx, rm)
+	s := e.service
+	if err != nil {
+		numExportErrors.Add(1)
+		s.lastError.Store(err.Error())
+		s.lastErrorTime.Store(time.Now().UTC())
+		s.exportErrors.Add(1)
+	} else {
+		numExports.Add(1)
+		s.lastSuccess.Store(time.Now().UTC())
+		s.exports.Add(1)
+	}
+	return err
 }

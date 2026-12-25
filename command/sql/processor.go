@@ -1,7 +1,6 @@
 package sql
 
 import (
-	"expvar"
 	"fmt"
 	"math"
 	"math/rand/v2"
@@ -11,27 +10,20 @@ import (
 
 	"github.com/rqlite/rqlite/v10/command/proto"
 	"github.com/rqlite/rqlite/v10/internal/random"
+	"github.com/rqlite/rqlite/v10/metrics"
 	"github.com/rqlite/sql"
 )
 
-const (
-	numRewrittenStmts = "num_rewritten_stmts"
-	numParserPanics   = "num_parser_panics"
+var (
+	stats = metrics.NewMap("sql.processor")
+
+	numRewrittenStmts = stats.Counter("num_rewritten_stmts", metrics.Count, "SQL statements rewritten by the processor.")
+	numParserPanics   = stats.Counter("num_parser_panics", metrics.Count, "Panics recovered during SQL processing.")
 )
-
-// stats captures stats for the SQL processor.
-var stats *expvar.Map
-
-func init() {
-	stats = expvar.NewMap("sql.processor")
-	ResetStats()
-}
 
 // ResetStats resets the expvar stats for this module. Mostly for test purposes.
 func ResetStats() {
-	stats.Init()
-	stats.Add(numRewrittenStmts, 0)
-	stats.Add(numParserPanics, 0)
+	stats.Reset()
 }
 
 // Process processes the given SQL statements, rewriting them if necessary. If
@@ -47,7 +39,7 @@ func ResetStats() {
 func Process(stmts []*proto.Statement, rwrand, rwtime bool) (retErr error) {
 	defer func() {
 		if r := recover(); r != nil {
-			stats.Add(numParserPanics, 1)
+			numParserPanics.Add(1)
 			retErr = fmt.Errorf("panic during SQL processing: %v", r)
 		}
 	}()
@@ -71,7 +63,7 @@ func Process(stmts []*proto.Statement, rwrand, rwtime bool) (retErr error) {
 		}
 
 		if rewritten {
-			stats.Add(numRewrittenStmts, 1)
+			numRewrittenStmts.Add(1)
 			stmts[i].Sql = rwSQL
 		}
 		stmts[i].ForceQuery = ret

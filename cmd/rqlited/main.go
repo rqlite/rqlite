@@ -32,7 +32,8 @@ import (
 	httpd "github.com/rqlite/rqlite/v10/http"
 	"github.com/rqlite/rqlite/v10/internal/rarchive"
 	"github.com/rqlite/rqlite/v10/internal/rtls"
-	"github.com/rqlite/rqlite/v10/otlp"
+	"github.com/rqlite/rqlite/v10/metrics"
+	"github.com/rqlite/rqlite/v10/metrics/otlp"
 	"github.com/rqlite/rqlite/v10/proxy"
 	"github.com/rqlite/rqlite/v10/store"
 	"github.com/rqlite/rqlite/v10/tcp"
@@ -211,12 +212,36 @@ func main() {
 	pxy := proxy.New(str, clstrClient)
 	pxy.SetAPIAddr(cfg.HTTPAdv)
 
+	// Start sampling before opening the store so slow startups are visible.
+	unregisterRaft, err := metrics.RegisterSource(str.RaftMetrics())
+	if err != nil {
+		log.Fatalf("failed to register Raft metrics: %s", err)
+	}
+	unregisterFiles, err := metrics.RegisterSource(str.FileMetrics())
+	if err != nil {
+		log.Fatalf("failed to register store file metrics: %s", err)
+	}
+	sampler, err := metrics.NewSampler(metrics.Config{
+		NodeID: cfg.NodeID,
+		Dir:    filepath.Join(cfg.DataPath, "metrics"),
+	})
+	if err != nil {
+		log.Fatalf("failed to create metrics sampler: %s", err)
+	}
+	samplerDone := make(chan struct{})
+	go func() {
+		defer close(samplerDone)
+		if err := sampler.Run(mainCtx); err != nil {
+			log.Printf("metrics sampler stopped: %s", err)
+		}
+	}()
+
 	// Create the HTTP service.
 	//
 	// We want to start the HTTP server as soon as possible, so the node is responsive and external
 	// systems can see that it's running. We still have to open the Store though, so the node won't
 	// be able to do much until that happens however.
-	httpServ, err := startHTTPService(cfg, str, clstrClient, credStr, pxy)
+	httpServ, err := startHTTPService(cfg, str, clstrClient, credStr, pxy, sampler)
 	if err != nil {
 		log.Fatalf("failed to start HTTP server: %s", err.Error())
 	}
@@ -300,6 +325,11 @@ func main() {
 		log.Printf("stepping down as Leader before shutdown")
 		str.Stepdown(true, "")
 	}
+
+	// Flush the final Raft readings before shutting down the Raft transport.
+	if otlpSrv != nil {
+		otlpSrv.Stop()
+	}
 	muxLn.Close()
 
 	// Close the mux, which force-closes any in-flight node-to-node connections
@@ -311,6 +341,12 @@ func main() {
 		log.Printf("failed to close mux during shutdown: %s", err.Error())
 	}
 
+	// Let the sampler finish reading from the store before closing it.
+	<-samplerDone
+	unregisterFiles()
+	unregisterRaft()
+
+	// Shutdown the store.
 	if err := str.Close(true); err != nil {
 		log.Printf("failed to close store: %s", err.Error())
 	}
@@ -321,11 +357,6 @@ func main() {
 		if err := queryLogger.Close(); err != nil {
 			log.Printf("failed to close query logger: %s", err.Error())
 		}
-	}
-
-	// Stop OTLP metrics reporting, flushing any remaining metrics.
-	if otlpSrv != nil {
-		otlpSrv.Stop()
 	}
 
 	stopProfile()
@@ -508,13 +539,15 @@ func createDiscoService(cfg *Config, str *store.Store) (*disco.Service, error) {
 	return disco.NewService(c, str, disco.VoterSuffrage(!cfg.RaftNonVoter)), nil
 }
 
-func startHTTPService(cfg *Config, str *store.Store, cltr *cluster.Client, credStr *auth.CredentialsStore, pxy *proxy.Proxy) (*httpd.Service, error) {
+func startHTTPService(cfg *Config, str *store.Store, cltr *cluster.Client, credStr *auth.CredentialsStore, pxy *proxy.Proxy, sampler *metrics.Sampler) (*httpd.Service, error) {
 	// Create HTTP server and load authentication information.
 	var cs httpd.CredentialStore
 	if credStr != nil {
 		cs = credStr
 	}
 	s := httpd.New(cfg.HTTPAddr, str, cltr, pxy, cs)
+	s.MetricsSampler = sampler
+	s.CDCEnabled = cfg.CDCConfig != ""
 
 	s.CACertFile = cfg.HTTPx509CACert
 	s.CertFile = cfg.HTTPx509Cert

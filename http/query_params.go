@@ -85,6 +85,27 @@ func (qp QueryParams) Pretty() bool {
 	return qp.HasKey("pretty")
 }
 
+// AtTime returns the timestamp for a point-in-time sample lookup.
+// The bool reports whether at was supplied, even if parsing failed.
+func (qp QueryParams) AtTime() (time.Time, bool, error) {
+	return qp.timestamp("at")
+}
+
+// SinceTime returns the timestamp of the last sample received by the client.
+// The bool reports whether since was supplied, even if parsing failed.
+func (qp QueryParams) SinceTime() (time.Time, bool, error) {
+	return qp.timestamp("since")
+}
+
+func (qp QueryParams) timestamp(key string) (time.Time, bool, error) {
+	v, ok := qp[key]
+	if !ok {
+		return time.Time{}, false, nil
+	}
+	t, err := time.Parse(time.RFC3339Nano, v)
+	return t, true, err
+}
+
 // Bypass returns true if the query parameters indicate bypass mode.
 func (qp QueryParams) Bypass() bool {
 	return qp.HasKey("bypass")

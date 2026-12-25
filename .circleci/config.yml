@@ -272,6 +272,36 @@ jobs:
             RQLITED_PATH: /home/circleci/go/bin/rqlited
     resource_class: large
 
+  end_to_end_otlp:
+    docker:
+      - image: << pipeline.parameters.primary_image >>
+      - image: otel/opentelemetry-collector:0.167.0
+        command: ["--config=env:OTEL_CONFIG"]
+        environment:
+          OTEL_CONFIG: |
+            receivers:
+              otlp:
+                protocols:
+                  grpc:
+                    endpoint: 0.0.0.0:4317
+            exporters:
+              prometheus:
+                endpoint: 0.0.0.0:8889
+            service:
+              pipelines:
+                metrics:
+                  receivers: [otlp]
+                  exporters: [prometheus]
+    steps:
+      - checkout
+      - restore_and_save_cache
+      - run: go install ./cmd/rqlited
+      - run:
+          command: python3 system_test/e2e/otlp.py
+          environment:
+            RQLITED_PATH: /home/circleci/go/bin/rqlited
+    resource_class: large
+
   end_to_end_extensions:
     docker:
       - image: << pipeline.parameters.primary_image >>
@@ -320,6 +350,7 @@ jobs:
       - run: node http/console/tests/schema.test.js
       - run: node http/console/tests/api.test.js
       - run: node http/console/tests/cluster.test.js
+      - run: node http/console/tests/monitoring.test.js
     resource_class: large
 
 workflows:
@@ -344,6 +375,7 @@ workflows:
       - end_to_end_auto_state
       - end_to_end_upgrade
       - end_to_end_cdc
+      - end_to_end_otlp
       - end_to_end_extensions
       - end_to_end_shell
       - web_console
