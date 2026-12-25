@@ -1329,6 +1329,41 @@ func Test_DumpQuotedIdentifiers(t *testing.T) {
 	}
 }
 
+// Test_DumpTextWithNUL checks that an SQL dump preserves TEXT and BLOB
+// values even when the destination uses a different database encoding.
+func Test_DumpTextWithNUL(t *testing.T) {
+	for _, encoding := range []string{"UTF-8", "UTF-16le", "UTF-16be"} {
+		t.Run(encoding, func(t *testing.T) {
+			src, _ := mustCreateOnDiskDatabaseWAL(t)
+			defer src.Close()
+			mustExecute(src, "PRAGMA encoding = '"+encoding+"'")
+			mustExecute(src, "CREATE TABLE t(v)")
+			if got := mustQuery(src, "PRAGMA encoding")[0].Values[0].Parameters[0].GetS(); got != encoding {
+				t.Fatalf("database encoding = %q, want %q", got, encoding)
+			}
+			mustExecute(src, `INSERT INTO t VALUES
+				('a' || char(0) || 'b''c'),
+				(char(0) || '한글' || char(0)),
+				('~0~1~' || char(0,0) || '~0'),
+				(X'610062'), ('ordinary'), (NULL)`)
+
+			var dump bytes.Buffer
+			if _, err := src.Dump(&dump); err != nil {
+				t.Fatal(err)
+			}
+			dst, _ := mustCreateOnDiskDatabaseWAL(t)
+			defer dst.Close()
+			mustExecute(dst, dump.String())
+
+			const query = `SELECT typeof(v), v FROM t ORDER BY rowid`
+			want := asJSON(mustQuery(src, query))
+			if got := asJSON(mustQuery(dst, query)); got != want {
+				t.Fatalf("restored rows: %s, want %s\ndump:\n%s", got, want, dump.String())
+			}
+		})
+	}
+}
+
 // Test_DB_DumpConcurrentWrite verifies that Dump reads schema and data from one
 // database snapshot when a write commits partway through the dump. Both tables
 // initially contain 0. During dumping, one transaction changes both values to 1
