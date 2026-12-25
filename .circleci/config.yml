@@ -225,6 +225,18 @@ jobs:
       - run: python3 system_test/e2e/multi_node_adv.py
     resource_class: large
 
+  end_to_end_cluster_load:
+    docker:
+      - image: << pipeline.parameters.primary_image >>
+    environment:
+      RQLITED_PATH: /home/circleci/go/bin/rqlited
+    steps:
+      - checkout
+      - restore_and_save_cache
+      - run: go install ./cmd/rqlited
+      - run: python3 system_test/e2e/cluster_load.py
+    resource_class: large
+
   end_to_end_autoclustering:
     docker:
       - image: << pipeline.parameters.primary_image >>
@@ -370,6 +382,7 @@ workflows:
       - test_odd_race
       - end_to_end_single
       - end_to_end_multi
+      - end_to_end_cluster_load
       - end_to_end_joining
       - end_to_end_autoclustering
       - end_to_end_auto_state
