@@ -42,16 +42,6 @@
         ]
       },
       {
-        "id": "rqlite-fsm-latency",
-        "title": "Raft Apply Duration",
-        "desc": "Latest entry on this node, excluding time waiting for consensus",
-        "about": "Each sample shows how long this node took to apply the most recent Raft log entry. The reading stays the same until the node applies another entry.",
-        "kind": "us",
-        "series": [
-          {"label": "Apply time", "metric": "store/fsm_apply_duration_us"}
-        ]
-      },
-      {
         "id": "rqlite-raft-log-size",
         "title": "Raft Log File Size",
         "desc": "Size of raft.db on disk",
@@ -64,13 +54,24 @@
       {
         "id": "rqlite-snapshot-duration",
         "title": "Snapshot Duration",
-        "desc": "Latest snapshot creation, persistence and automatic cleanup times",
-        "about": "Create and Persist show the latest successful timings for each stage. Autoreap shows how long the last automatic snapshot cleanup took, including time waiting for readers. The three readings can come from different operations.",
+        "desc": "Latest snapshot creation and persistence times",
+        "about": "Create shows how long this node took to prepare a snapshot. Persist shows how long it took to save it. This node blocks writes during creation. Writes can proceed during persistence. Each reading reflects the last successful operation.",
         "kind": "ms",
         "series": [
           {"label": "Create", "metric": "store/snapshot_create_duration"},
-          {"label": "Persist", "metric": "store/snapshot_persist_duration"},
-          {"label": "Autoreap", "metric": "snapshot/auto_reap_duration_ms"}
+          {"label": "Persist", "metric": "store/snapshot_persist_duration"}
+        ]
+      },
+      {
+        "id": "rqlite-autoreap-duration",
+        "title": "Autoreap Duration",
+        "desc": "Automatic snapshot cleanup, checkpoint and checksum times",
+        "about": "Autoreap shows the total time spent on the last automatic cleanup, including time waiting for readers. Checkpoint shows how long it took to merge WAL files into the full snapshot. CRC32 shows how long it took to recompute the snapshot checksum.",
+        "kind": "ms",
+        "series": [
+          {"label": "Autoreap", "metric": "snapshot/auto_reap_duration_ms"},
+          {"label": "Checkpoint", "metric": "snapshot.plan/checkpoint_duration_ms"},
+          {"label": "CRC32", "metric": "snapshot.plan/calc_crc32_duration_ms"}
         ]
       },
       {
