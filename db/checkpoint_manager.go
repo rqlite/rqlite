@@ -1,6 +1,7 @@
 package db
 
 import (
+	"bufio"
 	"fmt"
 	"io"
 	"log"
@@ -166,9 +167,16 @@ func (cm *CheckpointManager) Checkpoint(w io.Writer, timeout time.Duration) (*Ch
 	if err != nil {
 		return nil, 0, fmt.Errorf("create WAL writer: %w", err)
 	}
-	n, err := ww.WriteTo(w)
+	// Batch frame headers and page data, capping the buffer at the
+	// source WAL size for small snapshots.
+	bw := bufio.NewWriterSize(w, int(min(walSzPre, 128*1024)))
+	n, err := ww.WriteTo(bw)
 	if err != nil {
 		return nil, 0, fmt.Errorf("write WAL data: %w", err)
+	}
+	// A failed flush must leave the live WAL intact for the next attempt.
+	if err := bw.Flush(); err != nil {
+		return nil, 0, fmt.Errorf("flush WAL data: %w", err)
 	}
 	createCompactedWALDuration.Since(compactStartTime)
 	compactedWALSize.Set(n)
