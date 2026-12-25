@@ -9,26 +9,26 @@ import (
 	"github.com/rqlite/rqlite/v10/db"
 )
 
-// Test_DataDirectorySize checks that the total includes files in subdirectories
-// even when the SQLite database, WAL, and Raft log have not changed.
+// Test_DataDirectorySize verifies that adding a nested file increases the
+// reported directory size by exactly the size of that file.
 func Test_DataDirectorySize(t *testing.T) {
-	s, ln := mustNewStore(t)
-	defer ln.Close()
-	if err := s.Open(); err != nil {
+	// Keep the store closed so only the test files contribute to both samples.
+	root := t.TempDir()
+	initial := []byte("initial data")
+	if err := os.WriteFile(filepath.Join(root, "file"), initial, 0644); err != nil {
 		t.Fatal(err)
 	}
-	defer s.Close(true)
-
+	s := New(&Config{Dir: root}, nil)
 	src := s.FileMetrics()
 	before, err := src.Read()
 	if err != nil {
 		t.Fatal(err)
 	}
-	size, ok := before["dir_size"].(int64)
-	if !ok || size <= 0 {
-		t.Fatalf("expected a positive data directory size, got %v", before["dir_size"])
+	if got, expected := before["dir_size"], int64(len(initial)); got != expected {
+		t.Fatalf("expected initial data directory size %d bytes, got %v", expected, got)
 	}
-	dir := filepath.Join(s.raftDir, "nested")
+
+	dir := filepath.Join(root, "nested")
 	if err := os.Mkdir(dir, 0755); err != nil {
 		t.Fatal(err)
 	}
@@ -40,7 +40,7 @@ func Test_DataDirectorySize(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, expected := after["dir_size"], size+int64(len(data)); got != expected {
+	if got, expected := after["dir_size"], int64(len(initial)+len(data)); got != expected {
 		t.Fatalf("expected data directory size %d bytes after adding a nested file, got %v", expected, got)
 	}
 }
@@ -66,8 +66,8 @@ func Test_FileMetricsBeforeOpen(t *testing.T) {
 	}
 }
 
-// Test_FileMetrics checks that the database, WAL, and Raft log gauges match
-// the files on disk and that a write increases the reported WAL size.
+// Test_FileMetrics checks that an open store reports a positive directory size,
+// accurate database, WAL, and Raft log sizes, and WAL growth after a write.
 func Test_FileMetrics(t *testing.T) {
 	s, ln := mustNewStore(t)
 	defer ln.Close()
@@ -86,6 +86,9 @@ func Test_FileMetrics(t *testing.T) {
 	before, err := src.Read()
 	if err != nil {
 		t.Fatal(err)
+	}
+	if size, ok := before["dir_size"].(int64); !ok || size <= 0 {
+		t.Fatalf("expected a positive data directory size, got %v", before["dir_size"])
 	}
 	mustExecute(t, s, []string{"CREATE TABLE foo (id INTEGER PRIMARY KEY)"})
 	after, err := src.Read()
