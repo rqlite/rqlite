@@ -211,7 +211,7 @@ test("hiding a series rescales the Y-axis and removes it from tooltips", async (
 });
 
 test("an empty chart can be restored from its legend", async () => {
-    const ui = await dashboard(response(1, sample(0, { store: { fsm_apply_duration_us: 17 } })));
+    const ui = await dashboard(response(1, sample(0, { "store.files": { raft_log_size: 17 } })));
     const button = ui.card(3).buttons[0];
     button.dispatch("click");
     ui.action(3, "mon-csv");
@@ -275,7 +275,7 @@ test("copy as image notifies on clipboard success, falls back to preview dialog,
     const fakeSvg = new Blob(["<svg/>"], { type: "image/svg+xml" });
     const fakePng = new Blob(["png"], { type: "image/png" });
     let clipboardWrites = 0;
-    const okUi = await dashboard(response(1, sample(0, { store: { fsm_apply_duration_us: 17 } })), "rqlite", {
+    const okUi = await dashboard(response(1, sample(0, { "store.files": { raft_log_size: 17 } })), "rqlite", {
         navigator: { clipboard: { async write() { clipboardWrites++; } } },
         exportOverrides: { svg: () => fakeSvg, png: async () => fakePng }
     });
@@ -284,7 +284,7 @@ test("copy as image notifies on clipboard success, falls back to preview dialog,
     assert.equal(clipboardWrites, 1);
     assert.match(okUi.get("mon-feedback").textContent, /copied/i);
 
-    const fallbackUi = await dashboard(response(1, sample(0, { store: { fsm_apply_duration_us: 17 } })), "rqlite", {
+    const fallbackUi = await dashboard(response(1, sample(0, { "store.files": { raft_log_size: 17 } })), "rqlite", {
         navigator: {},
         exportOverrides: { svg: () => fakeSvg, png: async () => fakePng }
     });
@@ -297,7 +297,7 @@ test("copy as image notifies on clipboard success, falls back to preview dialog,
     fallbackUi.get("mon-info").close();
     assert.deepEqual(fallbackUi.revokedUrls, [blobUrl]);
 
-    const errUi = await dashboard(response(1, sample(0, { store: { fsm_apply_duration_us: 17 } })), "rqlite", {
+    const errUi = await dashboard(response(1, sample(0, { "store.files": { raft_log_size: 17 } })), "rqlite", {
         navigator: {},
         exportOverrides: { svg: () => fakeSvg, png: async () => { throw new Error("decode failed"); } }
     });
@@ -398,7 +398,7 @@ test("About explains each chart and distinguishes rate calculations from sampled
 });
 
 test("chart actions and the maximized chart survive polling, then restore the updated grid", async () => {
-    const reading = n => sample(n, { store: { fsm_apply_duration_us: n } });
+    const reading = n => sample(n, { "store.files": { raft_log_size: n } });
     const ui = await dashboard(response(1, reading(0)));
     const grid = ui.get("monitoring-charts");
     const menu = ui.get("mon-chart-menu");
@@ -422,21 +422,21 @@ test("chart actions and the maximized chart survive polling, then restore the up
     assert.equal(menu.hidden, false);
     assert.equal(trigger.attributes["aria-expanded"], "true");
     const maximize = grid.children[3].children.find(el => el.className.includes("mon-maximize"));
-    assert.equal(maximize.attributes["aria-label"], "Maximize Raft Apply Duration");
+    assert.equal(maximize.attributes["aria-label"], "Maximize Raft Log File Size");
     maximize.dispatch("click");
     assert.equal(menu.hidden, true);
     assert.equal(dialog.open, true);
-    assert.equal(dialog.attributes["aria-label"], "Raft Apply Duration");
+    assert.equal(dialog.attributes["aria-label"], "Raft Log File Size");
     const header = dialog.children.find(el => el.className === "mon-chart-header");
     const legend = dialog.children.find(el => el.className === "mon-chart-legend");
-    assert.match(header.innerHTML, /Raft Apply Duration/);
-    assert.doesNotMatch(header.innerHTML, /10 µs/);
-    assert.match(legendText(legend.children[0]), /Apply time 10 µs/);
+    assert.match(header.innerHTML, /Raft Log File Size/);
+    assert.doesNotMatch(header.innerHTML, /10 B/);
+    assert.match(legendText(legend.children[0]), /Raft log 10 B/);
     await ui.refresh(response(21, reading(20)));
-    assert.match(legendText(legend.children[0]), /Apply time 20 µs/);
+    assert.match(legendText(legend.children[0]), /Raft log 20 B/);
     ui.get("mon-restore").dispatch("click");
     assert.equal(dialog.open, false);
-    assert.match(ui.card(3).legend, /Apply time 20 µs/);
+    assert.match(ui.card(3).legend, /Raft log 20 B/);
     assert.ok(grid.children[3].children.includes(trigger));
 
     // Leaving the Monitoring tab closes open menus and dialogs.
@@ -492,7 +492,7 @@ test("empty polls prune against server time but preserve the raw cursor across e
 
 test("missing namespaces and resets clear current values", async () => {
     const reading = n => sample(n, {
-        raft: { role: "Leader", applied_index: n }, store: { fsm_apply_duration_us: 17 },
+        raft: { role: "Leader", applied_index: n }, "store.files": { raft_log_size: 17 },
         http: { queries: n, executions: n, requests: 0, auth_fail: 7 }
     });
     const ui = await dashboard(response(11, reading(0), reading(10)));
@@ -505,7 +505,7 @@ test("missing namespaces and resets clear current values", async () => {
     assert.match(ui.card(0).legend, /Execute —/);
     assert.match(ui.card(0).legend, /Unified 0\/s/);
     assert.match(ui.card(2).legend, /Applied —/);
-    assert.match(ui.card(3).legend, /Apply time —/);
+    assert.match(ui.card(3).legend, /Raft log —/);
 });
 
 test("polls at the node's collection interval", async () => {
@@ -586,21 +586,34 @@ test("rqlite combines queued and synchronous statements without counting queued 
     const ui = await dashboard(response(11, reading(0), reading(10)));
     assert.match(ui.get("monitoring-kpis").innerHTML, /SQL HTTP requests<\/div><div class="mon-kpi-value">40</);
     assert.match(ui.card(1).legend, /Execute 4\/s/);
-    assert.match(ui.card(4).legend, /Raft log 8\.0 kB/);
+    assert.match(ui.card(3).legend, /Raft log 8\.0 kB/);
 });
 
-test("Snapshot Duration plots the full automatic reap time alongside creation and persistence", async () => {
+test("Snapshot Duration shows only creation and persistence times", async () => {
     const ui = await dashboard(response(11, sample(10, {
         store: { snapshot_create_duration: 16, snapshot_persist_duration: 53 },
-        snapshot: { auto_reap_duration_ms: 87, reap_execute_duration_ms: 42 }
+        snapshot: { auto_reap_duration_ms: 87 }
     })));
-    assert.match(ui.card(5).legend, /Create 16 ms .*Persist 53 ms .*Autoreap 87 ms/);
-    await ui.refresh(response(21, sample(20, { snapshot: { auto_reap_duration_ms: 0 } })));
-    assert.match(ui.card(5).legend, /Autoreap 0 ms/);
-    ui.action(5, "mon-csv");
+    assert.equal(ui.card(4).legend, "Create 16 ms | Persist 53 ms");
+    ui.action(4, "mon-csv");
     assert.equal(await ui.downloads[0].blob.text(), [
-        'timestamp,"Create (ms)","Persist (ms)","Autoreap (ms)"',
-        time(10) + ",16,53,87", time(20) + ",,,0", ""
+        'timestamp,"Create (ms)","Persist (ms)"', time(10) + ",16,53", ""
+    ].join("\r\n"));
+});
+
+test("Autoreap Duration plots total cleanup time alongside checkpoint and CRC32 times", async () => {
+    const ui = await dashboard(response(11, sample(10, {
+        snapshot: { auto_reap_duration_ms: 87, reap_execute_duration_ms: 42 },
+        "snapshot.plan": { checkpoint_duration_ms: 23, calc_crc32_duration_ms: 11 }
+    })));
+    assert.equal(ui.card(5).legend, "Autoreap 87 ms | Checkpoint 23 ms | CRC32 11 ms");
+    await ui.refresh(response(21, sample(20, { snapshot: { auto_reap_duration_ms: 0 } })));
+    assert.equal(ui.card(5).legend, "Autoreap 0 ms | Checkpoint — | CRC32 —");
+    ui.action(5, "mon-csv");
+    assert.equal(ui.downloads[0].name, "rqlite-autoreap-duration.csv");
+    assert.equal(await ui.downloads[0].blob.text(), [
+        'timestamp,"Autoreap (ms)","Checkpoint (ms)","CRC32 (ms)"',
+        time(10) + ",87,23,11", time(20) + ",0,,", ""
     ].join("\r\n"));
 });
 
