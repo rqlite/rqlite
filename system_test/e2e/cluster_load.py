@@ -53,7 +53,7 @@ class TestClusterLoad(unittest.TestCase):
     self.assertEqual(len(first.nodes()), 3)
 
   def test_concurrent_writes(self):
-    """All three nodes must retain identical rows, including defaults, across a full restart."""
+    """Verify unique tracking IDs, then check that the restarted cluster and a new node retain every row."""
     result = self.cluster.wait_for_leader().execute_raw(json.dumps(SCHEMA))
     self.assertEqual(result, {'results': [{}] * len(SCHEMA)})
 
@@ -74,6 +74,11 @@ class TestClusterLoad(unittest.TestCase):
 
     # Keep the original rows so even identical data loss on all nodes is detected.
     expected = {table: self.read_table(leader, table) for table in tables}
+    result = leader.query('SELECT COUNT(DISTINCT tracking_id) FROM orders', level='none')['results'][0]
+    self.assertNotIn('error', result)
+    self.assertEqual(result['values'], [[ROWS_PER_TABLE]], 'Duplicate tracking IDs')
+    print(f'Verified {ROWS_PER_TABLE:,} unique tracking IDs on the leader.', flush=True)
+
     for node in self.cluster.nodes:
       if node != leader:
         self.assert_tables(node, expected)
@@ -92,6 +97,15 @@ class TestClusterLoad(unittest.TestCase):
     print(f'Cluster reformed with leader {leader.node_id}. Checking pre-restart rows.', flush=True)
     for node in self.cluster.nodes:
       self.assert_tables(node, expected)
+
+    print('Joining a fourth node and checking its local data.', flush=True)
+    fourth = Node(RQLITED_PATH, '3', raft_snap_threshold=10, raft_snap_int="1s")
+    self.cluster.nodes.append(fourth)
+    fourth.start(join=leader.RaftAddr())
+    fourth.wait_for_fsm_index(index)
+    self.assertEqual(fourth.wait_for_leader()['node_id'], leader.node_id)
+    self.assertEqual(set(leader.nodes()), members | {fourth.node_id})
+    self.assert_tables(fourth, expected)
 
   def assert_tables(self, node, expected):
     for table, rows in expected.items():
