@@ -1,6 +1,7 @@
 package plan
 
 import (
+	"bufio"
 	"fmt"
 	"io"
 	"os"
@@ -8,6 +9,7 @@ import (
 	"time"
 
 	"github.com/rqlite/rqlite/v10/db"
+	"github.com/rqlite/rqlite/v10/db/wal"
 	"github.com/rqlite/rqlite/v10/internal/fsutil"
 	"github.com/rqlite/rqlite/v10/internal/rsum"
 	"github.com/rqlite/rqlite/v10/snapshot/sidecar"
@@ -53,6 +55,38 @@ func (e *Executor) Remove(path string) error {
 // RemoveAll removes a directory and any children. It is idempotent.
 func (e *Executor) RemoveAll(path string) error {
 	return fsutil.RemoveAll(path)
+}
+
+// MergeWALs publishes a single WAL at dst after merging and syncing all
+// input frames in order. The source files are left intact.
+func (e *Executor) MergeWALs(wals []string, dst string) error {
+	defer mergeWALsDuration.Since(time.Now())
+
+	tmp := dst + ".tmp"
+	f, err := os.Create(tmp)
+	if err != nil {
+		return err
+	}
+	defer fsutil.Remove(tmp)
+	defer f.Close()
+
+	bw := bufio.NewWriterSize(f, 128*1024)
+	if err := wal.Merge(bw, wals); err != nil {
+		return err
+	}
+	if err := bw.Flush(); err != nil {
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	if err := fsutil.Rename(tmp, dst); err != nil {
+		return err
+	}
+	return fsutil.SyncDirParentMaybe(dst)
 }
 
 // Checkpoint performs a WAL checkpoint of the given WAL files into the
