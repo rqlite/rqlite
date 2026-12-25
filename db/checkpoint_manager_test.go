@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"testing"
 	"time"
@@ -137,6 +138,46 @@ func Test_CheckpointManager_Checkpoint_OK(t *testing.T) {
 	}
 	if !meta.Success() {
 		t.Fatalf("expected idempotent checkpoint to succeed, got meta=%s", meta)
+	}
+}
+
+// Test_CheckpointManager_Checkpoint_FlushFailure verifies that a small WAL
+// reaches the destination in one write and a failed flush leaves the same
+// committed changes available for a retry.
+func Test_CheckpointManager_Checkpoint_FlushFailure(t *testing.T) {
+	db, err := Open(mustTempFile(t), false, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	cm, err := NewCheckpointManager(db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cm.Close()
+	mustExecute(db, "CREATE TABLE foo (id INTEGER PRIMARY KEY)")
+	mustExecute(db, "INSERT INTO foo VALUES (1)")
+
+	// Capture the first write, then reject it at the destination.
+	r, w := io.Pipe()
+	defer w.Close()
+	errExp := errors.New("staging write failed")
+	r.CloseWithError(errExp)
+	var first bytes.Buffer
+	if _, _, err := cm.Checkpoint(io.MultiWriter(&first, w), time.Second); !errors.Is(err, errExp) {
+		t.Fatalf("expected staging error, got %v", err)
+	}
+
+	var retry bytes.Buffer
+	meta, n, err := cm.Checkpoint(&retry, time.Second)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !meta.Success() || n != int64(retry.Len()) || n <= wal.WALHeaderSize {
+		t.Fatalf("retry failed to capture the WAL: meta=%s, reported=%d, written=%d", meta, n, retry.Len())
+	}
+	if !bytes.Equal(first.Bytes(), retry.Bytes()) {
+		t.Fatalf("first write (%d bytes) differs from retried WAL (%d bytes)", first.Len(), retry.Len())
 	}
 }
 

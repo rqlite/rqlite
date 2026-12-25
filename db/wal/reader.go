@@ -200,10 +200,27 @@ func WALChecksum(bo binary.ByteOrder, s0, s1 uint32, b []byte) (uint32, uint32, 
 		return 0, 0, fmt.Errorf("misaligned checksum byte slice")
 	}
 
-	// Iterate over 8-byte units and compute checksum.
-	for i := 0; i < len(b); i += 8 {
-		s0 += bo.Uint32(b[i:]) + s1
-		s1 += bo.Uint32(b[i+4:]) + s0
+	// Select the byte order once so the compiler can inline the word
+	// loads for both SQLite WAL formats.
+	switch bo {
+	case binary.LittleEndian:
+		for len(b) >= 8 {
+			s0 += binary.LittleEndian.Uint32(b) + s1
+			s1 += binary.LittleEndian.Uint32(b[4:]) + s0
+			b = b[8:]
+		}
+	case binary.BigEndian:
+		for len(b) >= 8 {
+			s0 += binary.BigEndian.Uint32(b) + s1
+			s1 += binary.BigEndian.Uint32(b[4:]) + s0
+			b = b[8:]
+		}
+	default:
+		for len(b) >= 8 {
+			s0 += bo.Uint32(b) + s1
+			s1 += bo.Uint32(b[4:]) + s0
+			b = b[8:]
+		}
 	}
 	return s0, s1, nil
 }
