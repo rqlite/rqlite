@@ -1,6 +1,7 @@
 ## v10.11.1 (unreleased)
 ### Implementation changes and bug fixes
 - [PR #3202](https://github.com/rqlite/rqlite/pull/3202): Restore the default snapshot _autoreap_ threshold to 8. Analysis shows it amortized fixed costs better.
+- [PR #3206](https://github.com/rqlite/rqlite/pull/3206): Explicitly remove clean snapshot file before incremental snapshot. Fixes issue [#3205](https://github.com/rqlite/rqlite/issues/3205). Thanks @JahanzaibMohsin9
 
 ## v10.11.0 (December 24th 2026)
 This release significantly improves [observability in rqlite](https://rqlite.io/docs/guides/monitoring-rqlite/). Open the new **Monitoring** tab in any node's web console to see how request load, Raft performance, and memory usage have changed on that node over the last 30 minutes. No additional configuration is required.
