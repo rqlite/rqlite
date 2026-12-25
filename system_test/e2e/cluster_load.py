@@ -10,7 +10,7 @@ from helpers import Cluster, Node, TIMEOUT
 
 RQLITED_PATH = os.environ['RQLITED_PATH']
 CLIENTS = 5
-REQUESTS_PER_CLIENT = 10
+REQUESTS_PER_CLIENT = 500
 
 SCHEMA = [
   """CREATE TABLE orders (
@@ -38,7 +38,10 @@ SCHEMA = [
 
 class TestClusterLoad(unittest.TestCase):
   def setUp(self):
-    self.cluster = Cluster([Node(RQLITED_PATH, str(i)) for i in range(3)])
+    self.cluster = Cluster([
+      Node(RQLITED_PATH, str(i), raft_snap_threshold=10, raft_snap_int="1s")
+      for i in range(3)
+    ])
     self.addCleanup(self.cluster.deprovision)
     first = self.cluster.nodes[0]
     first.start()
