@@ -53,7 +53,7 @@ class TestClusterLoad(unittest.TestCase):
     self.assertEqual(len(first.nodes()), 3)
 
   def test_concurrent_writes(self):
-    """Concurrent writes must leave identical rows, including defaults, on all three nodes."""
+    """All three nodes must retain identical rows, including defaults, across a full restart."""
     result = self.cluster.wait_for_leader().execute_raw(json.dumps(SCHEMA))
     self.assertEqual(result, {'results': [{}] * len(SCHEMA)})
 
@@ -72,12 +72,30 @@ class TestClusterLoad(unittest.TestCase):
     for node in self.cluster.nodes:
       node.wait_for_fsm_index(index)
 
-    for table in tables:
-      expected = self.read_table(leader, table)
-      for node in self.cluster.nodes:
-        if node != leader:
-          with self.subTest(table=table, node=node.node_id):
-            self.assertEqual(self.read_table(node, table), expected)
+    # Keep the original rows so even identical data loss on all nodes is detected.
+    expected = {table: self.read_table(leader, table) for table in tables}
+    for node in self.cluster.nodes:
+      if node != leader:
+        self.assert_tables(node, expected)
+
+    print('All rows match. Restarting the entire cluster.', flush=True)
+    self.cluster.stop()
+    self.cluster.start()
+
+    leader = self.cluster.wait_for_leader()
+    members = {node.node_id for node in self.cluster.nodes}
+    for node in self.cluster.nodes:
+      self.assertEqual(node.wait_for_leader()['node_id'], leader.node_id)
+      self.assertEqual(set(node.nodes()), members)
+      node.wait_for_fsm_index(index)
+
+    print(f'Cluster reformed with leader {leader.node_id}. Checking pre-restart rows.', flush=True)
+    for node in self.cluster.nodes:
+      self.assert_tables(node, expected)
+
+  def assert_tables(self, node, expected):
+    for table, rows in expected.items():
+      self.assertEqual(self.read_table(node, table), rows, f'{table} on node {node.node_id}')
 
   def write_orders(self, client_id, start):
     # Send writes to followers as well as the leader to exercise forwarding.
