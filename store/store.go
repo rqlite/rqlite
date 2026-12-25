@@ -2750,6 +2750,14 @@ func (s *Store) fsmSnapshot() (fSnap raft.FSMSnapshot, retErr error) {
 			return nil, ErrNoWALToSnapshot
 		}
 
+		// About to pass the point of no return. Remove the clean_snapshot file. Removal
+		// is the only bulletproof way to ensure the system recovers from a prior Raft
+		// snapshot if the system crashes while snapshotting. See https://github.com/rqlite/rqlite/issues/3205
+		// for an example of why this is required.
+		if err := s.removeSnapshotFingerprint(); err != nil {
+			return nil, err
+		}
+
 		// Write the compacted WAL to the WAL staging directory. The Snapshotting process
 		// will atomically move this entire directory. If it fails to do so, then this WAL
 		// file will be packaged as part of the next Snapshot and the next WAL file. If the
@@ -2768,6 +2776,7 @@ func (s *Store) fsmSnapshot() (fSnap raft.FSMSnapshot, retErr error) {
 		}
 		defer walWriter.Cancel() // Noop if already closed, but ensures cleanup on error paths.
 
+		// Write a compacted copy of the WAL to walWriter then checkpoint the SQLite file.
 		if meta, _, err := s.checkpointer.Checkpoint(walWriter, truncateTimeout); err != nil {
 			var re sql.RetryableError
 			if errors.As(err, &re) && !re.Retryable() {
@@ -2785,7 +2794,7 @@ func (s *Store) fsmSnapshot() (fSnap raft.FSMSnapshot, retErr error) {
 
 		// Now that the database has been truncated successfully, the WAL file in the Staging directory
 		// should be marked valid. If we crash here, on restart we delete the Staging directory, but since
-		// the Snapshot didn't get to complete, the database fingerprint will not be updated, so on
+		// the Snapshot didn't get to complete, the database fingerprint will not be recreated, so on
 		// restart the database will be replaced by that in the Snapshot. But by marking the WAL file
 		// as valid, if the snapshotting process errors later (Persist fails for example), we can
 		// continue to use the compacted WAL file in the Staging directory for the next snapshot attempt,
@@ -3259,8 +3268,8 @@ func (s *Store) selfLeaderChange(leader bool) {
 // must be called before a new full image of the database becomes the baseline,
 // whether that image is captured by a full snapshot or installed by a restore.
 func (s *Store) discardSnapshotBaseline() error {
-	if err := fsutil.Remove(s.cleanSnapshotPath); err != nil {
-		return fmt.Errorf("failed to remove clean snapshot file: %w", err)
+	if err := s.removeSnapshotFingerprint(); err != nil {
+		return err
 	}
 	if err := fsutil.RemoveAll(s.walStagingDir); err != nil {
 		return fmt.Errorf("failed to remove WAL staging directory: %w", err)
@@ -3300,6 +3309,15 @@ func (s *Store) createSnapshotFingerprint(index, term uint64) error {
 		return fmt.Errorf("failed to write snapshot fingerprint to temp file: %s", err)
 	}
 	return fsutil.Rename(tmpFP, s.cleanSnapshotPath)
+}
+
+// removeSnapshotFingerprint removes the clean-snapshot marker file, and syncs the
+// Raft directory so that the deletion is fully reflected in the file system.
+func (s *Store) removeSnapshotFingerprint() error {
+	if err := fsutil.Remove(s.cleanSnapshotPath); err != nil {
+		return fmt.Errorf("failed to remove clean snapshot file: %w", err)
+	}
+	return fsutil.SyncDirMaybe(s.raftDir)
 }
 
 func (s *Store) installRestore() error {
