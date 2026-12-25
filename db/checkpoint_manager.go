@@ -155,7 +155,10 @@ func (cm *CheckpointManager) Checkpoint(w io.Writer, timeout time.Duration) (*Ch
 	startFrameIdx, walReset := cm.resetWatch.Check(preChkSalt)
 
 	compactStartTime := time.Now()
-	scanner, err := wal.NewCompactingFrameScanner(walFD, startFrameIdx, false)
+	// Keep the scanner's seeks in memory. The section starts at the WAL
+	// header even when compaction resumes partway through the file.
+	walReader := io.NewSectionReader(walFD, 0, walSzPre)
+	scanner, err := wal.NewCompactingFrameScanner(walReader, startFrameIdx, false)
 	if err != nil {
 		return nil, 0, fmt.Errorf("create compacting frame scanner: %w", err)
 	}
