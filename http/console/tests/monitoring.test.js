@@ -589,16 +589,63 @@ test("rqlite combines queued and synchronous statements without counting queued 
     assert.match(ui.card(3).legend, /Raft log 8\.0 kB/);
 });
 
-test("Snapshot Duration shows only creation and persistence times", async () => {
+test("Snapshot Duration separates the apply pause, creation and persistence stages", async () => {
     const ui = await dashboard(response(11, sample(10, {
-        store: { snapshot_create_duration: 16, snapshot_persist_duration: 53 },
-        snapshot: { auto_reap_duration_ms: 87 }
+        store: {
+            snapshot_create_duration: 116, snapshot_persist_duration: 53,
+            snapshot_fsm_duration_ms: 118.5, snapshot_sync_duration: 2,
+            snapshot_setup_duration_ms: 0.4, snapshot_cleanup_duration_ms: 0.1,
+            snapshot_baseline_duration_ms: 10, snapshot_raft_dir_sync_duration_ms: 9,
+            snapshot_wal_compact_duration_ms: 14, snapshot_truncate_duration_ms: 70,
+            snapshot_sqlite_checkpoint_duration_ms: 69, snapshot_wal_close_duration_ms: 21,
+            snapshot_stream_setup_duration_ms: 0.1,
+            snapshot_wal_sidecar_duration_ms: 7, snapshot_wal_sidecar_sync_duration_ms: 6,
+            snapshot_wal_file_sync_duration_ms: 12.25,
+            snapshot_wal_dir_sync_duration_ms: 1.5, snapshot_crc32_create_duration: 41,
+            snapshot_fingerprint_write_duration_ms: 10
+        },
+        snapshot: { auto_reap_duration_ms: 87, persist_duration_ms: 2, sink_close_duration_ms: 25 }
     })));
-    assert.equal(ui.card(4).legend, "Create 16 ms | Persist 53 ms");
+    const header = ui.card(4).el.children.find(c => c.className === "mon-chart-header");
+    const select = header.children.find(c => c.className === "mon-chart-view");
+    function view(name) {
+        select.value = name;
+        select.dispatch("change");
+        return ui.card(4).legend;
+    }
+    assert.equal(ui.card(4).legend, "Create 116 ms | Persist 53 ms | Clear baseline 10 ms | WAL compact 14 ms | Truncate 70 ms | WAL close 21 ms");
+    assert.equal(view("Apply pause"), "Apply pause 118.5 ms | Subscriber sync 2 ms | Setup 400 µs | Create 116 ms | Cleanup 100 µs");
+    assert.doesNotMatch(view("Creation"), /WAL close/);
+    assert.equal(view("Persistence"), "Persist 53 ms | WAL close 21 ms | Stream setup 100 µs | Stream 2 ms | DB CRC32 41 ms | Write marker 10 ms");
+    assert.equal(view("Sink close"), "Sink close 25 ms | Last full CRC —");
+    assert.equal(view("Disk syncs"), "Raft directory 9 ms | Sidecar sync 6 ms | WAL file 12.3 ms | WAL directory 1.5 ms");
     ui.action(4, "mon-csv");
     assert.equal(await ui.downloads[0].blob.text(), [
-        'timestamp,"Create (ms)","Persist (ms)"', time(10) + ",16,53", ""
+        'timestamp,"Raft directory (ms)","Sidecar sync (ms)","WAL file (ms)","WAL directory (ms)"',
+        time(10) + ",9,6,12.25,1.5", ""
     ].join("\r\n"));
+
+    // Every configured series must be reachable, even if this sample lacks its value.
+    const chart = require("../static/monitoring.json").rqlite.charts[4];
+    const labels = new Set();
+    for (const option of select.children) {
+        view(option.value);
+        const buttons = ui.card(4).buttons;
+        assert.equal(new Set(buttons.map(b => b.children[0].style.background)).size, buttons.length);
+        buttons.forEach(b => labels.add(b.children[1].textContent));
+    }
+    assert.deepEqual(labels, new Set(chart.series.map(s => s.label)));
+
+    view("WAL close");
+    ui.card(4).el.children.find(c => c.className.includes("mon-maximize")).dispatch("click");
+    const dialog = ui.get("mon-chart-dialog");
+    const expanded = dialog.children.find(c => c.className === "mon-chart-header").children[0];
+    assert.equal(expanded.value, "WAL close");
+    expanded.value = "Checkpoint";
+    expanded.dispatch("change");
+    ui.get("mon-restore").dispatch("click");
+    assert.equal(select.value, "Checkpoint");
+    assert.match(ui.card(4).legend, /Scan — .* SQLite call 69 ms/);
 });
 
 test("Autoreap Duration plots total cleanup time alongside checkpoint and CRC32 times", async () => {

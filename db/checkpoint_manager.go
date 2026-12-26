@@ -90,12 +90,23 @@ func NewCheckpointManager(db *DB) (*CheckpointManager, error) {
 type CheckpointManagerMeta struct {
 	CheckpointMeta
 
+	// Timings belong to this attempt, independent of other database activity.
+	Timings CheckpointTimings
+
 	// WALReset is true if, on entry to this attempt, the manager detected
 	// that the WAL had been reset since the previous attempt (salt mismatch
 	// with the saved value). It is only meaningful when the manager was
 	// tracking partial-checkpoint state from a prior call (i.e. the prior
 	// call left nextFrameIdx > 0); otherwise it is always false.
 	WALReset bool
+}
+
+// CheckpointTimings records the work done by one checkpoint. Compact includes
+// Scan, Write and Flush. Truncate includes connection setup and cleanup.
+// Stages skipped by this checkpoint have zero duration.
+type CheckpointTimings struct {
+	Compact, Scan, Write, Flush time.Duration
+	Truncate                    time.Duration
 }
 
 // String returns a string representation of the CheckpointManagerMeta.
@@ -126,11 +137,12 @@ func (cm *CheckpointManager) Checkpoint(w io.Writer, timeout time.Duration) (*Ch
 
 	if w == nil {
 		// Short-circuit if no writer is provided, just checkpoint and truncate the database.
+		start := time.Now()
 		meta, err := cm.db.CheckpointWithTimeout(CheckpointTruncate, timeout)
 		if err != nil {
 			return nil, 0, err
 		}
-		mmeta := &CheckpointManagerMeta{CheckpointMeta: *meta}
+		mmeta := &CheckpointManagerMeta{CheckpointMeta: *meta, Timings: CheckpointTimings{Truncate: time.Since(start)}}
 		if !meta.Success() {
 			return mmeta, 0, fmt.Errorf("checkpoint did not complete within %s", timeout)
 		}
@@ -156,6 +168,7 @@ func (cm *CheckpointManager) Checkpoint(w io.Writer, timeout time.Duration) (*Ch
 	startFrameIdx, walReset := cm.resetWatch.Check(preChkSalt)
 
 	compactStartTime := time.Now()
+	var timings CheckpointTimings
 	// Keep the scanner's seeks in memory. The section starts at the WAL
 	// header even when compaction resumes partway through the file.
 	walReader := io.NewSectionReader(walFD, 0, walSzPre)
@@ -163,6 +176,8 @@ func (cm *CheckpointManager) Checkpoint(w io.Writer, timeout time.Duration) (*Ch
 	if err != nil {
 		return nil, 0, fmt.Errorf("create compacting frame scanner: %w", err)
 	}
+	writeStart := time.Now()
+	timings.Scan = writeStart.Sub(compactStartTime)
 	ww, err := wal.NewWriter(scanner)
 	if err != nil {
 		return nil, 0, fmt.Errorf("create WAL writer: %w", err)
@@ -175,10 +190,15 @@ func (cm *CheckpointManager) Checkpoint(w io.Writer, timeout time.Duration) (*Ch
 		return nil, 0, fmt.Errorf("write WAL data: %w", err)
 	}
 	// A failed flush must leave the live WAL intact for the next attempt.
+	flushStart := time.Now()
+	timings.Write = flushStart.Sub(writeStart)
 	if err := bw.Flush(); err != nil {
 		return nil, 0, fmt.Errorf("flush WAL data: %w", err)
 	}
-	createCompactedWALDuration.Since(compactStartTime)
+	compactEnd := time.Now()
+	timings.Flush = compactEnd.Sub(flushStart)
+	timings.Compact = compactEnd.Sub(compactStartTime)
+	createCompactedWALDuration.Set(timings.Compact)
 	compactedWALSize.Set(n)
 
 	/////////////////////////////////////////////////////////////////////////////////
@@ -187,12 +207,15 @@ func (cm *CheckpointManager) Checkpoint(w io.Writer, timeout time.Duration) (*Ch
 	if err := walFD.Close(); err != nil {
 		return nil, 0, fmt.Errorf("close WAL file: %w", err)
 	}
+	truncateStart := time.Now()
 	meta, err := cm.db.CheckpointWithTimeout(CheckpointTruncate, timeout)
+	timings.Truncate = time.Since(truncateStart)
 	if err != nil {
 		return nil, 0, fmt.Errorf("checkpoint: %w", err)
 	}
 	mmeta := &CheckpointManagerMeta{
 		CheckpointMeta: *meta,
+		Timings:        timings,
 		WALReset:       walReset,
 	}
 

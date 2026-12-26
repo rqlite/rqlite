@@ -153,10 +153,22 @@ func (s *StagingDir) nextWALName() string {
 // directory. If writing fails the caller should call Cancel to remove
 // the partial WAL file. Cancel is a no-op after a successful Close.
 type WALWriter struct {
-	fd     *os.File
-	crcW   *rsum.CRC32Writer
-	dir    string
-	closed bool
+	fd      *os.File
+	crcW    *rsum.CRC32Writer
+	dir     string
+	closed  bool
+	timings WALCloseTimings
+}
+
+// WALCloseTimings records the stages of closing a staged WAL. Sidecar includes
+// SidecarSync, the time syncing the CRC32 file. DirSync covers the staging directory.
+type WALCloseTimings struct {
+	Sidecar, SidecarSync, FileSync, FileClose, DirSync time.Duration
+}
+
+// CloseTimings returns the durations of the stages completed by Close.
+func (w *WALWriter) CloseTimings() WALCloseTimings {
+	return w.timings
 }
 
 // Write writes data to the WAL file and updates the running CRC32 checksum.
@@ -167,18 +179,31 @@ func (w *WALWriter) Write(p []byte) (int, error) {
 // Close finalizes the WAL file: writes the .crc32 sidecar, syncs the
 // WAL file, closes the file descriptor, and syncs the directory.
 func (w *WALWriter) Close() error {
+	start := time.Now()
 	walPath := w.fd.Name()
-	if err := sidecar.WriteFile(walPath+crcSuffix, w.crcW.Sum32()); err != nil {
+	sidecarSync, err := sidecar.WriteFileWithSyncTime(walPath+crcSuffix, w.crcW.Sum32())
+	if err != nil {
 		return fmt.Errorf("failed to write CRC32 sum file: %w", err)
 	}
+	syncStart := time.Now()
+	w.timings.Sidecar = syncStart.Sub(start)
+	w.timings.SidecarSync = sidecarSync
 	if err := w.fd.Sync(); err != nil {
 		return fmt.Errorf("failed to sync WAL file: %w", err)
 	}
+	closeStart := time.Now()
+	w.timings.FileSync = closeStart.Sub(syncStart)
 	if err := w.fd.Close(); err != nil {
 		return fmt.Errorf("failed to close WAL file: %w", err)
 	}
 	w.closed = true
-	return fsutil.SyncDirMaybe(w.dir)
+	dirStart := time.Now()
+	w.timings.FileClose = dirStart.Sub(closeStart)
+	if err := fsutil.SyncDirMaybe(w.dir); err != nil {
+		return err
+	}
+	w.timings.DirSync = time.Since(dirStart)
+	return nil
 }
 
 // Cancel removes the partial WAL file from the staging directory. It is

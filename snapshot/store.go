@@ -40,6 +40,7 @@ var (
 	sinkFullTotal        = stats.Counter("sink_full_total", metrics.Count, "Full snapshots successfully processed by the sink.")
 	sinkIncrementalTotal = stats.Counter("sink_incremental_total", metrics.Count, "Incremental snapshots successfully processed by the sink.")
 	sinkErrors           = stats.Counter("sink_errors", metrics.Count, "Failed snapshot sink operations.")
+	sinkCloseDuration    = stats.Duration("sink_close_duration_ms", time.Millisecond, "Time installing the most recent successful snapshot during sink close, after Persist returns.")
 	sinkFullCRC32Dur     = stats.Duration("sink_full_crc32_duration_ms", time.Millisecond, "Time spent computing the last full snapshot checksum.")
 
 	autoReapDuration    = stats.Duration("auto_reap_duration_ms", time.Millisecond, "Duration of the last automatic snapshot reap.")

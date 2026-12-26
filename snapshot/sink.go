@@ -10,6 +10,7 @@ import (
 	"log"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/hashicorp/raft"
 	"github.com/rqlite/rqlite/v10/internal/fsutil"
@@ -202,6 +203,7 @@ func (s *Sink) Close() (retErr error) {
 	if !s.opened {
 		return nil
 	}
+	start := time.Now()
 	s.opened = false
 
 	if s.sinkW == nil && s.localWALDir == "" {
@@ -268,6 +270,7 @@ func (s *Sink) Close() (retErr error) {
 		default:
 		}
 	}
+	sinkCloseDuration.Since(start)
 	return nil
 }
 

@@ -351,6 +351,39 @@ body:has(#monitoring dialog[open]) {
     margin-top: 0.1rem;
 }
 
+.mon-chart-header:has(.mon-chart-view) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    column-gap: 0.5rem;
+}
+
+.mon-chart-view {
+    grid-column: 2;
+    grid-row: 1 / 3;
+    padding: 0.3rem 0.45rem;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: var(--surface);
+    color: var(--text);
+    font: inherit;
+    font-size: 0.75rem;
+    cursor: pointer;
+}
+
+@media (max-width: 480px) {
+    .mon-chart-header:has(.mon-chart-view) {
+        grid-template-columns: 1fr;
+    }
+
+    .mon-chart-view {
+        grid-column: 1 / -1;
+        grid-row: 3;
+        justify-self: start;
+        margin-top: 0.45rem;
+    }
+}
+
 /* Interactive SVG Stage */
 .mon-chart-stage {
     position: relative;

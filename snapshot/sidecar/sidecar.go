@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"strconv"
+	"time"
 
 	"github.com/rqlite/rqlite/v10/internal/rsum"
 )
@@ -58,23 +59,31 @@ func (s *Sidecar) CRC32() (uint32, error) {
 // WriteFile writes a Castagnoli CRC32 sidecar to path. Always syncs
 // the file to disk.
 func WriteFile(path string, sum uint32) error {
+	_, err := WriteFileWithSyncTime(path, sum)
+	return err
+}
+
+// WriteFileWithSyncTime writes the same sidecar as WriteFile and reports the
+// time spent syncing the file, excluding creation, encoding and close.
+func WriteFileWithSyncTime(path string, sum uint32) (time.Duration, error) {
 	b, err := json.Marshal(NewCastagnoli(sum))
 	if err != nil {
-		return err
+		return 0, err
 	}
 	fd, err := os.Create(path)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer fd.Close() // Ignore error if close happened earlier.
 
 	if _, err := fd.Write(b); err != nil {
-		return err
+		return 0, err
 	}
+	start := time.Now()
 	if err := fd.Sync(); err != nil {
-		return err
+		return 0, err
 	}
-	return fd.Close()
+	return time.Since(start), fd.Close()
 }
 
 // ReadFile reads and decodes a sidecar file from path.
