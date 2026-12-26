@@ -3,8 +3,10 @@ package store
 import (
 	"context"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -886,6 +888,9 @@ func Test_SingleNodeSnapshot_CheckpointFailures(t *testing.T) {
 		t.Fatalf("expected %d retryable errors, got %d", exp, got)
 
 	}
+	if due, err := s.snapshotStore.DueNext(); err != nil || due != snapshot.Incremental {
+		t.Fatalf("expected an incremental retry after a blocked checkpoint, got %v, %v", due, err)
+	}
 	cancelFunc()
 	time.Sleep(time.Second)
 
@@ -923,6 +928,71 @@ func Test_SingleNodeSnapshot_CheckpointFailures(t *testing.T) {
 	}
 	if exp, got := `[{"columns":["COUNT(*)"],"types":["integer"],"values":[[2001]]}]`, asJSON(rows); exp != got {
 		t.Fatalf("unexpected results for query\nexp: %s\ngot: %s", exp, got)
+	}
+}
+
+// Test_SingleNodeSnapshot_StagingFailure verifies that a failed WAL write
+// forces a full snapshot so a subsequent WAL reset cannot lose committed
+// changes on restore.
+func Test_SingleNodeSnapshot_StagingFailure(t *testing.T) {
+	s, ln := mustNewStore(t)
+	defer ln.Close()
+	s.NoSnapshotOnClose = true
+	if err := s.Open(); err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close(true)
+	if err := s.Bootstrap(NewServer(s.ID(), s.Addr(), true)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.WaitForLeader(10 * time.Second); err != nil {
+		t.Fatal(err)
+	}
+
+	// Use separate tables so the second insert cannot rewrite the page
+	// containing the first row and mask a missing WAL frame.
+	mustExecute(t, s, []string{
+		"CREATE TABLE a (id INTEGER PRIMARY KEY)",
+		"CREATE TABLE b (id INTEGER PRIMARY KEY)",
+	})
+	if err := s.Snapshot(0); err != nil {
+		t.Fatal(err)
+	}
+	mustExecute(t, s, []string{"INSERT INTO a VALUES (1)"})
+	cp := s.checkpointer
+	s.checkpointer = failingWALCheckpointer{cp}
+	err := s.Snapshot(0)
+	s.checkpointer = cp
+	if err == nil || !strings.Contains(err.Error(), io.ErrClosedPipe.Error()) {
+		t.Fatalf("expected a failed staging write, got %v", err)
+	}
+	if due, err := s.snapshotStore.DueNext(); err != nil || !due.IsFull() {
+		t.Fatalf("expected a full snapshot after staging failure, got %v, %v", due, err)
+	}
+
+	// Once PASSIVE has copied all frames, this write can reset the WAL.
+	mustExecute(t, s, []string{"INSERT INTO b VALUES (2)"})
+	if err := s.Snapshot(0); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(true); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ForceSnapshotRestore(); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Open(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.WaitForLeader(10 * time.Second); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := s.db.QueryStringStmt("SELECT a.id, b.id FROM a, b")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := asJSON(rows[0].Values); got != "[[1,2]]" {
+		t.Fatalf("expected both inserts after snapshot restore, got %s", got)
 	}
 }
 
@@ -1242,6 +1312,17 @@ func Test_SingleNodeSnapshot_FullFailsAfterCheckpoint(t *testing.T) {
 	if exp, got := `[{"columns":["COUNT(*)"],"types":["integer"],"values":[[300]]}]`, asJSON(rows); exp != got {
 		t.Fatalf("unexpected results after restore from Snapshot Store\nexp: %s\ngot: %s", exp, got)
 	}
+}
+
+// failingWALCheckpointer runs the real checkpoint with a destination that
+// rejects the compacted WAL.
+type failingWALCheckpointer struct{ Checkpointer }
+
+func (c failingWALCheckpointer) Checkpoint(_ io.Writer, timeout time.Duration) (*db.CheckpointManagerMeta, int64, error) {
+	r, w := io.Pipe()
+	r.Close()
+	defer w.Close()
+	return c.Checkpointer.Checkpoint(w, timeout)
 }
 
 type mockSnapshotSink struct {

@@ -297,11 +297,39 @@ func Test_WALDatabaseCheckpointOKDelete(t *testing.T) {
 	}
 }
 
+// Test_WALDatabaseCheckpoint_Passive verifies that a passive checkpoint can
+// move every frame without changing the WAL bytes available for compaction.
+func Test_WALDatabaseCheckpoint_Passive(t *testing.T) {
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
+	defer db.Close()
+	mustExecute(db, "CREATE TABLE foo (id INTEGER PRIMARY KEY)")
+	mustExecute(db, "INSERT INTO foo VALUES (1)")
+	before, err := os.ReadFile(db.WALPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	meta, err := db.Checkpoint(CheckpointPassive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !meta.Success() || meta.Pages <= 0 || meta.Moved != meta.Pages {
+		t.Fatalf("expected all frames to be checkpointed, got %s", meta)
+	}
+	after, err := os.ReadFile(db.WALPath())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(before, after) {
+		t.Fatal("passive checkpoint changed the WAL")
+	}
+}
+
+// Test_WALDatabaseCheckpoint_UnsupportedMode verifies that an unknown
+// checkpoint mode returns an error without checkpoint metadata.
 func Test_WALDatabaseCheckpoint_UnsupportedMode(t *testing.T) {
 	db, _ := mustCreateOnDiskDatabaseWAL(t)
 	defer db.Close()
-	// Zero selects PASSIVE in the driver, but rqlite only supports RESTART and TRUNCATE.
-	if meta, err := db.Checkpoint(0); err == nil || meta != nil {
+	if meta, err := db.Checkpoint(-1); err == nil || meta != nil {
 		t.Fatalf("checkpoint with unsupported mode returned meta=%v, err=%v", meta, err)
 	}
 }

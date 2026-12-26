@@ -141,9 +141,9 @@ func Test_CheckpointManager_Checkpoint_OK(t *testing.T) {
 	}
 }
 
-// Test_CheckpointManager_Checkpoint_FlushFailure verifies that a small WAL
-// reaches the destination in one write and a failed flush leaves the same
-// committed changes available for a retry.
+// Test_CheckpointManager_Checkpoint_FlushFailure verifies that a failed flush
+// leaves the WAL intact but requires a full snapshot because the next write
+// could reset the WAL.
 func Test_CheckpointManager_Checkpoint_FlushFailure(t *testing.T) {
 	db, err := Open(mustTempFile(t), false, true)
 	if err != nil {
@@ -166,8 +166,11 @@ func Test_CheckpointManager_Checkpoint_FlushFailure(t *testing.T) {
 	var first bytes.Buffer
 	if _, _, err := cm.Checkpoint(io.MultiWriter(&first, w), time.Second); !errors.Is(err, errExp) {
 		t.Fatalf("expected staging error, got %v", err)
+	} else if !errors.Is(err, ErrFullSnapshotRequired) {
+		t.Fatalf("expected a full snapshot to be required, got %v", err)
 	}
 
+	// With no intervening write, the original frames should still be readable.
 	var retry bytes.Buffer
 	meta, n, err := cm.Checkpoint(&retry, time.Second)
 	if err != nil {

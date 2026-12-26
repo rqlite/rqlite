@@ -97,6 +97,8 @@ var (
 type CheckpointMode int
 
 const (
+	// CheckpointPassive copies as many frames as possible without waiting for readers or writers.
+	CheckpointPassive = CheckpointMode(sqlite3.CheckpointPassive)
 	// CheckpointRestart instructs the checkpoint to run in restart mode.
 	CheckpointRestart = CheckpointMode(sqlite3.CheckpointRestart)
 	// CheckpointTruncate instructs the checkpoint to run in truncate mode.
@@ -542,10 +544,10 @@ func (db *DB) CheckpointTruncateWithTimeout(dur time.Duration) (err error) {
 	return nil
 }
 
-// CheckpointWithTimeout performs a WAL checkpoint. If the checkpoint does not
-// run to completion within the given duration, an error is returned. If the
-// duration is 0, the busy timeout is not modified before executing the
-// checkpoint.
+// CheckpointWithTimeout performs a WAL checkpoint with the given busy timeout.
+// A zero duration leaves the connection's timeout unchanged. Passive checkpoints
+// never wait for readers or writers and may succeed with fewer frames moved
+// than the WAL contains.
 //
 // This operation will temporarily set the database synchronous mode to FULL for the
 // duration of the checkpoint, restoring it to its previous value afterwards.
