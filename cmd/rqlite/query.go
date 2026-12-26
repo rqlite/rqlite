@@ -113,11 +113,41 @@ func writeCSV(w io.Writer, t *TableData) {
 	cw.Flush()
 }
 
+// jsonColumnNames suffixes duplicate names without taking a later column's name.
+func jsonColumnNames(columns []string) []string {
+	counts := make(map[string]int, len(columns))
+	for _, name := range columns {
+		counts[name] = 0
+	}
+	if len(counts) == len(columns) {
+		return columns
+	}
+
+	keys := make([]string, len(columns))
+	for i, name := range columns {
+		if counts[name] == 0 {
+			keys[i] = name
+			counts[name] = 1
+			continue
+		}
+		for {
+			counts[name]++
+			key := fmt.Sprintf("%s_%d", name, counts[name])
+			if _, reserved := counts[key]; !reserved {
+				keys[i] = key
+				break
+			}
+		}
+	}
+	return keys
+}
+
 func writeJSON(w io.Writer, t *TableData) {
+	keys := jsonColumnNames(t.Columns)
 	rows := make([]map[string]any, 0, len(t.Values))
 	for _, row := range t.Values {
-		m := make(map[string]any, len(t.Columns))
-		for j, col := range t.Columns {
+		m := make(map[string]any, len(keys))
+		for j, col := range keys {
 			if j < len(row) {
 				m[col] = row[j]
 			} else {
