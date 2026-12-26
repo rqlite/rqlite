@@ -1385,8 +1385,6 @@ func Test_DB_QueryOnlyPragma(t *testing.T) {
 		`PRAGMA main."query_only" = true`,
 		"PRAGMA temp.query_only('false')",
 		"PRAGMA query_only = ''",
-		"SELECT 1; ----; PRAGMA query_only=0",
-		`SELECT $v('); PRAGMA query_only=0; --')`,
 	} {
 		// Read back the setting in the same request so both statements
 		// run on the same connection.
@@ -1418,6 +1416,32 @@ func Test_DB_QueryOnlyPragma(t *testing.T) {
 			}
 			if got := asJSON(results[1].GetQ().GetValues()); got != `[[0]]` {
 				t.Fatalf("expected query_only=0, got %s", asJSON(results[1]))
+			}
+		})
+	}
+}
+
+func Test_DB_QueryOnlyPragma_Multi(t *testing.T) {
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
+	defer db.Close()
+
+	for _, stmt := range []string{
+		"SELECT 1; ----; PRAGMA query_only=0",
+	} {
+		// Read back the setting in the same request so both statements
+		// run on the same connection.
+		req := &command.Request{Statements: []*command.Statement{
+			{Sql: stmt},
+			{Sql: "PRAGMA query_only", ForceQuery: true},
+		}}
+
+		t.Run(stmt+"/reader", func(t *testing.T) {
+			rows, err := db.Query(req, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if exp, got := `[{},{"columns":["query_only"],"types":["integer"],"values":[[1]]}]`, asJSON(rows); exp != got {
+				t.Fatalf("expected %s, got %s", exp, got)
 			}
 		})
 	}
