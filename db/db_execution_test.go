@@ -1333,6 +1333,96 @@ func Test_DB_ReadOnlyStatements(t *testing.T) {
 	}
 }
 
+// Test_DB_QueryOnlyTempView verifies that a read-only connection rejects
+// CREATE TEMP VIEW even after an attempt to change the query_only setting.
+func Test_DB_QueryOnlyTempView(t *testing.T) {
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
+	defer db.Close()
+	mustExecute(db, "CREATE TABLE foo (id INTEGER PRIMARY KEY)")
+	mustExecute(db, "INSERT INTO foo VALUES (1)")
+
+	// Both query_only and the temporary view are local to one connection.
+	const createView = "CREATE TEMP VIEW v AS SELECT id FROM foo"
+	req := &command.Request{Statements: []*command.Statement{
+		{Sql: createView},
+		{Sql: "PRAGMA query_only=0"},
+		{Sql: createView},
+		{Sql: "SELECT id FROM temp.v"},
+	}}
+	rows, err := db.Query(req, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rows) != len(req.Statements) {
+		t.Fatalf("expected %d results, got %d", len(req.Statements), len(rows))
+	}
+
+	if rows[1].GetErrorV2().GetSqlite().GetCode() != int32(sqlite3.ErrAuth) {
+		t.Fatalf("expected SQLITE_AUTH for PRAGMA query_only=0, got %s", asJSON(rows[1]))
+	}
+	for _, i := range []int{0, 2} {
+		if rows[i].Error != ErrQueryWrite.Error() {
+			t.Fatalf("statement %d: expected CREATE TEMP VIEW to fail with %v, got %s", i, ErrQueryWrite, asJSON(rows[i]))
+		}
+	}
+
+	if exp, got := `{"error":"no such table: temp.v","error_v2":{"message":"no such table: temp.v","sqlite":{"code":1,"extended_code":1}}}`, asJSON(rows[3]); exp != got {
+		t.Fatalf("expected SELECT on non-existent view to fail, exp %s, got %s", exp, got)
+	}
+}
+
+// Test_DB_QueryOnlyPragma verifies that readers and writers reject all
+// assignments to query_only and still report their original setting.
+func Test_DB_QueryOnlyPragma(t *testing.T) {
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
+	defer db.Close()
+
+	for _, stmt := range []string{
+		"PRAGMA query_only=0",
+		"PRAGMA query_only=1",
+		"pragma QUERY_ONLY = OFF;",
+		"PRAGMA query_only(ON)",
+		`PRAGMA main."query_only" = true`,
+		"PRAGMA temp.query_only('false')",
+		"PRAGMA query_only = ''",
+		"SELECT 1; ----; PRAGMA query_only=0",
+		`SELECT $v('); PRAGMA query_only=0; --')`,
+	} {
+		// Read back the setting in the same request so both statements
+		// run on the same connection.
+		req := &command.Request{Statements: []*command.Statement{
+			{Sql: stmt},
+			{Sql: "PRAGMA query_only", ForceQuery: true},
+		}}
+
+		t.Run(stmt+"/reader", func(t *testing.T) {
+			rows, err := db.Query(req, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(rows) != 2 || rows[0].GetErrorV2().GetSqlite().GetCode() != int32(sqlite3.ErrAuth) {
+				t.Fatalf("expected SQLITE_AUTH for %s, got %s", stmt, asJSON(rows))
+			}
+			if got := asJSON(rows[1].GetValues()); got != `[[1]]` {
+				t.Fatalf("expected query_only=1, got %s", asJSON(rows[1]))
+			}
+		})
+
+		t.Run(stmt+"/writer", func(t *testing.T) {
+			results, err := db.Execute(req, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(results) != 2 || results[0].GetE().GetErrorV2().GetSqlite().GetCode() != int32(sqlite3.ErrAuth) {
+				t.Fatalf("expected SQLITE_AUTH for %s, got %s", stmt, asJSON(results))
+			}
+			if got := asJSON(results[1].GetQ().GetValues()); got != `[[0]]` {
+				t.Fatalf("expected query_only=0, got %s", asJSON(results[1]))
+			}
+		})
+	}
+}
+
 func Test_DB_WriteOnQueryDatabaseShouldFail(t *testing.T) {
 	db, _ := mustCreateOnDiskDatabaseWAL(t)
 	defer db.Close()
