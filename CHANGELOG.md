@@ -1,8 +1,11 @@
-## v10.11.1 (unreleased)
+## v10.11.1 (December 26th 2026)
+This release addresses a _moderate_ severity security vulnerability. A user with [query-only permissions](https://rqlite.io/docs/guides/security/) could craft a query that would allow them to create temporary views. The main database would not be affected, but query results for all users could be. If you use rqlite _Permissions_ you should upgrade.
+
 ### Implementation changes and bug fixes
 - [PR #3202](https://github.com/rqlite/rqlite/pull/3202): Restore the default snapshot _autoreap_ threshold to 8. Analysis shows it amortized fixed costs better.
 - [PR #3206](https://github.com/rqlite/rqlite/pull/3206): Explicitly remove clean snapshot file before incremental snapshot. Fixes issue [#3205](https://github.com/rqlite/rqlite/issues/3205). Thanks @JahanzaibMohsin9
 - [PR #3204](https://github.com/rqlite/rqlite/pull/3204): Optimize WAL compaction.
+- [PR #3125](https://github.com/rqlite/rqlite/pull/3125): Block changing the value of `query_only`. Thanks @0xWaidwerk
 - [PR #3209](https://github.com/rqlite/rqlite/pull/3209): Add more _Autoreap_ timing information to the Monitoring tab.
 
 ## v10.11.0 (December 24th 2026)
