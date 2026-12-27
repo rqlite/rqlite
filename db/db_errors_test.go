@@ -58,7 +58,9 @@ func Test_DBErrors_FullStopsBatch(t *testing.T) {
 						if err := db.writer.sqlDB.QueryRow("PRAGMA page_count").Scan(&pages); err != nil {
 							t.Fatal(err)
 						}
-						mustExecute(db, fmt.Sprintf("PRAGMA max_page_count=%d", pages))
+						if _, err := db.writer.internalPragma("max_page_count", fmt.Sprint(pages)); err != nil {
+							t.Fatal(err)
+						}
 
 						insert := "INSERT INTO data VALUES (zeroblob(1048576))"
 						if forceQuery {
@@ -258,7 +260,9 @@ func Test_DBErrors_RequestCommit(t *testing.T) {
 	if err := db.writer.sqlDB.QueryRow("PRAGMA page_count").Scan(&pages); err != nil {
 		t.Fatal(err)
 	}
-	mustExecute(db, fmt.Sprintf("PRAGMA max_page_count=%d", pages))
+	if _, err := db.writer.internalPragma("max_page_count", fmt.Sprint(pages)); err != nil {
+		t.Fatal(err)
+	}
 	results, err := db.Request(&command.Request{Transaction: true, Statements: []*command.Statement{
 		{Sql: "INSERT INTO ft VALUES ('apple')"},
 	}}, false)

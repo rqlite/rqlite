@@ -1231,17 +1231,13 @@ func Test_Query_PragmaJournal_ReadOnly(t *testing.T) {
 		t.Fatalf("unexpected results for query, expected %s, got %s", exp, got)
 	}
 
-	// A journal-mode change is not a data write, so it is not remapped to the
-	// legacy error above. Exactly how it fails -- lock contention, read-only
-	// pager, etc. -- is incidental. What matters is that it returns an error
-	// and the journal mode does not actually change. Pragma policy is enforced
-	// by the Store via PragmaCheckRequest before statements reach this layer.
+	// The reader can inspect journal mode but cannot change it.
 	r, err = db.QueryStringStmt("PRAGMA journal_mode=DELETE")
 	if err != nil {
 		t.Fatalf("failed to attempt to change journaling mode: %s", err.Error())
 	}
-	if len(r) != 1 || r[0].Error == "" {
-		t.Fatalf("expected error attempting to change journal mode via query, got %s", asJSON(r))
+	if len(r) != 1 || r[0].GetErrorV2().GetSqlite().GetCode() != int32(sqlite3.ErrAuth) {
+		t.Fatalf("expected SQLITE_AUTH changing journal mode, got %s", asJSON(r))
 	}
 
 	r, err = db.QueryStringStmt("PRAGMA journal_mode")
@@ -1318,7 +1314,7 @@ func Test_DB_ReadOnlyStatements(t *testing.T) {
 		},
 		{
 			query:   "PRAGMA foreign_keys = ON",
-			expResp: `[{}]`,
+			expResp: `[{"error":"not authorized","error_v2":{"message":"not authorized","sqlite":{"code":23,"extended_code":23}}}]`,
 		},
 	}
 

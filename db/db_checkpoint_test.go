@@ -243,11 +243,7 @@ func Test_WALDatabaseCheckpointOK_NoWALChange(t *testing.T) {
 		t.Fatalf("failed to hash WAL file: %s", err.Error())
 	}
 
-	_, err = db.ExecuteStringStmt(`PRAGMA BUSY_TIMEOUT = 1`)
-	if err != nil {
-		t.Fatalf("failed to execute on single node: %s", err.Error())
-	}
-	meta, err := db.Checkpoint(CheckpointTruncate)
+	meta, err := db.CheckpointWithTimeout(CheckpointTruncate, time.Millisecond)
 	if err != nil {
 		t.Fatalf("failed to checkpoint database: %s", err.Error())
 	}

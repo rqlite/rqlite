@@ -2,7 +2,6 @@ package store
 
 import (
 	"errors"
-	"fmt"
 	"io"
 	"log"
 	"path/filepath"
@@ -116,7 +115,7 @@ func Test_CommandProcessor_FatalError(t *testing.T) {
 			}
 
 			for _, statement := range []string{
-				"CREATE TABLE data (id INTEGER PRIMARY KEY, value BLOB)",
+				"CREATE TABLE data (id INTEGER PRIMARY KEY AUTOINCREMENT, value BLOB)",
 				"INSERT INTO data VALUES (1, NULL)",
 			} {
 				response := process(statement)
@@ -129,18 +128,14 @@ func Test_CommandProcessor_FatalError(t *testing.T) {
 				t.Fatalf("expected ordinary constraint error: %+v", response)
 			}
 
-			// Force a real SQLite capacity failure without filling the host disk.
-			rows, err := db.QueryStringStmt("PRAGMA page_count")
-			if err != nil || len(rows) != 1 || rows[0].Error != "" {
-				t.Fatalf("page count failed: %v, %v", rows, err)
-			}
-			pages := rows[0].Values[0].Parameters[0].GetI()
-			response = process(fmt.Sprintf("PRAGMA max_page_count=%d", pages))
+			// Exhaust AUTOINCREMENT row IDs to force SQLITE_FULL without
+			// changing database limits or filling the host disk.
+			response = process("INSERT INTO data VALUES (9223372036854775807, NULL)")
 			if response.error != nil || len(response.results) != 1 || response.results[0].GetE().GetError() != "" {
-				t.Fatalf("setting page limit failed: %+v", response)
+				t.Fatalf("setting maximum row ID failed: %+v", response)
 			}
 			_, _, _, err = processor.Process(mustMarshalWriteCommand(t, cmdType,
-				"INSERT INTO data VALUES (2, zeroblob(1048576))"), db)
+				"INSERT INTO data DEFAULT VALUES"), db)
 			var fatal *sql.FatalError
 			var sqliteErr sqlite3.Error
 			if !errors.As(err, &fatal) || !errors.As(err, &sqliteErr) || sqliteErr.Code != sqlite3.ErrFull {
@@ -180,9 +175,9 @@ func Test_CommandProcessor_MalformedCommand(t *testing.T) {
 func Test_RecoverNode_FatalCommand(t *testing.T) {
 	logs := raft.NewInmemStore()
 	statements := []string{
-		"CREATE TABLE data (value BLOB)",
-		"PRAGMA max_page_count=2",
-		"INSERT INTO data VALUES (zeroblob(1048576))",
+		"CREATE TABLE data (id INTEGER PRIMARY KEY AUTOINCREMENT)",
+		"INSERT INTO data VALUES (9223372036854775807)",
+		"INSERT INTO data DEFAULT VALUES",
 	}
 	for i, statement := range statements {
 		if err := logs.StoreLog(&raft.Log{Index: uint64(i + 1), Term: 1, Type: raft.LogCommand,

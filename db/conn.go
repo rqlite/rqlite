@@ -8,6 +8,7 @@ import (
 	"io"
 	"log"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -26,8 +27,9 @@ var ErrInvalidRandomSeed = errors.New("invalid random seed")
 // Whether a connection can write is fixed when it is opened. Close returns
 // the connection to the pool it was borrowed from.
 type Conn struct {
-	conn   *sql.Conn
-	logger *log.Logger
+	pragmaPolicy *sqlite3.PragmaPolicy
+	conn         *sql.Conn
+	logger       *log.Logger
 
 	// clock sets the time SQLite sees as the current time on this
 	// connection. It is nil if that time cannot be set, which is the case
@@ -642,13 +644,8 @@ func (c *Conn) Request(ctx context.Context, req *command.Request, xTime bool) (e
 // This function can be called when changes to the database are in flight.
 // It returns the number of bytes written to w, even when it returns an error.
 //
-// A virtual table keeps its data in ordinary tables of its own, its shadow
-// tables, and CREATE VIRTUAL TABLE both creates those tables and puts rows in
-// them. The dump carries the shadow tables and their data like any other
-// table, so it must not also carry a CREATE VIRTUAL TABLE statement to run, nor
-// the rows read from the virtual table itself: loading it would then create
-// and fill the shadow tables twice, and fail. Instead the dump adds the virtual
-// table directly to the schema table, which is how the sqlite3 shell dumps one.
+// The dump recreates virtual tables through their modules and restores the
+// data in their shadow tables without requiring writable_schema.
 //
 // When table names are given, the dump carries those tables and their data, plus
 // the indexes and triggers that belong to them. A virtual table brings its
@@ -695,47 +692,36 @@ func (c *Conn) Dump(w io.Writer, tableNames ...string) (n int, retErr error) {
 	if err != nil {
 		return 0, err
 	}
-	row := rows[0]
-	writableSchema := false
-	for _, v := range row.Values {
-		table := v.Parameters[0].GetS()
-
-		var stmt string
-
-		if table == "sqlite_sequence" {
-			stmt = `DELETE FROM "sqlite_sequence";`
-		} else if table == "sqlite_stat1" {
-			stmt = `ANALYZE "sqlite_master";`
-		} else if strings.HasPrefix(table, "sqlite_") {
+	if rows[0].Error != "" {
+		return 0, errors.New(rows[0].Error)
+	}
+	for _, v := range rows[0].Values {
+		table, kind := v.Parameters[0].GetS(), v.Parameters[1].GetS()
+		tableIndent := strings.ReplaceAll(table, `"`, `""`)
+		stmt := v.Parameters[2].GetS()
+		switch {
+		case kind == "shadow", table == "sqlite_sequence":
+			// CREATE VIRTUAL TABLE creates and may populate its shadow
+			// tables. Replace those initial rows with the saved contents.
+			stmt = fmt.Sprintf(`DELETE FROM "%s"`, tableIndent)
+		case table == "sqlite_stat1":
+			stmt = `ANALYZE "sqlite_master"`
+		case strings.HasPrefix(table, "sqlite_"):
 			continue
-		} else if sql := v.Parameters[2].GetS(); strings.HasPrefix(sql, "CREATE VIRTUAL TABLE") {
-			// SQLite always stores the statement of a virtual table starting
-			// with these words, however it was written when the table was created.
-			if !writableSchema {
-				if _, err := cw.Write([]byte("PRAGMA writable_schema=ON;\n")); err != nil {
-					return 0, err
-				}
-				writableSchema = true
-			}
-			quote := func(s string) string { return strings.ReplaceAll(s, "'", "''") }
-			if _, err := cw.Write(fmt.Appendf(nil,
-				"INSERT INTO sqlite_schema(type,name,tbl_name,rootpage,sql)VALUES('table','%s','%s',0,'%s');\n",
-				quote(table), quote(table), quote(sql))); err != nil {
-				return 0, err
-			}
-			continue
-		} else {
-			stmt = v.Parameters[2].GetS()
 		}
-
 		if _, err := cw.Write(fmt.Appendf(nil, "%s;\n", stmt)); err != nil {
 			return 0, err
 		}
+		if kind == "virtual" {
+			continue
+		}
 
-		tableIndent := strings.Replace(table, `"`, `""`, -1)
 		r, err := c.Query(ctx, commReq(fmt.Sprintf(`PRAGMA table_info("%s")`, tableIndent)), false)
 		if err != nil {
 			return 0, err
+		}
+		if r[0].Error != "" {
+			return 0, errors.New(r[0].Error)
 		}
 		var columnNames []string
 		for _, vv := range r[0].Values {
@@ -750,6 +736,9 @@ func (c *Conn) Dump(w io.Writer, tableNames ...string) (n int, retErr error) {
 
 		if err != nil {
 			return 0, err
+		}
+		if r[0].Error != "" {
+			return 0, errors.New(r[0].Error)
 		}
 		for _, x := range r[0].Values {
 			y := fmt.Sprintf("%s;\n", x.Parameters[0].GetS())
@@ -766,16 +755,6 @@ func (c *Conn) Dump(w io.Writer, tableNames ...string) (n int, retErr error) {
 	}
 	for _, o := range objs.Filter(tableNames) {
 		if _, err := cw.Write(fmt.Appendf(nil, "%s;\n", o.sql)); err != nil {
-			return 0, err
-		}
-	}
-
-	if writableSchema {
-		// The sqlite3 shell writes OFF here, which leaves the connection
-		// that loads the dump unable to find the virtual tables until the
-		// database is next opened. RESET also stops writes to the schema
-		// table, and makes that connection read the schema again.
-		if _, err := cw.Write([]byte("PRAGMA writable_schema=RESET;\n")); err != nil {
 			return 0, err
 		}
 	}
@@ -923,20 +902,15 @@ func (c *Conn) exec(ctx context.Context, query string) error {
 // SQLite doubles embedded double quotes in the table name.
 var analyzeStatementRE = regexp.MustCompile(`^ANALYZE "main"\."(?:[^"\x00]|"")*"$`)
 
-func (c *Conn) analyzeStatements(ctx context.Context, limit int) ([]string, error) {
+func (c *Conn) analyzeStatements(limit int) ([]string, error) {
 	const debug = 0x01 // Report optimizations without performing them.
-	rows, err := c.conn.QueryContext(ctx, fmt.Sprintf("PRAGMA optimize=0x%x", OptimizeAll|debug))
+	rows, err := c.internalPragma("optimize", fmt.Sprintf("0x%x", OptimizeAll|debug))
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 
 	var stmts []string
-	for rows.Next() {
-		var stmt string
-		if err := rows.Scan(&stmt); err != nil {
-			return nil, err
-		}
+	for _, stmt := range rows {
 		if !analyzeStatementRE.MatchString(stmt) {
 			return nil, fmt.Errorf("unexpected PRAGMA optimize result: %q", stmt)
 		}
@@ -944,9 +918,6 @@ func (c *Conn) analyzeStatements(ctx context.Context, limit int) ([]string, erro
 			stmts = append(stmts, fmt.Sprintf("PRAGMA analysis_limit=%d", limit))
 		}
 		stmts = append(stmts, stmt)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
 	}
 	return stmts, nil
 }
@@ -982,14 +953,20 @@ func (c *Conn) AutoCheckpoint() (int, error) {
 
 // BusyTimeout returns the busy timeout of the connection, in milliseconds.
 func (c *Conn) BusyTimeout() (int, error) {
-	var ms int
-	err := c.conn.QueryRowContext(context.Background(), "PRAGMA busy_timeout").Scan(&ms)
-	return ms, err
+	values, err := c.internalPragma("busy_timeout", "")
+	if err != nil {
+		return 0, err
+	}
+	if len(values) != 1 {
+		return 0, fmt.Errorf("unexpected busy_timeout result: %v", values)
+	}
+	return strconv.Atoi(values[0])
 }
 
 // SetBusyTimeout sets the busy timeout of the connection, in milliseconds.
 func (c *Conn) SetBusyTimeout(ms int) error {
-	return c.exec(context.Background(), fmt.Sprintf("PRAGMA busy_timeout=%d", ms))
+	_, err := c.internalPragma("busy_timeout", strconv.Itoa(ms))
+	return err
 }
 
 // SynchronousMode returns the synchronous mode of the connection.
@@ -1003,8 +980,8 @@ func (c *Conn) SynchronousMode() (SynchronousMode, error) {
 
 // SetSynchronousMode sets the synchronous mode of the connection.
 func (c *Conn) SetSynchronousMode(mode SynchronousMode) error {
-	if err := c.exec(context.Background(), fmt.Sprintf("PRAGMA synchronous=%s", mode)); err != nil {
-		return fmt.Errorf("failed to set synchronous mode to %s: %s", mode, err.Error())
+	if _, err := c.internalPragma("synchronous", mode.String()); err != nil {
+		return fmt.Errorf("failed to set synchronous mode to %s: %w", mode, err)
 	}
 	return nil
 }

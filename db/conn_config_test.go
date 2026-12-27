@@ -95,7 +95,11 @@ func Test_ConnConfig_AutoCheckpointDisabled(t *testing.T) {
 	} {
 		path := mustTempPath(t)
 		for _, readOnly := range []bool{ModeReadWrite, ModeReadOnly} {
-			db := sql.OpenDB(cfg.connector(MakeDSN(path, NoVFS, readOnly, false, true)))
+			policy := writerPragmas
+			if readOnly {
+				policy = readerPragmas
+			}
+			db := sql.OpenDB(cfg.connector(MakeDSN(path, NoVFS, readOnly, false, true), policy))
 			defer db.Close()
 
 			// Hold each connection open so the pool must create a new one each time.
