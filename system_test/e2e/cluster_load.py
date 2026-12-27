@@ -102,8 +102,8 @@ class TestClusterLoad(unittest.TestCase):
     fourth = Node(RQLITED_PATH, '3', raft_snap_threshold=10, raft_snap_int="1s")
     self.cluster.nodes.append(fourth)
     fourth.start(join=leader.RaftAddr())
-    fourth.wait_for_fsm_index(index)
     self.assertEqual(fourth.wait_for_leader()['node_id'], leader.node_id)
+    fourth.wait_for_fsm_index(index)
     self.assertEqual(set(leader.nodes()), members | {fourth.node_id})
     self.assert_tables(fourth, expected)
 
