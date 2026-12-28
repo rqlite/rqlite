@@ -15,7 +15,7 @@ import (
 // share its PRAGMA policy.
 func Test_Pool_PragmaPolicy(t *testing.T) {
 	policy := &sqlite3.PragmaPolicy{ReadOnly: []string{"page_count"}}
-	p := newPool(&ConnConfig{}, ":memory:", nil, policy)
+	p := newPool(&ConnConfig{}, ":memory:", nil, nil, policy)
 	defer p.close()
 	for range 2 {
 		conn, err := p.acquire(context.Background())
