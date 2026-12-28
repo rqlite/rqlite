@@ -42,7 +42,17 @@ class TestSingleNode(unittest.TestCase):
         self.assertEqual(n.query('PRAGMA user_version=8', level=level)['results'][0]['error'], 'not authorized')
         self.assertEqual(n.query('PRAGMA user_version', level=level)['results'][0]['values'], [[7]])
         self.assertEqual(n.query('PRAGMA compile_options', level=level)['results'][0]['error'], 'not authorized')
+
+  def test_pragma_restrictions(self):
+    '''The writer can inspect cache size, and both endpoints reject unlisted PRAGMAs.'''
+    n = self.cluster.wait_for_leader()
+    self.assertNotIn('error', n.execute('PRAGMA cache_size')['results'][0])
     self.assertEqual(n.execute('PRAGMA cache_size=5')['results'][0]['error'], 'not authorized')
+    self.assertEqual(n.query('PRAGMA cache_size')['results'][0]['error'], 'not authorized')
+    for stmt in ['PRAGMA writable_schema=ON', 'PRAGMA unknown_pragma']:
+      with self.subTest(stmt=stmt):
+        self.assertEqual(n.execute(stmt)['results'][0]['error'], 'not authorized')
+        self.assertEqual(n.query(stmt)['results'][0]['error'], 'not authorized')
 
   def test_simple_raw_queries(self):
     '''Test simple queries work as expected'''
