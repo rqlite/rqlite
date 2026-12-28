@@ -1,5 +1,6 @@
 ## v10.11.2 (unreleased)
 ### Implementation changes and bug fixes
+- [PR #3227](https://github.com/rqlite/rqlite/pull/3227): Add optional max idle timeout to TCP connection pool.
 - [PR #3224](https://github.com/rqlite/rqlite/pull/3224): Dump virtual tables without `PRAGMA writable_schema`.
 - [PR #3219](https://github.com/rqlite/rqlite/pull/3219): Centralize SQLite connection pool initialization.
 - [PR #3216](https://github.com/rqlite/rqlite/pull/3216): Upgrade dependencies via `go get`.
