@@ -724,7 +724,10 @@ func Test_DBStats_PragmaFields(t *testing.T) {
 		if !ok {
 			t.Fatalf("expected pragmas[%q] to be map[string]string, got %T", pool, pragmas[pool])
 		}
-		for _, key := range []string{"synchronous", "journal_mode", "foreign_keys", "wal_autocheckpoint", "busy_timeout"} {
+		if _, ok := poolPragmas["busy_timeout"]; ok != (pool == "rw") {
+			t.Errorf("busy_timeout should only be reported for the writer, got %v", pragmas)
+		}
+		for _, key := range []string{"synchronous", "journal_mode", "foreign_keys", "wal_autocheckpoint"} {
 			if _, exists := poolPragmas[key]; !exists {
 				t.Errorf("pragmas[%q] missing key %q", pool, key)
 			}

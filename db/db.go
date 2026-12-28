@@ -13,6 +13,7 @@ import (
 	"math"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -681,32 +682,16 @@ func (db *DB) IntegrityCheck(mode IntegrityCheckMode, maxIssues int) (IntegrityR
 	if mode == IntegrityCheckFull {
 		pragma = "integrity_check"
 	}
-	stmt := "PRAGMA " + pragma
+	var limit string
 	if maxIssues > 0 {
-		stmt = fmt.Sprintf("PRAGMA %s(%d)", pragma, maxIssues)
+		limit = strconv.Itoa(maxIssues)
 	}
-
-	rows, err := db.QueryStringStmt(stmt)
+	issues, err := db.readers.internalPragma(pragma, limit)
 	if err != nil {
-		return IntegrityResult{}, err
+		return IntegrityResult{}, fmt.Errorf("integrity check: %w", err)
 	}
-	if len(rows) != 1 {
-		return IntegrityResult{}, fmt.Errorf("integrity check returned %d result sets, want 1", len(rows))
-	}
-	r := rows[0]
-	if r.Error != "" {
-		return IntegrityResult{}, fmt.Errorf("integrity check: %s", r.Error)
-	}
-	if len(r.Values) == 1 && len(r.Values[0].Parameters) == 1 &&
-		r.Values[0].Parameters[0].GetS() == "ok" {
+	if len(issues) == 1 && issues[0] == "ok" {
 		return IntegrityResult{OK: true}, nil
-	}
-	issues := make([]string, 0, len(r.Values))
-	for _, v := range r.Values {
-		if len(v.Parameters) == 0 {
-			continue
-		}
-		issues = append(issues, v.Parameters[0].GetS())
 	}
 	return IntegrityResult{OK: false, Issues: issues}, nil
 }
@@ -785,20 +770,9 @@ func (db *DB) CompileOptions() ([]string, error) {
 	if compileOptions != nil {
 		return compileOptions, nil
 	}
-	res, err := db.QueryStringStmt("PRAGMA compile_options")
+	opts, err := db.writer.internalPragma("compile_options", "")
 	if err != nil {
 		return nil, err
-	}
-	if len(res) != 1 {
-		return nil, fmt.Errorf("compile options result wrong size (%d)", len(res))
-	}
-
-	opts := make([]string, len(res[0].Values))
-	for i := range opts {
-		if len(res[0].Values[i].Parameters) != 1 {
-			return nil, fmt.Errorf("compile options values wrong size (%d)", len(res[0].Values[i].Parameters))
-		}
-		opts[i] = res[0].Values[i].Parameters[0].GetS()
 	}
 	compileOptions = opts
 	return compileOptions, nil
@@ -1030,7 +1004,7 @@ func (db *DB) Backup(path string, vacuum bool) (sz int64, retErr error) {
 	}
 
 	// Source database might be in WAL mode.
-	_, retErr = dstDB.ExecuteStringStmt("PRAGMA journal_mode=DELETE")
+	_, retErr = dstDB.writer.internalPragma("journal_mode", "DELETE")
 	if retErr != nil {
 		return
 	}
@@ -1052,7 +1026,7 @@ func (db *DB) Copy(dstDB *DB) error {
 	if err := dstDB.copyFrom(db); err != nil {
 		return fmt.Errorf("copy database: %s", err)
 	}
-	_, err := dstDB.ExecuteStringStmt("PRAGMA journal_mode=DELETE")
+	_, err := dstDB.writer.internalPragma("journal_mode", "DELETE")
 	return err
 }
 
@@ -1142,10 +1116,9 @@ func (db *DB) pragmas() (map[string]any, error) {
 		"journal_mode",
 		"foreign_keys",
 		"wal_autocheckpoint",
-		"busy_timeout",
 	}
 
-	rw, err := db.writer.pragmas(pragmaNames)
+	rw, err := db.writer.pragmas(append(pragmaNames, "busy_timeout"))
 	if err != nil {
 		return nil, err
 	}
@@ -1171,10 +1144,7 @@ func (db *DB) txStatus() (map[string]any, error) {
 }
 
 func (db *DB) memStats() (map[string]int64, error) {
-	ms := make(map[string]int64)
-	// Batch all PRAGMA queries into a single request to avoid acquiring
-	// a separate connection for each PRAGMA.
-	pragmas := []string{
+	values, err := db.writer.pragmas([]string{
 		"max_page_count",
 		"page_count",
 		"page_size",
@@ -1182,23 +1152,17 @@ func (db *DB) memStats() (map[string]int64, error) {
 		"soft_heap_limit",
 		"cache_size",
 		"freelist_count",
-	}
-	stmts := make([]*command.Statement, len(pragmas))
-	for i, p := range pragmas {
-		stmts[i] = &command.Statement{
-			Sql: fmt.Sprintf("PRAGMA %s", p),
-		}
-	}
-	req := &command.Request{Statements: stmts}
-	res, err := db.Query(req, false)
+	})
 	if err != nil {
 		return nil, err
 	}
-	for i, p := range pragmas {
-		if res[i].Error != "" {
-			return nil, errors.New(res[i].Error)
+	ms := make(map[string]int64, len(values))
+	for name, value := range values {
+		n, err := strconv.ParseInt(value, 10, 64)
+		if err != nil {
+			return nil, fmt.Errorf("PRAGMA %s: %w", name, err)
 		}
-		ms[p] = res[i].Values[0].Parameters[0].GetI()
+		ms[name] = n
 	}
 	return ms, nil
 }

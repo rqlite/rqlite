@@ -159,6 +159,9 @@ func Test_AllowedPragmas(t *testing.T) {
 	}
 }
 
+// Test_IsBreakingPragma_CheckpointAssignments verifies that IsBreakingPragma
+// flags assignments to wal_autocheckpoint and SQLite rejects them with
+// SQLITE_AUTH, leaving automatic checkpointing disabled.
 func Test_IsBreakingPragma_CheckpointAssignments(t *testing.T) {
 	for _, stmt := range []string{
 		"PRAGMA wal_autocheckpoint(1)",
@@ -182,13 +185,16 @@ func Test_IsBreakingPragma_CheckpointAssignments(t *testing.T) {
 				t.Fatalf("failed to open database: %v", err)
 			}
 			defer db.Close()
-			mustExecute(db, stmt)
+			results, err := db.ExecuteStringStmt(stmt)
+			if err != nil || len(results) != 1 || results[0].GetE().GetErrorV2().GetSqlite().GetCode() != int32(sqlite3.ErrAuth) {
+				t.Fatalf("expected SQLITE_AUTH, got %v, %v", results, err)
+			}
 			setting, err := db.GetCheckpointing()
 			if err != nil {
 				t.Fatalf("failed to read checkpoint setting: %v", err)
 			}
-			if setting != 1 {
-				t.Fatalf("expected statement to enable checkpointing, got %d", setting)
+			if setting != 0 {
+				t.Fatalf("expected automatic checkpointing to remain disabled, got %d", setting)
 			}
 			if !IsBreakingPragma(stmt) {
 				t.Fatal("statement changes checkpointing but is allowed")
@@ -398,7 +404,7 @@ func Test_IsValidSQLiteCompressedOnDisk(t *testing.T) {
 	path := mustTempFile(t)
 
 	dsn := fmt.Sprintf("file:%s", path)
-	db := sql.OpenDB(ConnConfig{}.connector(dsn))
+	db := sql.OpenDB(ConnConfig{}.connector(dsn, writerPragmas))
 	_, err := db.Exec("CREATE TABLE foo (name TEXT)")
 	if err != nil {
 		t.Fatalf("failed to create table: %s", err.Error())

@@ -35,7 +35,7 @@ type pool struct {
 	seededRandom bool
 
 	// pragmaPolicy is shared by connections from the same pool.
-	// It is nil when the pool has no PRAGMA policy.
+	// Each new connection installs it before serving client SQL.
 	pragmaPolicy *sqlite3.PragmaPolicy
 
 	mu        sync.Mutex
@@ -47,7 +47,7 @@ type pool struct {
 // newPool takes ownership of clock, if supplied, and unregisters it once
 // the pool has closed and all borrowed connections have been returned.
 func newPool(cfg *ConnConfig, dsn string, logger *log.Logger, clock *sqlite3.ClockVFS, policy *sqlite3.PragmaPolicy) pool {
-	sqlDB := sql.OpenDB(cfg.connector(dsn))
+	sqlDB := sql.OpenDB(cfg.connector(dsn, *policy))
 	sqlDB.SetConnMaxLifetime(0)
 	return pool{
 		sqlDB:        sqlDB,
@@ -189,7 +189,7 @@ func openWriter(cfg *ConnConfig, path string, wal bool, logger *log.Logger) (ret
 		return nil, fmt.Errorf("failed to register clock VFS: %s", err.Error())
 	}
 	dsn := MakeDSN(path, clock.Name(), ModeReadWrite, cfg.ForeignKeys, wal)
-	w := &writer{newPool(cfg, dsn, logger, clock, nil)}
+	w := &writer{newPool(cfg, dsn, logger, clock, &writerPragmas)}
 	w.sqlDB.SetMaxOpenConns(1) // Serialize writes on a single connection.
 	defer func() {
 		if retErr != nil {
@@ -244,7 +244,7 @@ type readerPool struct {
 // connection is made until one is acquired.
 func openReaderPool(cfg *ConnConfig, path string, wal bool, logger *log.Logger) *readerPool {
 	dsn := MakeDSN(path, NoVFS, ModeReadOnly, cfg.ForeignKeys, wal)
-	p := &readerPool{newPool(cfg, dsn, logger, nil, nil)}
+	p := &readerPool{newPool(cfg, dsn, logger, nil, &readerPragmas)}
 	p.sqlDB.SetConnMaxIdleTime(30 * time.Second)
 	return p
 }

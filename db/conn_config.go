@@ -82,10 +82,10 @@ type ConnConfig struct {
 // connector returns a database/sql connector which opens connections to the
 // database at dsn with this policy. The policy is copied, so later changes
 // to cfg do not reach connections opened through the connector.
-func (cfg ConnConfig) connector(dsn string) driver.Connector {
+func (cfg ConnConfig) connector(dsn string, policy sqlite3.PragmaPolicy) driver.Connector {
 	return newConnector(&sqlite3.SQLiteDriver{
 		Extensions:  cfg.Extensions,
-		ConnectHook: buildConnectHook(&cfg),
+		ConnectHook: buildConnectHook(&cfg, policy),
 	}, dsn)
 }
 
@@ -120,14 +120,9 @@ func (c *connector) Driver() driver.Driver {
 	return c.drv
 }
 
-// buildConnectHook composes a ConnectHook from cfg, chaining all requested
-// connection-level behaviors in order: checkpoint config, attach authorizer,
-// attach limit, busy timeout, foreign keys, query tracing, hooks, then the
-// seeded random functions.
-//
-// This driver unconditionally disables automatic checkpointing, and
-// unconditionally stops a connection attaching a database file.
-func buildConnectHook(cfg *ConnConfig) func(conn *sqlite3.SQLiteConn) error {
+// buildConnectHook applies the connection settings before installing the
+// authorizer. Client restrictions therefore apply only after setup completes.
+func buildConnectHook(cfg *ConnConfig, policy sqlite3.PragmaPolicy) func(conn *sqlite3.SQLiteConn) error {
 	return func(conn *sqlite3.SQLiteConn) error {
 		// Checkpoint-on-close configuration.
 		if cfg.ChkOnClose == CnkOnCloseModeDisabled {
@@ -143,20 +138,11 @@ func buildConnectHook(cfg *ConnConfig) func(conn *sqlite3.SQLiteConn) error {
 			return fmt.Errorf("failed to disable automatic checkpointing: %s", err)
 		}
 
-		// No statement may attach a database file, however the filename is
-		// supplied. This stops ATTACH itself, and also VACUUM INTO, which
-		// attaches the file it writes to. The one ATTACH still allowed is of
-		// the empty filename, which names a private temporary database, as a
-		// plain VACUUM depends on it.
-		if err := conn.RegisterAttachAuthorizer(); err != nil {
-			return fmt.Errorf("cannot register ATTACH authorizer: %w", err)
-		}
-
 		// With the limit on attached databases set to zero SQLite refuses
 		// every ATTACH before it opens anything, at no cost to other
 		// statements. DETACH then fails on its own, as nothing is attached.
 		//
-		// This is defense in depth, since the attach authorizer blocks the
+		// This is defense in depth, since the PRAGMA authorizer blocks the
 		// ATTACH of any file anyway. It also stops a temporary database being
 		// attached, and with it VACUUM, so it is not for the writer.
 		if cfg.DisableAttach {
@@ -175,6 +161,12 @@ func buildConnectHook(cfg *ConnConfig) func(conn *sqlite3.SQLiteConn) error {
 			if _, err := conn.Exec("PRAGMA foreign_keys = ON", nil); err != nil {
 				return fmt.Errorf("cannot enable foreign keys: %w", err)
 			}
+		}
+
+		// The PRAGMA authorizer also blocks ATTACH and VACUUM INTO for
+		// database files. A plain VACUUM needs the empty filename.
+		if err := conn.RegisterPragmaAuthorizer(policy); err != nil {
+			return fmt.Errorf("cannot register PRAGMA authorizer: %w", err)
 		}
 
 		// Query tracing.

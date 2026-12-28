@@ -30,8 +30,56 @@ class TestSingleNode(unittest.TestCase):
     n = self.cluster.wait_for_leader()
     ro_pragmas = n.pragmas()['ro']
     rw_pragmas = n.pragmas()['rw']
-    self.assertEqual(ro_pragmas, d_("{'busy_timeout': '5000', 'foreign_keys': '0', 'journal_mode': 'wal', 'synchronous': '0', 'wal_autocheckpoint': '0'}"))
+    self.assertEqual(ro_pragmas, d_("{'foreign_keys': '0', 'journal_mode': 'wal', 'synchronous': '0', 'wal_autocheckpoint': '0'}"))
     self.assertEqual(rw_pragmas, d_("{'busy_timeout': '5000', 'foreign_keys': '0', 'journal_mode': 'wal', 'synchronous': '0', 'wal_autocheckpoint': '0'}"))
+
+  def test_pragma_permissions(self):
+    '''Readers can inspect application metadata, while only the writer can change it.'''
+    n = self.cluster.wait_for_leader()
+    self.assertNotIn('error', n.execute('PRAGMA user_version=7')['results'][0])
+    for level in ['none', 'weak', 'linearizable', 'strong']:
+      with self.subTest(level=level):
+        self.assertEqual(n.query('PRAGMA user_version=8', level=level)['results'][0]['error'], 'not authorized')
+        self.assertEqual(n.query('PRAGMA user_version', level=level)['results'][0]['values'], [[7]])
+        self.assertEqual(n.query('PRAGMA compile_options', level=level)['results'][0]['error'], 'not authorized')
+
+  def test_pragma_restrictions(self):
+    '''The writer can inspect cache size, and both endpoints reject unlisted PRAGMAs.'''
+    n = self.cluster.wait_for_leader()
+    self.assertNotIn('error', n.execute('PRAGMA cache_size')['results'][0])
+    self.assertEqual(n.execute('PRAGMA cache_size=5')['results'][0]['error'], 'not authorized')
+    self.assertEqual(n.query('PRAGMA cache_size')['results'][0]['error'], 'not authorized')
+    for stmt in ['PRAGMA incremental_vacuum', 'PRAGMA incremental_vacuum(1)',
+                 'PRAGMA writable_schema=ON', 'PRAGMA unknown_pragma']:
+      with self.subTest(stmt=stmt):
+        self.assertEqual(n.execute(stmt)['results'][0]['error'], 'not authorized')
+        self.assertEqual(n.query(stmt)['results'][0]['error'], 'not authorized')
+
+  def test_pragma_heap_limits(self):
+    '''Only the writer can inspect heap limits, and neither connection can change them.'''
+    n = self.cluster.wait_for_leader()
+    before = n.status()['store']['sqlite3']['mem_stats']
+    limit = 1 << 30  # Use 1 GiB so an unexpected success won't starve the test node.
+    for name in ['hard_heap_limit', 'soft_heap_limit']:
+      with self.subTest(pragma=name):
+        stmt = f'PRAGMA {name}'
+        self.assertNotIn('error', n.execute(stmt)['results'][0])
+        self.assertEqual(n.query(stmt)['results'][0]['error'], 'not authorized')
+        for assignment in [f'{stmt}={limit}', f'{stmt}({limit})']:
+          for endpoint in [n.execute, n.query, n.request]:
+            with self.subTest(endpoint=endpoint.__name__, stmt=assignment):
+              self.assertEqual(endpoint(assignment)['results'][0]['error'], 'not authorized')
+        self.assertEqual(n.status()['store']['sqlite3']['mem_stats'][name], before[name])
+
+  def test_pragma_wal_checkpoint(self):
+    '''The Store rejects client WAL checkpoints, including the argument-free form.'''
+    n = self.cluster.wait_for_leader()
+    for stmt in ['PRAGMA wal_checkpoint', 'PRAGMA wal_checkpoint(PASSIVE)',
+                 'PRAGMA wal_checkpoint=FULL', 'PRAGMA wal_checkpoint(RESTART)',
+                 'PRAGMA main.wal_checkpoint(TRUNCATE)']:
+      for endpoint in [n.execute, n.query, n.request]:
+        with self.subTest(endpoint=endpoint.__name__, stmt=stmt):
+          self.assertEqual(endpoint(stmt), {'results': [], 'error': 'disallowed pragma'})
 
   def test_simple_raw_queries(self):
     '''Test simple queries work as expected'''

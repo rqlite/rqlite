@@ -37,6 +37,14 @@ A `ConnConfig` is everything decided about a connection when it is opened: which
 
 The policy is applied inside a connect hook on a SQLite driver value which is never registered with `database/sql` by name: the database is opened through a `driver.Connector` built from the policy and the DSN. This is what allows a writer and a reader pool to be opened with different policies, any number of databases to be opened in one process, and tests to configure hooks freely, none of which the name registry allowed.
 
+The connection hook applies rqlite's settings before calling `RegisterPragmaAuthorizer`. The [writer and reader allowlists](pragma.go) govern every statement SQLite prepares on that connection. Unlisted PRAGMAs return `SQLITE_AUTH`. The driver permits only the bare form of a `ReadOnly` entry. A metadata query such as `table_info(t)` therefore needs `FullAccess`, while commands such as `wal_checkpoint` that do work even without arguments are denied entirely.
+
+For maintenance, `internalPragma` can temporarily allow a single additional PRAGMA. It holds the driver connection lock until it consumes the result, closes the statement and restores the original policy. A failed restoration causes `database/sql` to discard the connection. Client SQL never enters this path. Status reads memory and build information through the writer and reports `busy_timeout` only for the writer.
+
+The writer accepts the `PRAGMA foreign_keys=OFF` statement at the start of a SQL dump. Older virtual table dumps that set `writable_schema` fail authorization. Binary backups avoid those statements.
+
+Raft replay applies the same PRAGMA restrictions as live requests. If an older node accepted a statement that is now denied, replay can stop partway through a SQL batch and omit its remaining writes. A snapshot taken on the original version after those writes preserves their results. Mixed versions can also disagree about the result of a newly submitted batch.
+
 The checkpoint-on-close setting controls `DBConfigNoCkptOnClose`, a method exposed by rqlite's go-sqlite3 fork (`github.com/rqlite/go-sqlite3`) that turns off SQLite's "checkpoint when the last connection closes" behavior for the lifetime of the connection. The default policy disables it because of v9's design rule:
 
 > When rqlite closes the database — including on hard process exit — the WAL must remain intact.
@@ -144,7 +152,7 @@ The Store owns the collator's lifecycle and everything downstream of it. It crea
 
 A few small utilities in `state.go` exist to catch user input that would break invariants the rest of the package depends on:
 
-- **`IsBreakingPragma`** — a regex-free check covering `journal_mode`, `wal_autocheckpoint`, `wal_checkpoint`, `synchronous`, and `query_only`. The Store rejects any user statement matching one of these before it reaches Raft. The list is deliberately narrow: only PRAGMAs that would invalidate rqlite's coordination with SQLite. Tuning PRAGMAs like `cache_size` are fine and pass through unchanged.
+- **`IsBreakingPragma`** lets the Store reject `wal_checkpoint`, `optimize` and changes to `journal_mode`, `wal_autocheckpoint`, `synchronous` and `query_only` before Raft replication. The SQLite authorizer independently enforces the full policy for each connection.
 - **`IsValidSQLiteFile` / `IsValidSQLiteData`** — magic-byte checks on file headers, used before swapping a file in or accepting a restore payload.
 - **`IsValidSQLiteWALFile` / `IsValidSQLiteWALData`** — magic and version checks for WAL files, used before WAL replay.
 - **`IsWALModeEnabled` / `IsDELETEModeEnabled`** — read bytes 18–19 of the SQLite header to detect the journal mode without opening the file.

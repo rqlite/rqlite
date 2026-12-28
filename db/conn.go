@@ -42,7 +42,6 @@ type Conn struct {
 	seededRandom bool
 
 	// pragmaPolicy is shared by connections from the same pool.
-	// It is nil when the pool has no PRAGMA policy.
 	pragmaPolicy *sqlite3.PragmaPolicy
 
 	release   func() error
@@ -902,8 +901,9 @@ func (c *Conn) exec(ctx context.Context, query string) error {
 	return err
 }
 
-// internalPragma runs one maintenance PRAGMA and returns its single-column
-// results, if any. Both arguments must come from rqlite, never from client SQL.
+// internalPragma runs one rqlite maintenance PRAGMA. Neither argument may
+// contain client SQL. The driver connection stays locked until the original
+// policy is restored. A failed restoration discards the connection.
 func (c *Conn) internalPragma(name, value string) ([]string, error) {
 	// runPragma consumes and closes all rows while the caller holds the
 	// driver connection. An empty value selects the argument-free form.
@@ -935,10 +935,20 @@ func (c *Conn) internalPragma(name, value string) ([]string, error) {
 		}
 	}
 	var result []string
-	err := c.conn.Raw(func(raw any) error {
-		var err error
-		result, err = runPragma(raw.(*sqlite3.SQLiteConn), name, value)
-		return err
+	err := c.conn.Raw(func(raw any) (retErr error) {
+		conn := raw.(*sqlite3.SQLiteConn)
+		if policy := maintenancePolicy(*c.pragmaPolicy, name, value != ""); policy != nil {
+			if err := conn.RegisterPragmaAuthorizer(*policy); err != nil {
+				return err
+			}
+			defer func() {
+				if err := conn.RegisterPragmaAuthorizer(*c.pragmaPolicy); err != nil {
+					retErr = errors.Join(retErr, fmt.Errorf("restore PRAGMA policy: %w", err), driver.ErrBadConn)
+				}
+			}()
+		}
+		result, retErr = runPragma(conn, name, value)
+		return retErr
 	})
 	return result, err
 }
