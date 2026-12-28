@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"io"
@@ -918,6 +919,48 @@ func copyDatabaseConnection(dst, src *sqlite3.SQLiteConn) error {
 func (c *Conn) exec(ctx context.Context, query string) error {
 	_, err := c.conn.ExecContext(ctx, query)
 	return err
+}
+
+// internalPragma runs one maintenance PRAGMA and returns its single-column
+// results, if any. Both arguments must come from rqlite, never from client SQL.
+func (c *Conn) internalPragma(name, value string) ([]string, error) {
+	var result []string
+	err := c.conn.Raw(func(raw any) error {
+		var err error
+		result, err = runPragma(raw.(*sqlite3.SQLiteConn), name, value)
+		return err
+	})
+	return result, err
+}
+
+// runPragma consumes and closes all rows while the caller holds the
+// driver connection. An empty value selects the argument-free form.
+func runPragma(conn *sqlite3.SQLiteConn, name, value string) (result []string, retErr error) {
+	stmt := "PRAGMA " + name
+	if value != "" {
+		stmt += "=" + value
+	}
+	rows, err := conn.Query(stmt, nil)
+	if err != nil {
+		return nil, err
+	}
+	defer func() {
+		if err := rows.Close(); retErr == nil {
+			retErr = err
+		}
+	}()
+	row := make([]driver.Value, len(rows.Columns()))
+	for {
+		if err := rows.Next(row); err == io.EOF {
+			return result, nil
+		} else if err != nil {
+			return nil, err
+		}
+		if len(row) != 1 {
+			return nil, fmt.Errorf("PRAGMA %s returned %d columns, want 1", name, len(row))
+		}
+		result = append(result, fmt.Sprint(row[0]))
+	}
 }
 
 // Only accept a single ANALYZE of a quoted table in the main database.
