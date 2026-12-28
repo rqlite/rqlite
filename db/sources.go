@@ -34,10 +34,26 @@ type pool struct {
 	// functions which can be seeded.
 	seededRandom bool
 
+	// pragmaPolicy is shared by connections from the same pool.
+	// It is nil when the pool has no PRAGMA policy.
+	pragmaPolicy *sqlite3.PragmaPolicy
+
 	mu        sync.Mutex
 	borrowers int // Includes acquisitions which are still waiting for a connection.
 	closed    bool
 	closeErr  error
+}
+
+func newPool(cfg *ConnConfig, dsn string, logger *log.Logger, policy *sqlite3.PragmaPolicy) pool {
+	sqlDB := sql.OpenDB(cfg.connector(dsn))
+	sqlDB.SetConnMaxLifetime(0)
+	return pool{
+		sqlDB:        sqlDB,
+		dsn:          dsn,
+		logger:       logger,
+		seededRandom: cfg.SeededRandom,
+		pragmaPolicy: policy,
+	}
 }
 
 // acquire borrows a connection. The caller must close it.
@@ -56,6 +72,7 @@ func (p *pool) acquire(ctx context.Context) (*Conn, error) {
 		return nil, err
 	}
 	c := newConn(conn, p.logger)
+	c.pragmaPolicy = p.pragmaPolicy
 	c.clock = p.clock
 	c.seededRandom = p.seededRandom
 	c.release = p.release
@@ -169,17 +186,16 @@ func openWriter(cfg *ConnConfig, path string, wal bool, logger *log.Logger) (ret
 		return nil, fmt.Errorf("failed to register clock VFS: %s", err.Error())
 	}
 	dsn := MakeDSN(path, clock.Name(), ModeReadWrite, cfg.ForeignKeys, wal)
-	sqlDB := sql.OpenDB(cfg.connector(dsn))
-	sqlDB.SetConnMaxLifetime(0)
-	sqlDB.SetMaxOpenConns(1) // Serialize writes on a single connection.
-	w := &writer{pool: pool{sqlDB: sqlDB, dsn: dsn, logger: logger, clock: clock, seededRandom: cfg.SeededRandom}}
+	w := &writer{newPool(cfg, dsn, logger, nil)}
+	w.clock = clock
+	w.sqlDB.SetMaxOpenConns(1) // Serialize writes on a single connection.
 	defer func() {
 		if retErr != nil {
 			w.close()
 		}
 	}()
 
-	if err := sqlDB.Ping(); err != nil {
+	if err := w.sqlDB.Ping(); err != nil {
 		return nil, fmt.Errorf("failed to ping on-disk database: %s", err.Error())
 	}
 	if wal && !fsutil.FileExists(WALPath(path)) {
@@ -226,10 +242,9 @@ type readerPool struct {
 // connection is made until one is acquired.
 func openReaderPool(cfg *ConnConfig, path string, wal bool, logger *log.Logger) *readerPool {
 	dsn := MakeDSN(path, NoVFS, ModeReadOnly, cfg.ForeignKeys, wal)
-	sqlDB := sql.OpenDB(cfg.connector(dsn))
-	sqlDB.SetConnMaxIdleTime(30 * time.Second)
-	sqlDB.SetConnMaxLifetime(0)
-	return &readerPool{pool{sqlDB: sqlDB, dsn: dsn, logger: logger, seededRandom: cfg.SeededRandom}}
+	p := &readerPool{newPool(cfg, dsn, logger, nil)}
+	p.sqlDB.SetConnMaxIdleTime(30 * time.Second)
+	return p
 }
 
 // setMaxConns sets the maximum number of read-only connections. See

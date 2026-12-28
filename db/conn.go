@@ -41,6 +41,10 @@ type Conn struct {
 	// connection.
 	seededRandom bool
 
+	// pragmaPolicy is shared by connections from the same pool.
+	// It is nil when the pool has no PRAGMA policy.
+	pragmaPolicy *sqlite3.PragmaPolicy
+
 	release   func() error
 	closeOnce sync.Once
 	closeErr  error
