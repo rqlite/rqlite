@@ -71,12 +71,6 @@ const (
 	// MuxClusterHeader is the byte used to request internode cluster state information.
 	MuxClusterHeader = 2 // Cluster state communications
 
-	// connReadTimeout is the maximum time to wait for data on a
-	// connection. If no data is received within this period, the
-	// connection is closed, preventing stalled clients from holding
-	// goroutines indefinitely.
-	connReadTimeout = 30 * time.Second
-
 	// maxConcurrentConns bounds the number of connections the service handles
 	// concurrently, preventing connection floods from spawning unbounded goroutines.
 	maxConcurrentConns = 512
@@ -197,7 +191,7 @@ func New(ln net.Listener, db Database, m Manager, credentialStore CredentialStor
 		mgr:             m,
 		logger:          log.New(os.Stderr, "[cluster] ", log.LstdFlags),
 		credentialStore: credentialStore,
-		connTimeout:     connReadTimeout,
+		connTimeout:     ServerReadTimeout,
 		connLimit:       maxConcurrentConns,
 		maxRequestSize:  DefaultMaxRequestSize,
 		open:            rsync.NewAtomicBool(),
