@@ -159,8 +159,9 @@ func Test_AllowedPragmas(t *testing.T) {
 	}
 }
 
-// Test_IsBreakingPragma_CheckpointAssignments verifies that both the Store
-// precheck and the SQLite authorizer block assignments to wal_autocheckpoint.
+// Test_IsBreakingPragma_CheckpointAssignments verifies that IsBreakingPragma
+// flags assignments to wal_autocheckpoint and SQLite rejects them with
+// SQLITE_AUTH, leaving automatic checkpointing disabled.
 func Test_IsBreakingPragma_CheckpointAssignments(t *testing.T) {
 	for _, stmt := range []string{
 		"PRAGMA wal_autocheckpoint(1)",
