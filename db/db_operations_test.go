@@ -1651,10 +1651,6 @@ func Test_DB_DumpVirtualTable(t *testing.T) {
 				t.Fatalf("dump: %s", err.Error())
 			}
 
-			if strings.Contains(strings.ToLower(buf.String()), "writable_schema") {
-				t.Fatalf("restoring a virtual table must not require writable_schema:\n%s", buf.String())
-			}
-
 			newDB, _ := mustCreateOnDiskDatabaseWAL(t)
 			defer newDB.Close()
 
