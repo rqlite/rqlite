@@ -114,8 +114,6 @@ func Test_CommandProcessor_FatalError(t *testing.T) {
 				return response.(*fsmExecuteQueryResponse)
 			}
 
-			// Reserving the largest row ID forces the next automatic ID
-			// allocation to fail with SQLITE_FULL without filling the disk.
 			const insertMaxID = "INSERT INTO data VALUES (9223372036854775807)"
 			for _, statement := range []string{
 				"CREATE TABLE data (id INTEGER PRIMARY KEY AUTOINCREMENT)",
@@ -131,6 +129,10 @@ func Test_CommandProcessor_FatalError(t *testing.T) {
 				t.Fatalf("expected ordinary constraint error: %+v", response)
 			}
 
+			// DEFAULT VALUES asks SQLite to generate the row ID. AUTOINCREMENT
+			// requires an ID greater than the largest one ever committed. We
+			// already inserted the maximum signed 64-bit integer, so SQLite
+			// returns SQLITE_FULL even though the disk has space.
 			_, _, _, err = processor.Process(mustMarshalWriteCommand(t, cmdType,
 				"INSERT INTO data DEFAULT VALUES"), db)
 			var fatal *sql.FatalError
