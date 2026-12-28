@@ -18,61 +18,79 @@ func Test_PragmaPolicy(t *testing.T) {
 	defer db.Close()
 	mustExecute(db, "CREATE TABLE t (id INTEGER PRIMARY KEY)")
 
-	const (
-		deny = iota
-		read
-		full
-	)
-	for _, tc := range []struct {
-		writer, reader int
-		names          string
+	type permission struct {
+		allowBare    bool
+		allowWithArg bool
+	}
+	denied := permission{}
+	readOnly := permission{allowBare: true}
+	fullAccess := permission{allowBare: true, allowWithArg: true}
+
+	tests := []struct {
+		writer permission
+		reader permission
+		arg    string
+		names  string
 	}{
-		{full, full, `foreign_key_check foreign_key_list index_info index_list index_xinfo
-			table_info table_list table_xinfo`},
-		{full, read, "application_id foreign_keys user_version"},
-		{full, deny, "analysis_limit defer_foreign_keys incremental_vacuum integrity_check quick_check"},
-		{read, read, `data_version encoding full_column_names function_list
-			ignore_check_constraints journal_mode module_list page_count page_size pragma_list
-			query_only read_uncommitted recursive_triggers schema_version short_column_names
-			synchronous wal_autocheckpoint`},
-		{read, deny, `auto_vacuum automatic_index busy_timeout cache_size cache_spill
-			cell_size_check checkpoint_fullfsync collation_list compile_options count_changes
-			freelist_count fullfsync hard_heap_limit journal_size_limit legacy_alter_table
-			locking_mode max_page_count mmap_size secure_delete soft_heap_limit temp_store
-			threads trusted_schema`},
-		{deny, deny, `case_sensitive_like data_store_directory database_list default_cache_size
-			empty_result_callbacks legacy_file_format optimize parser_trace reverse_unordered_selects
-			shrink_memory stats temp_store_directory vdbe_addoptrace vdbe_debug vdbe_listing
-			vdbe_trace wal_checkpoint writable_schema unknown_pragma`},
-	} {
+		{
+			writer: fullAccess,
+			reader: fullAccess,
+			arg:    "'t'",
+			names: `foreign_key_check foreign_key_list index_info index_list index_xinfo
+				table_info table_list table_xinfo`,
+		},
+		{
+			writer: fullAccess,
+			reader: readOnly,
+			arg:    "1",
+			names:  "application_id foreign_keys user_version",
+		},
+		{
+			writer: fullAccess,
+			reader: denied,
+			arg:    "1",
+			names:  "analysis_limit defer_foreign_keys incremental_vacuum integrity_check quick_check",
+		},
+		{
+			writer: readOnly,
+			reader: readOnly,
+			arg:    "1",
+			names: `data_version encoding full_column_names function_list ignore_check_constraints
+				journal_mode module_list page_count page_size pragma_list query_only read_uncommitted
+				recursive_triggers schema_version short_column_names synchronous wal_autocheckpoint`,
+		},
+		{
+			writer: readOnly,
+			reader: denied,
+			arg:    "1",
+			names: `auto_vacuum automatic_index busy_timeout cache_size cache_spill cell_size_check
+				checkpoint_fullfsync collation_list compile_options count_changes freelist_count
+				fullfsync journal_size_limit legacy_alter_table locking_mode max_page_count
+				mmap_size secure_delete temp_store threads trusted_schema`,
+		},
+		{
+			writer: readOnly,
+			reader: denied,
+			arg:    "-1", // Avoid lowering a process-wide limit if the policy regresses.
+			names:  "hard_heap_limit soft_heap_limit",
+		},
+		{
+			writer: denied,
+			reader: denied,
+			arg:    "1",
+			names: `case_sensitive_like data_store_directory database_list default_cache_size
+				empty_result_callbacks legacy_file_format optimize parser_trace reverse_unordered_selects
+				shrink_memory stats temp_store_directory vdbe_addoptrace vdbe_debug vdbe_listing
+				vdbe_trace wal_checkpoint writable_schema unknown_pragma`,
+		},
+	}
+	for _, tc := range tests {
 		for _, name := range strings.Fields(tc.names) {
 			t.Run(name, func(t *testing.T) {
-				arg := "1"
-				if tc.reader == full {
-					arg = "'t'"
-				}
-				if name == "hard_heap_limit" || name == "soft_heap_limit" {
-					arg = "-1" // Never lower a process-wide limit, even if the policy regresses.
-				}
-				for _, form := range []struct {
-					suffix string
-					access int
-				}{{"", read}, {"=" + arg, full}, {"(" + arg + ")", full}} {
-					stmt := "PRAGMA main." + name + form.suffix
-					results, err := db.ExecuteStringStmt(stmt)
-					if err != nil || len(results) != 1 {
-						t.Fatalf("execute %s: %v, %v", stmt, results, err)
-					}
-					e := results[0].GetE()
-					checkPragmaResult(t, "writer", stmt, tc.writer < form.access, e.GetError(), e.GetErrorV2().GetSqlite().GetCode())
-
-					rows, err := db.QueryStringStmt(stmt)
-					if err != nil || len(rows) != 1 {
-						t.Fatalf("query %s: %v, %v", stmt, rows, err)
-					}
-					q := rows[0]
-					checkPragmaResult(t, "reader", stmt, tc.reader < form.access, q.Error, q.GetErrorV2().GetSqlite().GetCode())
-				}
+				stmt := "PRAGMA main." + name
+				checkPragmaAccess(t, db, stmt, tc.writer.allowBare, tc.reader.allowBare)
+				checkPragmaAccess(t, db, stmt+"="+tc.arg, tc.writer.allowWithArg, tc.reader.allowWithArg)
+				checkPragmaAccess(t, db, stmt+"("+tc.arg+")", tc.writer.allowWithArg, tc.reader.allowWithArg)
 			})
 		}
 	}
@@ -191,11 +209,32 @@ func Test_PragmaPolicy_RestoreFailure(t *testing.T) {
 	}
 }
 
-func checkPragmaResult(t *testing.T, role, stmt string, denyExp bool, msg string, code int32) {
+func checkPragmaAccess(t *testing.T, db *DB, stmt string, writerAllowed, readerAllowed bool) {
 	t.Helper()
-	if denyExp && code != int32(sqlite3.ErrAuth) {
+	results, err := db.ExecuteStringStmt(stmt)
+	if err != nil || len(results) != 1 {
+		t.Fatalf("execute %s: %v, %v", stmt, results, err)
+	}
+	e := results[0].GetE()
+	checkPragmaResult(t, "writer", stmt, writerAllowed, e.GetError(), e.GetErrorV2().GetSqlite().GetCode())
+
+	rows, err := db.QueryStringStmt(stmt)
+	if err != nil || len(rows) != 1 {
+		t.Fatalf("query %s: %v, %v", stmt, rows, err)
+	}
+	q := rows[0]
+	checkPragmaResult(t, "reader", stmt, readerAllowed, q.Error, q.GetErrorV2().GetSqlite().GetCode())
+}
+
+func checkPragmaResult(t *testing.T, role, stmt string, allowed bool, msg string, code int32) {
+	t.Helper()
+	if allowed {
+		if msg != "" {
+			t.Errorf("%s: unexpected error for %s: %s", role, stmt, msg)
+		}
+		return
+	}
+	if code != int32(sqlite3.ErrAuth) {
 		t.Errorf("%s: expected SQLITE_AUTH for %s, got %q (%d)", role, stmt, msg, code)
-	} else if !denyExp && msg != "" {
-		t.Errorf("%s: unexpected error for %s: %s", role, stmt, msg)
 	}
 }
