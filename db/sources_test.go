@@ -11,6 +11,24 @@ import (
 	command "github.com/rqlite/rqlite/v10/command/proto"
 )
 
+// Test_Pool_PragmaPolicy verifies that connections borrowed from a pool
+// share its PRAGMA policy.
+func Test_Pool_PragmaPolicy(t *testing.T) {
+	policy := &sqlite3.PragmaPolicy{ReadOnly: []string{"page_count"}}
+	p := newPool(&ConnConfig{}, ":memory:", nil, nil, policy)
+	defer p.close()
+	for range 2 {
+		conn, err := p.acquire(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		if conn.pragmaPolicy != policy {
+			t.Fatal("connection did not inherit the pool's PRAGMA policy")
+		}
+	}
+}
+
 func Test_WriterClock_CloseBorrowed(t *testing.T) {
 	db, err := Open(t.TempDir()+"/test.db", false, true)
 	if err != nil {
