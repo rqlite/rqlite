@@ -41,6 +41,8 @@ The connection hook applies rqlite's settings before calling `RegisterPragmaAuth
 
 For maintenance, `internalPragma` can temporarily allow a single additional PRAGMA. It holds the driver connection lock until it consumes the result, closes the statement and restores the original policy. A failed restoration causes `database/sql` to discard the connection. Client SQL never enters this path. Status reads memory and build information through the writer and reports `busy_timeout` only for the writer.
 
+The writer accepts the `PRAGMA foreign_keys=OFF` statement at the start of a SQL dump. Older virtual table dumps that set `writable_schema` fail authorization. Binary backups avoid those statements.
+
 Raft replay applies the same PRAGMA restrictions as live requests. If an older node accepted a statement that is now denied, replay can stop partway through a SQL batch and omit its remaining writes. A snapshot taken on the original version after those writes preserves their results. Mixed versions can also disagree about the result of a newly submitted batch.
 
 The checkpoint-on-close setting controls `DBConfigNoCkptOnClose`, a method exposed by rqlite's go-sqlite3 fork (`github.com/rqlite/go-sqlite3`) that turns off SQLite's "checkpoint when the last connection closes" behavior for the lifetime of the connection. The default policy disables it because of v9's design rule:
@@ -163,7 +165,7 @@ Several utilities expose SQLite's data in different shapes for callers that need
 
 - **`Backup`** uses SQLite's online backup API (`copyDatabaseConnection` → `sqlite.Backup.Step`) to copy a consistent snapshot to a new file while writes remain in flight. The destination is set to `journal_mode=DELETE` so the result is a portable, single-file SQLite database. With `vacuum=true`, the destination is vacuumed afterwards.
 - **`Serialize`** returns the database as a byte slice — for WAL-mode databases it first round-trips through `Backup` to a temporary file, since serializing a live WAL would produce inconsistent bytes.
-- **`Dump`** writes a SQL text rendering of the schema and data, suitable for restore through `/db/load?fmt=sql`. The writer accepts `PRAGMA foreign_keys=OFF` at the start of a dump. Virtual tables are recreated through their modules and their shadow tables are repopulated. Older virtual table dumps that set `writable_schema` will fail authorization. Binary backups avoid those statements.
+- **`Dump`** writes a SQL text rendering of the schema and data, suitable for restore through `/db/load?fmt=sql`. A SQL dump recreates virtual tables with `CREATE VIRTUAL TABLE`, then replaces the initial contents of their shadow tables with the saved rows. Restoring the dump requires the corresponding SQLite modules and works with `writable_schema` disabled.
 - **`ReplayWAL`** (in `state.go`) takes one or more WAL files, renames each into place, and runs `CheckpointRemove` to fold it into the database. Core to compaction processes that rqlite runs.
 
 ## Extensions
