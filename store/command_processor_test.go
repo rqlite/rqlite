@@ -114,6 +114,7 @@ func Test_CommandProcessor_FatalError(t *testing.T) {
 				return response.(*fsmExecuteQueryResponse)
 			}
 
+			// Insert the largest SQLite row ID to exhaust AUTOINCREMENT without changing max_page_count.
 			const insertMaxID = "INSERT INTO data VALUES (9223372036854775807)"
 			for _, statement := range []string{
 				"CREATE TABLE data (id INTEGER PRIMARY KEY AUTOINCREMENT)",
