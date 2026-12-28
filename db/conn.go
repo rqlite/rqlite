@@ -924,7 +924,6 @@ func (c *Conn) exec(ctx context.Context, query string) error {
 // internalPragma runs one maintenance PRAGMA and returns its single-column
 // results, if any. Both arguments must come from rqlite, never from client SQL.
 func (c *Conn) internalPragma(name, value string) ([]string, error) {
-
 	// runPragma consumes and closes all rows while the caller holds the
 	// driver connection. An empty value selects the argument-free form.
 	runPragma := func(conn *sqlite3.SQLiteConn, name, value string) (result []string, retErr error) {
