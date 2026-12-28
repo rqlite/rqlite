@@ -117,6 +117,16 @@ func (p *pool) busyTimeout() (int, error) {
 	return conn.BusyTimeout()
 }
 
+// internalPragma borrows a connection for one maintenance PRAGMA.
+func (p *pool) internalPragma(name, value string) ([]string, error) {
+	conn, err := p.acquire(context.Background())
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+	return conn.internalPragma(name, value)
+}
+
 // pragmas reads the named pragmas on one connection from the pool.
 func (p *pool) pragmas(names []string) (map[string]string, error) {
 	conn, err := p.acquire(context.Background())
