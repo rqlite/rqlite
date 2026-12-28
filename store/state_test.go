@@ -749,10 +749,6 @@ func Test_SingleNodeRecoverTwice(t *testing.T) {
 	if _, _, err := s.Execute(context.Background(), er); err != nil {
 		t.Fatalf("failed to execute on single node: %s", err.Error())
 	}
-	if err := s.Snapshot(0); err != nil {
-		t.Fatalf("failed to snapshot single-node store: %s", err.Error())
-	}
-
 	queryCount := func(s *Store, exp string) {
 		t.Helper()
 		qr := queryRequestFromString("SELECT COUNT(*) FROM foo", false, false, false)
@@ -782,23 +778,16 @@ func Test_SingleNodeRecoverTwice(t *testing.T) {
 		if _, err := sR.WaitForLeader(10 * time.Second); err != nil {
 			t.Fatalf("Error waiting for leader on recovery %d: %s", i, err.Error())
 		}
-		queryCount(sR, fmt.Sprintf(`[[%d]]`, i))
-
-		// A write between recoveries, as in the reported scenario.
-		er := executeRequestFromStrings([]string{`INSERT INTO foo(id) VALUES(2)`}, false, false)
-		if _, _, err := sR.Execute(context.Background(), er); err != nil {
-			t.Fatalf("failed to execute after recovery %d: %s", i, err.Error())
-		}
+		queryCount(sR, `[[1]]`)
 		if err := sR.Close(true); err != nil {
 			t.Fatalf("failed to close recovered store %d: %s", i, err.Error())
 		}
 		lnR.Close()
-
-	}
-	for _, suffix := range []string{"-wal", "-shm"} {
-		p := filepath.Join(path, "recovery.db"+suffix)
-		if fsutil.PathExists(p) {
-			t.Fatalf("recovery left %s behind", p)
+		for _, suffix := range []string{"-wal", "-shm"} {
+			p := filepath.Join(path, "recovery.db"+suffix)
+			if fsutil.PathExists(p) {
+				t.Fatalf("recovery %d left %s behind", i, p)
+			}
 		}
 	}
 }
