@@ -20,9 +20,14 @@ type channelPool struct {
 	conns chan *idleConn
 
 	// net.Conn generator
-	factory    Factory
-	nOpenConns atomic.Int64
-	nStale     atomic.Int64
+	factory      Factory
+	nOpenConns   atomic.Int64
+	nStale       atomic.Int64
+	nIdleEvicted atomic.Int64
+
+	// maxIdleTime, if positive, caps how long a connection may sit idle before
+	// Get discards it rather than handing it out.
+	maxIdleTime time.Duration
 
 	// deadHook, if set, is called by a watcher that has found its idle
 	// connection unusable. Tests use it to wait for that moment.
@@ -32,10 +37,11 @@ type channelPool struct {
 // Factory is a function to create new connections.
 type Factory func() (net.Conn, error)
 
-// NewChannelPool returns a new pool based on buffered channels with a maximum capacity.
-// During a Get(), if there is no new connection available in the pool, a new connection
-// will be created via the Factory() method.
-func NewChannelPool(maxCap int, factory Factory) (Pool, error) {
+// NewChannelPool returns a new pool based on buffered channels with a maximum
+// capacity. During a Get(), if there is no new connection available in the
+// pool, a new connection will be created via the Factory() method. If
+// maxIdleTime is positive, Get discards pooled connections that exceed it.
+func NewChannelPool(maxCap int, factory Factory, maxIdleTime time.Duration) (Pool, error) {
 	if factory == nil {
 		return nil, errors.New("factory is nil")
 	}
@@ -43,8 +49,9 @@ func NewChannelPool(maxCap int, factory Factory) (Pool, error) {
 		return nil, errors.New("invalid capacity settings")
 	}
 	return &channelPool{
-		conns:   make(chan *idleConn, maxCap),
-		factory: factory,
+		conns:       make(chan *idleConn, maxCap),
+		factory:     factory,
+		maxIdleTime: maxIdleTime,
 	}, nil
 }
 
@@ -67,6 +74,12 @@ func (c *channelPool) Get() (net.Conn, error) {
 		case ic := <-conns:
 			if ic == nil {
 				return nil, ErrClosed
+			}
+			if c.maxIdleTime > 0 && time.Since(ic.returnedAt) >= c.maxIdleTime {
+				conn, _ := ic.activate()
+				c.nIdleEvicted.Add(1)
+				c.discard(conn)
+				continue
 			}
 			conn, ok := ic.activate()
 			if !ok {
@@ -118,6 +131,7 @@ func (c *channelPool) Stats() (map[string]any, error) {
 		"open_connections":     c.nOpenConns.Load(),
 		"max_open_connections": cap(conns),
 		"stale_discarded":      c.nStale.Load(),
+		"idle_evicted":         c.nIdleEvicted.Load(),
 	}, nil
 }
 
@@ -175,15 +189,15 @@ func (c *channelPool) wrapConn(conn net.Conn) net.Conn {
 // the connection is activated for use.
 //
 // The watcher learns of the remote side going away when the network poller
-// delivers the event, so a connection that dies in the instant before it is
-// taken from the pool can still be handed out. A connection that has been dead
-// for longer than that -- the remote node restarted, or closed it as idle -- is
-// never handed out.
+// delivers the event. With network latency L the FIN takes L to arrive, so a
+// dying connection can be handed out in a window up to 2L wide. maxIdleTime
+// eviction in Get closes this window for the service idle-timeout case.
 type idleConn struct {
 	net.Conn
-	onDead func()
-	done   chan struct{} // closed when the watcher exits
-	dead   atomic.Bool   // set by the watcher when the connection is unusable
+	onDead     func()
+	done       chan struct{} // closed when the watcher exits
+	dead       atomic.Bool   // set by the watcher when the connection is unusable
+	returnedAt time.Time     // when this conn was placed in the pool
 }
 
 // newIdleConn starts watching conn. Any read deadline left armed by the
@@ -192,9 +206,10 @@ type idleConn struct {
 func newIdleConn(conn net.Conn, onDead func()) *idleConn {
 	conn.SetReadDeadline(time.Time{})
 	ic := &idleConn{
-		Conn:   conn,
-		onDead: onDead,
-		done:   make(chan struct{}),
+		Conn:       conn,
+		onDead:     onDead,
+		done:       make(chan struct{}),
+		returnedAt: time.Now(),
 	}
 	go ic.watch()
 	return ic

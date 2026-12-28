@@ -27,6 +27,10 @@ const (
 	noRetries         = 0
 	maxRedirects      = 10
 
+	// poolMaxIdleTime is kept safely below connReadTimeout (30s) so pooled
+	// connections are never handed out near the service's idle-close window.
+	poolMaxIdleTime = 20 * time.Second
+
 	protoBufferLengthSize = 8
 )
 
@@ -71,8 +75,9 @@ func CredentialsFor(credStr *auth.CredentialsStore, username string) *proto.Cred
 
 // Client allows communicating with a remote node.
 type Client struct {
-	dialer  Dialer
-	timeout time.Duration
+	dialer       Dialer
+	timeout      time.Duration
+	poolIdleTime time.Duration
 
 	localMu       sync.RWMutex
 	localNodeAddr string
@@ -91,9 +96,10 @@ type Client struct {
 // higher-level code will usually retry these operations.
 func NewClient(dl Dialer, t time.Duration) *Client {
 	return &Client{
-		dialer:  dl,
-		timeout: t,
-		pools:   make(map[string]pool.Pool),
+		dialer:       dl,
+		timeout:      t,
+		poolIdleTime: poolMaxIdleTime,
+		pools:        make(map[string]pool.Pool),
 	}
 }
 
@@ -639,6 +645,14 @@ func (c *Client) Stats() (map[string]any, error) {
 	return stats, nil
 }
 
+// setPoolMaxIdleTime overrides the max idle time used when creating new pools.
+// Only for use in tests; must be called before the first dial to any address.
+func (c *Client) setPoolMaxIdleTime(d time.Duration) {
+	c.poolMu.Lock()
+	defer c.poolMu.Unlock()
+	c.poolIdleTime = d
+}
+
 // dial returns a connection to the node at nodeAddr from that node's pool,
 // creating the pool first if this is the first time the node is dialed.
 func (c *Client) dial(nodeAddr string) (net.Conn, error) {
@@ -661,7 +675,7 @@ func (c *Client) dial(nodeAddr string) (net.Conn, error) {
 
 			// New pool is needed for given address.
 			factory := func() (net.Conn, error) { return c.dialer.Dial(nodeAddr, c.timeout) }
-			p, err := pool.NewChannelPool(maxPoolCapacity, factory)
+			p, err := pool.NewChannelPool(maxPoolCapacity, factory, c.poolIdleTime)
 			if err != nil {
 				return err
 			}

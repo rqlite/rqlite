@@ -94,7 +94,7 @@ func mustExchange(t *testing.T, client, server net.Conn) {
 // server side has been closed is discarded by Get, which hands out a fresh one.
 func Test_Get_SkipsIdleConnClosedByPeer(t *testing.T) {
 	srv := newTCPWatchedServer(t)
-	p, err := NewChannelPool(4, srv.factory())
+	p, err := NewChannelPool(4, srv.factory(), 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -138,7 +138,7 @@ func Test_Get_SkipsIdleConnClosedByPeer(t *testing.T) {
 // which received bytes while idle is discarded rather than handed out.
 func Test_Get_SkipsIdleConnWithUnexpectedData(t *testing.T) {
 	srv := newTCPWatchedServer(t)
-	p, err := NewChannelPool(4, srv.factory())
+	p, err := NewChannelPool(4, srv.factory(), 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -174,7 +174,7 @@ func Test_Get_SkipsIdleConnWithUnexpectedData(t *testing.T) {
 // client returns has, is still reused and is fully usable afterwards.
 func Test_Get_ReusesIdleConnWithExpiredDeadline(t *testing.T) {
 	srv := newTCPWatchedServer(t)
-	p, err := NewChannelPool(4, srv.factory())
+	p, err := NewChannelPool(4, srv.factory(), 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -230,7 +230,7 @@ func Test_Get_SkipsIdleTLSConnClosedByPeer(t *testing.T) {
 	factory := func() (net.Conn, error) {
 		return tls.Dial("tcp", ln.Addr().String(), &tls.Config{InsecureSkipVerify: true})
 	}
-	p, err := NewChannelPool(4, factory)
+	p, err := NewChannelPool(4, factory, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -260,6 +260,52 @@ func Test_Get_SkipsIdleTLSConnClosedByPeer(t *testing.T) {
 	}
 }
 
+// Test_Get_EvictsLongIdleConn verifies that Get discards a pooled connection
+// that has been idle longer than maxIdleTime and returns a fresh dial instead.
+func Test_Get_EvictsLongIdleConn(t *testing.T) {
+	srv := newTCPWatchedServer(t)
+	const maxIdle = 50 * time.Millisecond
+	p, err := NewChannelPool(4, srv.factory(), maxIdle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer p.Close()
+
+	conn, err := p.Get()
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstServer := srv.next(t)
+	conn.Close() // back to pool
+	if p.Len() != 1 {
+		t.Fatalf("expected 1 idle conn, got %d", p.Len())
+	}
+
+	// Wait longer than maxIdleTime.
+	time.Sleep(2 * maxIdle)
+
+	conn, err = p.Get()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+
+	// The stale connection must have been evicted; a fresh dial happens.
+	secondServer := srv.next(t)
+	if firstServer == secondServer {
+		t.Fatal("expected a fresh connection but got the same server-side conn")
+	}
+	mustExchange(t, conn, secondServer)
+
+	stats, _ := p.Stats()
+	if exp, got := int64(1), stats["idle_evicted"]; exp != got {
+		t.Fatalf("expected %d idle_evicted, got %v", exp, got)
+	}
+	if exp, got := int64(0), stats["stale_discarded"]; exp != got {
+		t.Fatalf("expected %d stale_discarded (eviction is not stale), got %v", exp, got)
+	}
+}
+
 // Benchmark_GetClose measures the cost of taking an idle connection from the
 // pool and returning it, which is the per-request cost of watching it.
 func Benchmark_GetClose(b *testing.B) {
@@ -277,7 +323,7 @@ func Benchmark_GetClose(b *testing.B) {
 			defer conn.Close()
 		}
 	}()
-	p, err := NewChannelPool(4, func() (net.Conn, error) { return net.Dial("tcp", ln.Addr().String()) })
+	p, err := NewChannelPool(4, func() (net.Conn, error) { return net.Dial("tcp", ln.Addr().String()) }, 0)
 	if err != nil {
 		b.Fatal(err)
 	}

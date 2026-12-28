@@ -62,7 +62,7 @@ func TestPool_Get(t *testing.T) {
 }
 
 func TestPool_Put(t *testing.T) {
-	p, err := NewChannelPool(30, factory)
+	p, err := NewChannelPool(30, factory, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -182,7 +182,7 @@ func TestPoolConcurrent(t *testing.T) {
 }
 
 func TestPoolWriteRead(t *testing.T) {
-	p, _ := NewChannelPool(30, factory)
+	p, _ := NewChannelPool(30, factory, 0)
 
 	conn, _ := p.Get()
 
@@ -194,7 +194,7 @@ func TestPoolWriteRead(t *testing.T) {
 }
 
 func TestPoolConcurrent2(t *testing.T) {
-	p, _ := NewChannelPool(30, factory)
+	p, _ := NewChannelPool(30, factory, 0)
 
 	var wg sync.WaitGroup
 
@@ -224,7 +224,7 @@ func TestPoolConcurrent2(t *testing.T) {
 }
 
 func TestPoolConcurrent3(t *testing.T) {
-	p, _ := NewChannelPool(1, factory)
+	p, _ := NewChannelPool(1, factory, 0)
 
 	var wg sync.WaitGroup
 
@@ -240,7 +240,7 @@ func TestPoolConcurrent3(t *testing.T) {
 }
 
 func newChannelPool() (Pool, error) {
-	return NewChannelPool(MaximumCap, factory)
+	return NewChannelPool(MaximumCap, factory, 0)
 }
 
 func simpleTCPServer() {
