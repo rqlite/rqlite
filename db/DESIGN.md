@@ -157,7 +157,7 @@ Several utilities expose SQLite's data in different shapes for callers that need
 
 - **`Backup`** uses SQLite's online backup API (`copyDatabaseConnection` → `sqlite.Backup.Step`) to copy a consistent snapshot to a new file while writes remain in flight. The destination is set to `journal_mode=DELETE` so the result is a portable, single-file SQLite database. With `vacuum=true`, the destination is vacuumed afterwards.
 - **`Serialize`** returns the database as a byte slice — for WAL-mode databases it first round-trips through `Backup` to a temporary file, since serializing a live WAL would produce inconsistent bytes.
-- **`Dump`** writes a SQL text rendering of the schema and data, suitable for restore through `/db/load?fmt=sql`.
+- **`Dump`** writes a SQL text rendering of the schema and data, suitable for restore through `/db/load?fmt=sql`. A SQL dump recreates virtual tables with `CREATE VIRTUAL TABLE`, then replaces the initial contents of their shadow tables with the saved rows. Restoring the dump requires the corresponding SQLite modules and works with `writable_schema` disabled.
 - **`ReplayWAL`** (in `state.go`) takes one or more WAL files, renames each into place, and runs `CheckpointRemove` to fold it into the database. Core to compaction processes that rqlite runs.
 
 ## Extensions
