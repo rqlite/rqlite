@@ -2,6 +2,7 @@
 ### Implementation changes and bug fixes
 - [PR #3216](https://github.com/rqlite/rqlite/pull/3216): Upgrade dependencies via `go get`.
 - [PR #3217](https://github.com/rqlite/rqlite/pull/3217): Upgrade SQLite driver to v1.65.0.
+- [PR #XXXX](https://github.com/rqlite/rqlite/pull/XXXX): Centralize internal SQLite maintenance PRAGMAs.
 
 ## v10.11.1 (December 26th 2026)
 This release addresses a _moderate_ severity security vulnerability. A user with [query-only permissions](https://rqlite.io/docs/guides/security/) could craft a query that would allow them to create temporary views. The main database would not be affected, but query results for all users could be. If you use rqlite _Permissions_ you should upgrade.

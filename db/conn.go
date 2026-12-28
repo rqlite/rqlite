@@ -8,6 +8,7 @@ import (
 	"io"
 	"log"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -923,20 +924,15 @@ func (c *Conn) exec(ctx context.Context, query string) error {
 // SQLite doubles embedded double quotes in the table name.
 var analyzeStatementRE = regexp.MustCompile(`^ANALYZE "main"\."(?:[^"\x00]|"")*"$`)
 
-func (c *Conn) analyzeStatements(ctx context.Context, limit int) ([]string, error) {
+func (c *Conn) analyzeStatements(limit int) ([]string, error) {
 	const debug = 0x01 // Report optimizations without performing them.
-	rows, err := c.conn.QueryContext(ctx, fmt.Sprintf("PRAGMA optimize=0x%x", OptimizeAll|debug))
+	rows, err := c.internalPragma("optimize", fmt.Sprintf("0x%x", OptimizeAll|debug))
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
 
 	var stmts []string
-	for rows.Next() {
-		var stmt string
-		if err := rows.Scan(&stmt); err != nil {
-			return nil, err
-		}
+	for _, stmt := range rows {
 		if !analyzeStatementRE.MatchString(stmt) {
 			return nil, fmt.Errorf("unexpected PRAGMA optimize result: %q", stmt)
 		}
@@ -944,9 +940,6 @@ func (c *Conn) analyzeStatements(ctx context.Context, limit int) ([]string, erro
 			stmts = append(stmts, fmt.Sprintf("PRAGMA analysis_limit=%d", limit))
 		}
 		stmts = append(stmts, stmt)
-	}
-	if err := rows.Err(); err != nil {
-		return nil, err
 	}
 	return stmts, nil
 }
@@ -982,14 +975,20 @@ func (c *Conn) AutoCheckpoint() (int, error) {
 
 // BusyTimeout returns the busy timeout of the connection, in milliseconds.
 func (c *Conn) BusyTimeout() (int, error) {
-	var ms int
-	err := c.conn.QueryRowContext(context.Background(), "PRAGMA busy_timeout").Scan(&ms)
-	return ms, err
+	values, err := c.internalPragma("busy_timeout", "")
+	if err != nil {
+		return 0, err
+	}
+	if len(values) != 1 {
+		return 0, fmt.Errorf("unexpected busy_timeout result: %v", values)
+	}
+	return strconv.Atoi(values[0])
 }
 
 // SetBusyTimeout sets the busy timeout of the connection, in milliseconds.
 func (c *Conn) SetBusyTimeout(ms int) error {
-	return c.exec(context.Background(), fmt.Sprintf("PRAGMA busy_timeout=%d", ms))
+	_, err := c.internalPragma("busy_timeout", strconv.Itoa(ms))
+	return err
 }
 
 // SynchronousMode returns the synchronous mode of the connection.
@@ -1003,7 +1002,7 @@ func (c *Conn) SynchronousMode() (SynchronousMode, error) {
 
 // SetSynchronousMode sets the synchronous mode of the connection.
 func (c *Conn) SetSynchronousMode(mode SynchronousMode) error {
-	if err := c.exec(context.Background(), fmt.Sprintf("PRAGMA synchronous=%s", mode)); err != nil {
+	if _, err := c.internalPragma("synchronous", fmt.Sprintf("%s", mode)); err != nil {
 		return fmt.Errorf("failed to set synchronous mode to %s: %s", mode, err.Error())
 	}
 	return nil

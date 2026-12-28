@@ -628,7 +628,8 @@ func (db *DB) Optimize() error {
 
 // OptimizeWithMask runs a PRAGMA OPTIMIZE on the database, using the given mask.
 func (db *DB) OptimizeWithMask(mask int) error {
-	return db.execOnWriter(fmt.Sprintf("PRAGMA optimize=0x%x", mask))
+	_, err := db.writer.internalPragma("optimize", fmt.Sprintf("0x%x", mask))
+	return err
 }
 
 // AnalyzeStatements returns the validated ANALYZE statements SQLite recommends
@@ -648,7 +649,7 @@ func (db *DB) AnalyzeStatements(limit int) ([]string, error) {
 		return nil, err
 	}
 	defer conn.Close()
-	return conn.analyzeStatements(ctx, limit)
+	return conn.analyzeStatements(limit)
 }
 
 // Vacuum runs a VACUUM on the database.
