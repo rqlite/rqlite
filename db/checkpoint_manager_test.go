@@ -656,9 +656,7 @@ func Test_CheckpointManager_Checkpoint_RolledBackFrames(t *testing.T) {
 	// is rolled back. The PRAGMA makes SQLite write the transaction's frames to
 	// the WAL before it commits, so the rollback leaves them in the WAL with no
 	// commit frame after them.
-	if _, err := db.writer.internalPragma("cache_size", "5"); err != nil {
-		t.Fatal(err)
-	}
+	mustSetWriterPragma(t, db, "cache_size", "5")
 	stmts := make([]*command.Statement, 0, 1001)
 	for i := range 1000 {
 		stmts = append(stmts, &command.Statement{Sql: fmt.Sprintf("INSERT INTO foo(name) VALUES('%0500d')", i)})
@@ -775,9 +773,7 @@ func Test_CheckpointManager_Checkpoint_RolledBackFrames_Resume(t *testing.T) {
 	// They begin at the resume slot, with no commit frame after them. The
 	// checkpoint must ignore them, carry no frames, and leave the resume slot
 	// where it was.
-	if _, err := db.writer.internalPragma("cache_size", "5"); err != nil {
-		t.Fatal(err)
-	}
+	mustSetWriterPragma(t, db, "cache_size", "5")
 	stmts := make([]*command.Statement, 0, 1001)
 	for i := range 1000 {
 		stmts = append(stmts, &command.Statement{Sql: fmt.Sprintf("INSERT INTO foo(name) VALUES('%0500d')", i)})

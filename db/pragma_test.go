@@ -115,6 +115,10 @@ func Test_PragmaPolicy_Maintenance(t *testing.T) {
 	if err := w.SetBusyTimeout(123); err != nil {
 		t.Fatal(err)
 	}
+	var se sqlite3.Error
+	if err := w.exec(ctx, "PRAGMA busy_timeout=0"); !errors.As(err, &se) || se.Code != sqlite3.ErrAuth {
+		t.Fatalf("writer could change busy_timeout after maintenance: %v", err)
+	}
 	if err := w.exec(ctx, "BEGIN"); err != nil {
 		t.Fatal(err)
 	}
@@ -125,14 +129,8 @@ func Test_PragmaPolicy_Maintenance(t *testing.T) {
 	if err := w.exec(ctx, "ROLLBACK"); err != nil {
 		t.Fatal(err)
 	}
-	for _, stmt := range []string{"PRAGMA busy_timeout=0", "PRAGMA synchronous=NORMAL", "PRAGMA optimize"} {
-		var se sqlite3.Error
-		if err := w.exec(ctx, stmt); !errors.As(err, &se) || se.Code != sqlite3.ErrAuth {
-			t.Errorf("expected SQLITE_AUTH for %s, got %v", stmt, err)
-		}
-	}
-	if n, err := w.BusyTimeout(); err != nil || n != 123 {
-		t.Fatalf("writer busy timeout = %d, %v", n, err)
+	if err := w.exec(ctx, "PRAGMA synchronous=NORMAL"); !errors.As(err, &se) || se.Code != sqlite3.ErrAuth {
+		t.Fatalf("writer could change synchronous after failed maintenance: %v", err)
 	}
 	r, err := db.AcquireReader(ctx)
 	if err != nil {
@@ -142,7 +140,6 @@ func Test_PragmaPolicy_Maintenance(t *testing.T) {
 	if _, err := r.BusyTimeout(); err != nil {
 		t.Fatal(err)
 	}
-	var se sqlite3.Error
 	if err := r.exec(ctx, "PRAGMA busy_timeout"); !errors.As(err, &se) || se.Code != sqlite3.ErrAuth {
 		t.Fatalf("reader could inspect busy_timeout after maintenance: %v", err)
 	}

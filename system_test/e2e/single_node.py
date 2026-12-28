@@ -39,6 +39,7 @@ class TestSingleNode(unittest.TestCase):
     self.assertNotIn('error', n.execute('PRAGMA user_version=7')['results'][0])
     for level in ['none', 'weak', 'linearizable', 'strong']:
       with self.subTest(level=level):
+        self.assertEqual(n.query('PRAGMA user_version=8', level=level)['results'][0]['error'], 'not authorized')
         self.assertEqual(n.query('PRAGMA user_version', level=level)['results'][0]['values'], [[7]])
         self.assertEqual(n.query('PRAGMA compile_options', level=level)['results'][0]['error'], 'not authorized')
     self.assertEqual(n.execute('PRAGMA cache_size=5')['results'][0]['error'], 'not authorized')

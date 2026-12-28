@@ -1,11 +1,6 @@
 package db
 
 import (
-	"context"
-	"database/sql/driver"
-	"errors"
-	"fmt"
-	"io"
 	"slices"
 
 	"github.com/rqlite/go-sqlite3"
@@ -116,8 +111,7 @@ var readerPragmas = sqlite3.PragmaPolicy{
 // policy that permits the requested PRAGMA, or nil if it is already allowed.
 // Virtual tables still need their usual permissions during integrity checks.
 // For example, FTS5 reads data_version.
-func (c *Conn) maintenancePolicy(name string, hasArg bool) *sqlite3.PragmaPolicy {
-	policy := *c.pragmaPolicy
+func maintenancePolicy(policy sqlite3.PragmaPolicy, name string, hasArg bool) *sqlite3.PragmaPolicy {
 	if i := slices.Index(policy.ReadOnly, name); i >= 0 {
 		if !hasArg {
 			return nil
@@ -132,65 +126,4 @@ func (c *Conn) maintenancePolicy(name string, hasArg bool) *sqlite3.PragmaPolicy
 		policy.ReadOnly = append(slices.Clip(policy.ReadOnly), name)
 	}
 	return &policy
-}
-
-// internalPragma runs one rqlite maintenance PRAGMA. Neither argument may
-// contain client SQL. The driver connection stays locked until the original
-// policy is restored. A failed restoration discards the connection.
-func (c *Conn) internalPragma(name, value string) ([]string, error) {
-	var result []string
-	err := c.conn.Raw(func(raw any) (retErr error) {
-		conn := raw.(*sqlite3.SQLiteConn)
-		if policy := c.maintenancePolicy(name, value != ""); policy != nil {
-			if err := conn.RegisterPragmaAuthorizer(*policy); err != nil {
-				return err
-			}
-			defer func() {
-				if err := conn.RegisterPragmaAuthorizer(*c.pragmaPolicy); err != nil {
-					retErr = errors.Join(retErr, fmt.Errorf("restore PRAGMA policy: %w", err), driver.ErrBadConn)
-				}
-			}()
-		}
-		result, retErr = runPragma(conn, name, value)
-		return retErr
-	})
-	return result, err
-}
-
-func (p *pool) internalPragma(name, value string) ([]string, error) {
-	conn, err := p.acquire(context.Background())
-	if err != nil {
-		return nil, err
-	}
-	defer conn.Close()
-	return conn.internalPragma(name, value)
-}
-
-// runPragma consumes and closes the result before the connection's policy changes.
-func runPragma(conn *sqlite3.SQLiteConn, name, value string) (result []string, retErr error) {
-	stmt := "PRAGMA " + name
-	if value != "" {
-		stmt += "=" + value
-	}
-	rows, err := conn.Query(stmt, nil)
-	if err != nil {
-		return nil, err
-	}
-	defer func() {
-		if err := rows.Close(); retErr == nil {
-			retErr = err
-		}
-	}()
-	row := make([]driver.Value, len(rows.Columns()))
-	for {
-		if err := rows.Next(row); err == io.EOF {
-			return result, nil
-		} else if err != nil {
-			return nil, err
-		}
-		if len(row) != 1 {
-			return nil, fmt.Errorf("PRAGMA %s returned %d columns, want 1", name, len(row))
-		}
-		result = append(result, fmt.Sprint(row[0]))
-	}
 }

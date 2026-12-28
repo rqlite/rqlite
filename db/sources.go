@@ -21,10 +21,9 @@ var clockVFSSeq atomic.Uint64
 // pool built from one connector, so every connection it hands out was
 // opened the same way.
 type pool struct {
-	pragmaPolicy *sqlite3.PragmaPolicy
-	sqlDB        *sql.DB
-	dsn          string
-	logger       *log.Logger
+	sqlDB  *sql.DB
+	dsn    string
+	logger *log.Logger
 
 	// clock is the clock the connections were opened with, which is what
 	// lets the time SQLite sees as the current time be set on them. It is
@@ -35,17 +34,26 @@ type pool struct {
 	// functions which can be seeded.
 	seededRandom bool
 
+	// pragmaPolicy is shared by connections from the same pool.
+	// Each new connection installs it before serving client SQL.
+	pragmaPolicy *sqlite3.PragmaPolicy
+
 	mu        sync.Mutex
 	borrowers int // Includes acquisitions which are still waiting for a connection.
 	closed    bool
 	closeErr  error
 }
 
-func newPool(cfg *ConnConfig, dsn string, logger *log.Logger, policy *sqlite3.PragmaPolicy) pool {
+// newPool takes ownership of clock, if supplied, and unregisters it once
+// the pool has closed and all borrowed connections have been returned.
+func newPool(cfg *ConnConfig, dsn string, logger *log.Logger, clock *sqlite3.ClockVFS, policy *sqlite3.PragmaPolicy) pool {
+	sqlDB := sql.OpenDB(cfg.connector(dsn, *policy))
+	sqlDB.SetConnMaxLifetime(0)
 	return pool{
-		sqlDB:        sql.OpenDB(cfg.connector(dsn, *policy)),
+		sqlDB:        sqlDB,
 		dsn:          dsn,
 		logger:       logger,
+		clock:        clock,
 		seededRandom: cfg.SeededRandom,
 		pragmaPolicy: policy,
 	}
@@ -129,6 +137,16 @@ func (p *pool) busyTimeout() (int, error) {
 	return conn.BusyTimeout()
 }
 
+// internalPragma borrows a connection for one maintenance PRAGMA.
+func (p *pool) internalPragma(name, value string) ([]string, error) {
+	conn, err := p.acquire(context.Background())
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+	return conn.internalPragma(name, value)
+}
+
 // pragmas reads the named pragmas on one connection from the pool.
 func (p *pool) pragmas(names []string) (map[string]string, error) {
 	conn, err := p.acquire(context.Background())
@@ -171,9 +189,7 @@ func openWriter(cfg *ConnConfig, path string, wal bool, logger *log.Logger) (ret
 		return nil, fmt.Errorf("failed to register clock VFS: %s", err.Error())
 	}
 	dsn := MakeDSN(path, clock.Name(), ModeReadWrite, cfg.ForeignKeys, wal)
-	w := &writer{newPool(cfg, dsn, logger, &writerPragmas)}
-	w.clock = clock
-	w.sqlDB.SetConnMaxLifetime(0)
+	w := &writer{newPool(cfg, dsn, logger, clock, &writerPragmas)}
 	w.sqlDB.SetMaxOpenConns(1) // Serialize writes on a single connection.
 	defer func() {
 		if retErr != nil {
@@ -228,9 +244,8 @@ type readerPool struct {
 // connection is made until one is acquired.
 func openReaderPool(cfg *ConnConfig, path string, wal bool, logger *log.Logger) *readerPool {
 	dsn := MakeDSN(path, NoVFS, ModeReadOnly, cfg.ForeignKeys, wal)
-	p := &readerPool{newPool(cfg, dsn, logger, &readerPragmas)}
+	p := &readerPool{newPool(cfg, dsn, logger, nil, &readerPragmas)}
 	p.sqlDB.SetConnMaxIdleTime(30 * time.Second)
-	p.sqlDB.SetConnMaxLifetime(0)
 	return p
 }
 

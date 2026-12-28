@@ -3,6 +3,7 @@ package db
 import (
 	"context"
 	"database/sql"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"io"
@@ -27,9 +28,8 @@ var ErrInvalidRandomSeed = errors.New("invalid random seed")
 // Whether a connection can write is fixed when it is opened. Close returns
 // the connection to the pool it was borrowed from.
 type Conn struct {
-	pragmaPolicy *sqlite3.PragmaPolicy
-	conn         *sql.Conn
-	logger       *log.Logger
+	conn   *sql.Conn
+	logger *log.Logger
 
 	// clock sets the time SQLite sees as the current time on this
 	// connection. It is nil if that time cannot be set, which is the case
@@ -40,6 +40,10 @@ type Conn struct {
 	// connection can be fixed by a seed. It is false for every read-only
 	// connection.
 	seededRandom bool
+
+	// pragmaPolicy is shared by connections from the same pool.
+	// Maintenance restores it before releasing the driver connection.
+	pragmaPolicy *sqlite3.PragmaPolicy
 
 	release   func() error
 	closeOnce sync.Once
@@ -898,6 +902,58 @@ func (c *Conn) exec(ctx context.Context, query string) error {
 	return err
 }
 
+// internalPragma runs one rqlite maintenance PRAGMA. Neither argument may
+// contain client SQL. The driver connection stays locked until the original
+// policy is restored. A failed restoration discards the connection.
+func (c *Conn) internalPragma(name, value string) ([]string, error) {
+	// runPragma consumes and closes all rows while the caller holds the
+	// driver connection. An empty value selects the argument-free form.
+	runPragma := func(conn *sqlite3.SQLiteConn, name, value string) (result []string, retErr error) {
+		stmt := "PRAGMA " + name
+		if value != "" {
+			stmt += "=" + value
+		}
+		rows, err := conn.Query(stmt, nil)
+		if err != nil {
+			return nil, err
+		}
+		defer func() {
+			if err := rows.Close(); retErr == nil {
+				retErr = err
+			}
+		}()
+		row := make([]driver.Value, len(rows.Columns()))
+		for {
+			if err := rows.Next(row); err == io.EOF {
+				return result, nil
+			} else if err != nil {
+				return nil, err
+			}
+			if len(row) != 1 {
+				return nil, fmt.Errorf("PRAGMA %s returned %d columns, want 1", name, len(row))
+			}
+			result = append(result, fmt.Sprint(row[0]))
+		}
+	}
+	var result []string
+	err := c.conn.Raw(func(raw any) (retErr error) {
+		conn := raw.(*sqlite3.SQLiteConn)
+		if policy := maintenancePolicy(*c.pragmaPolicy, name, value != ""); policy != nil {
+			if err := conn.RegisterPragmaAuthorizer(*policy); err != nil {
+				return err
+			}
+			defer func() {
+				if err := conn.RegisterPragmaAuthorizer(*c.pragmaPolicy); err != nil {
+					retErr = errors.Join(retErr, fmt.Errorf("restore PRAGMA policy: %w", err), driver.ErrBadConn)
+				}
+			}()
+		}
+		result, retErr = runPragma(conn, name, value)
+		return retErr
+	})
+	return result, err
+}
+
 // Only accept a single ANALYZE of a quoted table in the main database.
 // SQLite doubles embedded double quotes in the table name.
 var analyzeStatementRE = regexp.MustCompile(`^ANALYZE "main"\."(?:[^"\x00]|"")*"$`)
@@ -980,8 +1036,8 @@ func (c *Conn) SynchronousMode() (SynchronousMode, error) {
 
 // SetSynchronousMode sets the synchronous mode of the connection.
 func (c *Conn) SetSynchronousMode(mode SynchronousMode) error {
-	if _, err := c.internalPragma("synchronous", mode.String()); err != nil {
-		return fmt.Errorf("failed to set synchronous mode to %s: %w", mode, err)
+	if _, err := c.internalPragma("synchronous", fmt.Sprintf("%s", mode)); err != nil {
+		return fmt.Errorf("failed to set synchronous mode to %s: %s", mode, err.Error())
 	}
 	return nil
 }

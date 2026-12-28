@@ -44,6 +44,15 @@ func mustCreateOnDiskDatabaseWALFK(t testing.TB) (*DB, string) {
 	return db, f
 }
 
+// mustSetWriterPragma configures the writer for a test independently of
+// which PRAGMAs client SQL is allowed to set.
+func mustSetWriterPragma(t testing.TB, db *DB, name, value string) {
+	t.Helper()
+	if _, err := db.writer.internalPragma(name, value); err != nil {
+		t.Fatalf("setting PRAGMA %s=%s: %v", name, value, err)
+	}
+}
+
 // mustExecute executes a statement, and panics on failure. Used for statements
 // that should never fail, even taking into account test setup.
 func mustExecute(db *DB, stmt string) {
