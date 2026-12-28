@@ -598,13 +598,14 @@ func ReplayWAL(path string, wals []string, deleteMode bool) error {
 //
 // The returned object does not have the Transaction flag set.
 func DumpTablesReq(tables ...string) *command.Request {
+	// sqlite_master labels virtual tables and their shadow tables alike.
+	// table_list distinguishes them so the dump can recreate each only once.
+	const query = `SELECT o.name, t.type, o.sql FROM sqlite_master AS o
+		JOIN pragma_table_list() AS t ON t.schema='main' AND t.name=o.name
+		WHERE o.sql NOT NULL AND o.type='table'`
 	if len(tables) == 0 {
 		return &command.Request{
-			Statements: []*command.Statement{
-				{
-					Sql: `SELECT "name", "type", "sql" FROM sqlite_master WHERE "sql" NOT NULL AND type='table' ORDER BY name`,
-				},
-			},
+			Statements: []*command.Statement{{Sql: query + " ORDER BY o.name"}},
 		}
 	}
 
@@ -628,11 +629,11 @@ func DumpTablesReq(tables ...string) *command.Request {
 	}
 
 	var sb strings.Builder
-	sb.WriteString(`SELECT "name", "type", "sql" FROM sqlite_master AS o WHERE "sql" NOT NULL AND type='table' AND (name COLLATE NOCASE IN (`)
+	sb.WriteString(query + ` AND (o.name COLLATE NOCASE IN (`)
 	sb.WriteString(names.String())
 	sb.WriteString(`) OR EXISTS (SELECT 1 FROM sqlite_master AS v WHERE v.name COLLATE NOCASE IN (`)
 	sb.WriteString(names.String())
-	sb.WriteString(`) AND v.sql LIKE 'CREATE VIRTUAL TABLE%' AND substr(o.name, 1, length(v.name)+1) = v.name || '_')) ORDER BY name`)
+	sb.WriteString(`) AND v.sql LIKE 'CREATE VIRTUAL TABLE%' AND substr(o.name, 1, length(v.name)+1) = v.name || '_')) ORDER BY o.name`)
 
 	parameters := make([]*command.Parameter, len(tables))
 	for i, table := range tables {
