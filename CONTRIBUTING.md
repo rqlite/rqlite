@@ -22,7 +22,7 @@ The value of PRs has decreased significantly. Producing code is now cheap, and P
 - A bug report with a clear reproduction scenario, ideally a unit test filed as a PR that then fails in CI.
 - A bug report from the field. Issues with an actual production use cases are very valuable because it shows you're really using the system.
 
-Specifications are the new thing of value. Providing a PR is often of little value. Anyone can produce a PR now.
+Specifications are the new thing of value. **Providing a PR is often of little value. Anyone can produce a PR now**.
 
 ### Judgement still required
 Simply pointing an Agent at a feature request or bug report, and having it generate a PR, is unlikely to be an effective working style. Why? For two reasons:
