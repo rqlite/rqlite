@@ -141,7 +141,7 @@ func (c *channelPool) Len() int {
 func (c *channelPool) Stats() (map[string]any, error) {
 	conns, _ := c.getConnsAndFactory()
 	return map[string]any{
-		"idle":                 int(c.nIdle.Load()),
+		"idle":                 c.nIdle.Load(),
 		"open_connections":     c.nOpenConns.Load(),
 		"max_open_connections": cap(conns),
 		"stale_discarded":      c.nStale.Load(),
