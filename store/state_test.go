@@ -724,3 +724,81 @@ func Test_SingleNodeRecoverNetworkChangeSnapshot(t *testing.T) {
 		t.Fatalf("Peers info does not exist at %s", peersInfo)
 	}
 }
+
+// Test_SingleNodeRecoverTwice tests that a node can be recovered from
+// raft/peers.json more than once. The first recovery used to leave the
+// recovery database WAL and SHM files behind, which made the next recovery
+// fail when the latest snapshot had WAL files of its own.
+func Test_SingleNodeRecoverTwice(t *testing.T) {
+	s, ln := mustNewStore(t)
+	defer ln.Close()
+	if err := s.Open(); err != nil {
+		t.Fatalf("failed to open single-node store: %s", err.Error())
+	}
+	if err := s.Bootstrap(NewServer(s.ID(), s.Addr(), true)); err != nil {
+		t.Fatalf("failed to bootstrap single-node store: %s", err.Error())
+	}
+	if _, err := s.WaitForLeader(10 * time.Second); err != nil {
+		t.Fatalf("Error waiting for leader: %s", err.Error())
+	}
+
+	er := executeRequestFromStrings([]string{
+		`CREATE TABLE foo (id INTEGER NOT NULL PRIMARY KEY)`,
+		`INSERT INTO foo(id) VALUES(1)`,
+	}, false, false)
+	if _, _, err := s.Execute(context.Background(), er); err != nil {
+		t.Fatalf("failed to execute on single node: %s", err.Error())
+	}
+	if err := s.Snapshot(0); err != nil {
+		t.Fatalf("failed to snapshot single-node store: %s", err.Error())
+	}
+
+	queryCount := func(s *Store, exp string) {
+		t.Helper()
+		qr := queryRequestFromString("SELECT COUNT(*) FROM foo", false, false, false)
+		qr.Level = proto.ConsistencyLevel_STRONG
+		r, _, _, err := s.Query(context.Background(), qr)
+		if err != nil {
+			t.Fatalf("failed to query single node: %s", err.Error())
+		}
+		if got := asJSON(r[0].Values); exp != got {
+			t.Fatalf("unexpected results for query\nexp: %s\ngot: %s", exp, got)
+		}
+	}
+
+	id, path := s.ID(), s.Path()
+	if err := s.Close(true); err != nil {
+		t.Fatalf("failed to close single-node store: %s", err.Error())
+	}
+
+	for i := 1; i <= 2; i++ {
+		sR, lnR := mustNewStoreAtPathsLn(id, path, false)
+		peers := fmt.Sprintf(`[{"id": "%s","address": "%s"}]`, id, lnR.Addr().String())
+		mustWriteFile(filepath.Join(path, "raft/peers.json"), peers)
+		if err := sR.Open(); err != nil {
+			lnR.Close()
+			t.Fatalf("failed to open recovered store on recovery %d: %s", i, err.Error())
+		}
+		if _, err := sR.WaitForLeader(10 * time.Second); err != nil {
+			t.Fatalf("Error waiting for leader on recovery %d: %s", i, err.Error())
+		}
+		queryCount(sR, fmt.Sprintf(`[[%d]]`, i))
+
+		// A write between recoveries, as in the reported scenario.
+		er := executeRequestFromStrings([]string{`INSERT INTO foo(id) VALUES(2)`}, false, false)
+		if _, _, err := sR.Execute(context.Background(), er); err != nil {
+			t.Fatalf("failed to execute after recovery %d: %s", i, err.Error())
+		}
+		if err := sR.Close(true); err != nil {
+			t.Fatalf("failed to close recovered store %d: %s", i, err.Error())
+		}
+		lnR.Close()
+
+	}
+	for _, suffix := range []string{"-wal", "-shm"} {
+		p := filepath.Join(path, "recovery.db"+suffix)
+		if fsutil.PathExists(p) {
+			t.Fatalf("recovery left %s behind", p)
+		}
+	}
+}

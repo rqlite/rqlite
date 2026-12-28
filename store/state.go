@@ -219,9 +219,12 @@ func RecoverNode(dataDir string, dbConf *DBConfig, logger *log.Logger, logs raft
 		return err
 	}
 
-	// Get a path to a temporary file to use for a temporary database.
+	// Get a path to a temporary file to use for a temporary database. The
+	// database is opened in WAL mode, so its WAL and SHM files must be
+	// removed too. A leftover WAL makes the next recovery fail when
+	// restoring a snapshot that carries WAL files of its own.
 	tmpDBPath := filepath.Join(dataDir, "recovery.db")
-	defer fsutil.Remove(tmpDBPath)
+	defer sql.RemoveFiles(tmpDBPath)
 
 	// Attempt to restore any latest snapshot.
 	var (
