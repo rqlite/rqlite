@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"expvar"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -144,6 +145,82 @@ func Test_SingleNodeSnapshot(t *testing.T) {
 	}
 	if exp, got := `[[1,"fiona"]]`, asJSON(r[0].Values); exp != got {
 		t.Fatalf("unexpected results for query\nexp: %s\ngot: %s", exp, got)
+	}
+}
+
+// Test_SingleNodeSnapshot_Timings verifies that snapshot totals include their
+// component stages. A skipped attempt preserves the timings and a full snapshot
+// clears the stages specific to incremental snapshots.
+func Test_SingleNodeSnapshot_Timings(t *testing.T) {
+	s, ln := mustNewStore(t)
+	defer ln.Close()
+	if err := s.Open(); err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close(true)
+	if err := s.Bootstrap(NewServer(s.ID(), s.Addr(), true)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.WaitForLeader(10 * time.Second); err != nil {
+		t.Fatal(err)
+	}
+	mustSnapshot := func(stmt string) {
+		t.Helper()
+		mustExecute(t, s, []string{stmt})
+		if err := s.Snapshot(0); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ms := func(stage string) float64 {
+		t.Helper()
+		v, ok := expvar.Get("store").(*expvar.Map).Get("snapshot_" + stage + "_duration_ms").(*expvar.Float)
+		if !ok {
+			t.Fatalf("missing snapshot duration for %s", stage)
+		}
+		return v.Value()
+	}
+	mustSnapshot("CREATE TABLE foo (id INTEGER PRIMARY KEY)")
+	mustSnapshot("INSERT INTO foo VALUES (1)")
+
+	// Component times are rounded down to microseconds. The total includes
+	// all of them even when a short component rounds to zero.
+	for total, parts := range map[string][]string{
+		"fsm":         {"setup", "due_next", "wal_check", "baseline", "wal_stage", "checkpoint", "cleanup"},
+		"setup":       {"sync_full", "db_check"},
+		"cleanup":     {"db_mtime", "sync_off"},
+		"baseline":    {"raft_dir_sync"},
+		"checkpoint":  {"wal_compact", "truncate"},
+		"truncate":    {"sqlite_checkpoint"},
+		"wal_compact": {"wal_scan", "wal_write", "wal_flush"},
+		"wal_close":   {"wal_sidecar", "wal_file_sync", "wal_file_close", "wal_dir_sync"},
+		"wal_sidecar": {"wal_sidecar_sync"},
+	} {
+		var sum float64
+		for _, part := range parts {
+			sum += ms(part)
+		}
+		if got := ms(total); got <= 0 || got+0.000001 < sum {
+			t.Errorf("%s took %g ms, components took %g ms", total, got, sum)
+		}
+	}
+	compact := ms("wal_compact")
+	if _, err := s.fsmSnapshot(); err != ErrNoWALToSnapshot {
+		t.Fatalf("expected no WAL after truncation, got %v", err)
+	}
+	if ms("wal_compact") != compact {
+		t.Fatal("skipped snapshot replaced the last successful compaction time")
+	}
+	if err := s.snapshotStore.SetDueNext(snapshot.Full); err != nil {
+		t.Fatal(err)
+	}
+	mustSnapshot("INSERT INTO foo VALUES (2)")
+	for _, stage := range []string{
+		"wal_check", "wal_stage", "wal_compact", "wal_scan", "wal_write", "wal_flush", "wal_close",
+		"wal_sidecar", "wal_sidecar_sync", "wal_file_sync", "wal_file_close", "wal_dir_sync",
+	} {
+		if got := ms(stage); got != 0 {
+			t.Errorf("full snapshot retained %s duration of %g ms", stage, got)
+		}
 	}
 }
 
@@ -707,6 +784,11 @@ func Test_SingleNodeSnapshot_FSMFailures(t *testing.T) {
 		t.Fatalf("unexpected number of staged WALs\nexp: %d\ngot: %d", exp, got)
 	}
 
+	// Creation leaves the writer open. Its checksum is written on close.
+	if _, err := os.Stat(wals[0] + ".crc32"); !os.IsNotExist(err) {
+		t.Fatalf("expected no WAL sidecar before persistence, got %v", err)
+	}
+
 	// Do nothing with the Snapshot, just release it, Store should keep the
 	// Staged WALs intact for packaging with the *next* snapshot.
 	f.Release()
@@ -738,6 +820,11 @@ func Test_SingleNodeSnapshot_FSMFailures(t *testing.T) {
 	sink := &mockSnapshotSink{snapFile, fmt.Errorf("mock write error"), nil}
 	if err := f.Persist(sink); err == nil {
 		t.Fatalf("expected error when persisting snapshot to disk, got nil")
+	}
+
+	// Both the skipped snapshot and the failed write must leave valid WALs.
+	if err := snapshot.NewStagingDir(s.walStagingDir).Validate(); err != nil {
+		t.Fatalf("invalid staged WALs after persistence failed: %v", err)
 	}
 
 	// Release it, check that we have the right number of WALs staged.

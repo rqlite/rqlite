@@ -203,7 +203,7 @@ var (
 	numVerifyLeaderFailed       = stats.Counter("num_verify_leader_failed", metrics.Count, "Raft leadership verification attempts that failed.")
 	verifyLeaderDuration        = stats.Duration("verify_leader_duration", time.Millisecond, "Duration of the most recent successful Raft leadership verification.")
 	fsmApplyDuration            = stats.Duration("fsm_apply_duration_us", time.Microsecond, "Time spent applying the most recent log entry in the rqlite FSM.")
-	snapshotCreateDuration      = stats.Duration("snapshot_create_duration", time.Millisecond, "Duration of the most recent successful FSM snapshot creation.")
+	snapshotCreateDuration      = stats.Duration("snapshot_create_duration", time.Millisecond, "Time selecting and preparing the snapshot, excluding subscriber sync, setup, cleanup and persistence.")
 	snapshotSyncDuration        = stats.Duration("snapshot_sync_duration", time.Millisecond, "Time spent synchronizing before the most recently timed FSM snapshot.")
 	numSnapshotPersists         = stats.Counter("num_snapshot_persists", metrics.Count, "FSM snapshots successfully persisted to their sink.")
 	numSnapshotPersistsFailed   = stats.Counter("num_snapshot_persists_failed", metrics.Count, "FSM snapshot persistence attempts that failed.")
@@ -589,7 +589,7 @@ func (s *Store) Open() (retErr error) {
 			if removeDBFiles {
 				numRestoresStart.Add(1)
 				s.numSnapshotsStart.Add(1)
-				if err := s.discardSnapshotBaseline(); err != nil {
+				if _, err := s.discardSnapshotBaseline(); err != nil {
 					s.logger.Printf("warning: %s", err)
 				}
 			}
@@ -733,7 +733,7 @@ func (s *Store) Open() (retErr error) {
 		}
 
 		// Recovering a node invalidates any existing SQLite file.
-		if err := s.discardSnapshotBaseline(); err != nil {
+		if _, err := s.discardSnapshotBaseline(); err != nil {
 			return fmt.Errorf("failed to discard snapshot baseline during RecoverNode: %w", err)
 		}
 		if err = RecoverNode(s.raftDir, s.dbConf, s.logger, s.raftLog,
@@ -2642,11 +2642,22 @@ func (s *Store) fsmSnapshot() (fSnap raft.FSMSnapshot, retErr error) {
 		return nil, ErrNotOpen
 	}
 
+	var timings snapshotTimings
+	var cleanupStart time.Time
 	syncStartTime := time.Now()
+	// Run after the other deferred calls so the total includes the time
+	// spent restoring SQLite settings before Raft can resume applies.
+	defer func() {
+		if retErr == nil {
+			end := time.Now()
+			timings.record(end.Sub(syncStartTime), end.Sub(cleanupStart))
+		}
+	}()
 	if _, _, _, err := s.snapshotSync.Sync(time.Second); err != nil {
 		return nil, err
 	}
-	snapshotSyncDuration.Since(syncStartTime)
+	setupStart := time.Now()
+	snapshotSyncDuration.Set(setupStart.Sub(syncStartTime))
 
 	if err := s.snapshotCAS.Begin("snapshot"); err != nil {
 		return nil, err
@@ -2658,13 +2669,17 @@ func (s *Store) fsmSnapshot() (fSnap raft.FSMSnapshot, retErr error) {
 	// always consistent once a snapshot has been taken successfully. However,
 	// we don't want to leave the database in FULL synchronous mode permanently,
 	// as write performance will suffer, so be sure to turn off again after the snapshot.
+	fullStart := time.Now()
 	if err := s.db.SetSynchronousMode(sql.SynchronousFull); err != nil {
 		return nil, fmt.Errorf("failed to set synchronous mode to FULL for snapshot: %w", err)
 	}
+	timings.syncFull = time.Since(fullStart)
 	defer func() {
+		offStart := time.Now()
 		if err := s.db.SetSynchronousMode(sql.SynchronousOff); err != nil {
 			s.logger.Fatalf("failed to set synchronous mode to OFF after snapshot: %s", err.Error())
 		}
+		timings.syncOff = time.Since(offStart)
 	}()
 
 	// A database file modified outside the control of the Store can only be
@@ -2674,6 +2689,7 @@ func (s *Store) fsmSnapshot() (fSnap raft.FSMSnapshot, retErr error) {
 	// this until a snapshot is actually stored. This must happen here because the
 	// modification can only be detected once: this function records the file's
 	// latest modified time on the way out, whether it succeeds or not.
+	checkStart := time.Now()
 	if s.dbModified() {
 		if err := s.snapshotStore.SetDueNext(snapshot.Full); err != nil {
 			return nil, err
@@ -2681,10 +2697,13 @@ func (s *Store) fsmSnapshot() (fSnap raft.FSMSnapshot, retErr error) {
 	}
 
 	startT := time.Now()
+	timings.dbCheck = startT.Sub(checkStart)
+	timings.setup = startT.Sub(setupStart)
 	defer func() {
 		if retErr != nil && retErr != ErrNoWALToSnapshot {
 			numSnapshotsFailed.Add(1)
 		}
+		modTimeStart := time.Now()
 		lt, err := s.db.DBLastModified()
 		if err != nil {
 			s.logger.Printf("failed to get last modified time: %s", err)
@@ -2692,24 +2711,20 @@ func (s *Store) fsmSnapshot() (fSnap raft.FSMSnapshot, retErr error) {
 		} else {
 			s.dbModifiedTime.Store(lt)
 		}
+		timings.modTime = time.Since(modTimeStart)
 	}()
 
 	dueNext, err := s.snapshotStore.DueNext()
 	if err != nil {
 		return nil, err
 	}
+	timings.dueNext = time.Since(startT)
 	defer func() {
 		s.numSnapshots.Add(1)
 	}()
 
 	var fsmSnapshot raft.FSMSnapshot
-	finalizer := func(sink raft.SnapshotSink) error {
-		index, term, err := snapshot.SinkIndexTerm(sink)
-		if err != nil {
-			return err
-		}
-		return s.createSnapshotFingerprint(index, term)
-	}
+	var closeWAL func() error
 	if dueNext.IsFull() {
 		// We need to start the snapshotting process over again, starting with a full copy of the SQLite
 		// database. This happens when a node is snapshotting for the very first time, or in certain
@@ -2723,15 +2738,23 @@ func (s *Store) fsmSnapshot() (fSnap raft.FSMSnapshot, retErr error) {
 		// in terms of earlier snapshots can be allowed to outlive it. In particular any
 		// WAL left staged by an earlier failed incremental snapshot must never be
 		// packaged on top of it.
-		if err := s.discardSnapshotBaseline(); err != nil {
+		baselineStart := time.Now()
+		timings.raftDirSync, err = s.discardSnapshotBaseline()
+		if err != nil {
 			return nil, err
 		}
-		if meta, _, err := s.checkpointer.Checkpoint(nil, truncateTimeout); err != nil {
+		checkpointStart := time.Now()
+		timings.baseline = checkpointStart.Sub(baselineStart)
+		meta, _, err := s.checkpointer.Checkpoint(nil, truncateTimeout)
+		if err != nil {
 			return nil, fmt.Errorf("checkpoint failed during full snapshot: %w", err)
 		} else if !meta.Success() {
 			s.numFullSnapshotsMetaFail.Add(1)
 			return nil, fmt.Errorf("checkpoint did not succeed during full snapshot")
 		}
+		streamStart := time.Now()
+		timings.checkpoint = streamStart.Sub(checkpointStart)
+		timings.db = *meta
 		streamer, err := snapshot.NewSnapshotStreamer(s.db.Path())
 		if err != nil {
 			return nil, err
@@ -2740,9 +2763,11 @@ func (s *Store) fsmSnapshot() (fSnap raft.FSMSnapshot, retErr error) {
 			return nil, err
 		}
 		fsmSnapshot = snapshot.NewStateReader(streamer)
+		timings.stream = time.Since(streamStart)
 		numSnapshotsFull.Add(1)
 		s.numFullSnapshots++
 	} else {
+		walStart := time.Now()
 		if !fsutil.PathExistsWithData(s.walPath) {
 			// No WAL data available. This can happen when the Raft log contains only
 			// entries that don't modify the database (e.g. cluster membership changes).
@@ -2754,9 +2779,14 @@ func (s *Store) fsmSnapshot() (fSnap raft.FSMSnapshot, retErr error) {
 		// is the only bulletproof way to ensure the system recovers from a prior Raft
 		// snapshot if the system crashes while snapshotting. See https://github.com/rqlite/rqlite/issues/3205
 		// for an example of why this is required.
-		if err := s.removeSnapshotFingerprint(); err != nil {
+		baselineStart := time.Now()
+		timings.walCheck = baselineStart.Sub(walStart)
+		timings.raftDirSync, err = s.removeSnapshotFingerprint()
+		if err != nil {
 			return nil, err
 		}
+		stageStart := time.Now()
+		timings.baseline = stageStart.Sub(baselineStart)
 
 		// Write the compacted WAL to the WAL staging directory. The Snapshotting process
 		// will atomically move this entire directory. If it fails to do so, then this WAL
@@ -2774,53 +2804,74 @@ func (s *Store) fsmSnapshot() (fSnap raft.FSMSnapshot, retErr error) {
 		if err != nil {
 			return nil, err
 		}
-		defer walWriter.Cancel() // Noop if already closed, but ensures cleanup on error paths.
 
 		// Write a compacted copy of the WAL to walWriter then checkpoint the SQLite file.
-		if meta, _, err := s.checkpointer.Checkpoint(walWriter, truncateTimeout); err != nil {
+		checkpointStart := time.Now()
+		timings.stage = checkpointStart.Sub(stageStart)
+		meta, _, err := s.checkpointer.Checkpoint(walWriter, truncateTimeout)
+		if err != nil {
+			walWriter.Cancel()
 			var re sql.RetryableError
 			if errors.As(err, &re) && !re.Retryable() {
 				// A non-retryable error at this point means the underlying system is in a state
 				// that further incremental snapshots won't handle. We could revert to full but
 				// a non-retryable error shouldn't actually happen. Something bad has gone wrong.
-				walWriter.Cancel()
 				s.logger.Fatalf("failed to checkpoint and truncate database for incremental snapshot: %s (meta: %s)",
 					err.Error(), meta)
 			}
 			s.numIncSnapshotsRetryable.Add(1)
 			return nil, err
 		}
+		timings.checkpoint = time.Since(checkpointStart)
+		timings.db = *meta
 		s.numIncSnapshots.Add(1)
 
-		// Now that the database has been truncated successfully, the WAL file in the Staging directory
-		// should be marked valid. If we crash here, on restart we delete the Staging directory, but since
-		// the Snapshot didn't get to complete, the database fingerprint will not be recreated, so on
-		// restart the database will be replaced by that in the Snapshot. But by marking the WAL file
-		// as valid, if the snapshotting process errors later (Persist fails for example), we can
-		// continue to use the compacted WAL file in the Staging directory for the next snapshot attempt,
-		// which will be faster than performing a full snapshot. All this means that we avoid breaking the
-		// series of incremental snapshots. The next Snapshot will comprise two WAL files in that case.
-		if err := walWriter.Close(); err != nil {
-			// Failing to close the staged WAL would break the chain of incrementals. Fall back to full.
-			if err := s.snapshotStore.SetDueNext(snapshot.Full); err != nil {
-				s.logger.Fatalf("failed to set full needed after WAL writer close failure: %s", err)
+		// Keep the writer open until Raft persists or releases the snapshot.
+		// The sidecar and WAL syncs can run after applies resume.
+		closeWAL = func() error {
+			start := time.Now()
+			if err := walWriter.Close(); err != nil {
+				walWriter.Cancel()
+				// A missing WAL breaks the chain of incremental snapshots.
+				if err := s.snapshotStore.SetDueNext(snapshot.Full); err != nil {
+					s.logger.Fatalf("failed to set full needed after WAL writer close failure: %s", err)
+				}
+				return err
 			}
-			return nil, err
+			recordWALClose(time.Since(start), walWriter.CloseTimings())
+			return nil
 		}
+	}
 
-		// When it comes to incremental snapshotting of WAL files, we pass the WAL directory path to the
-		// Snapshot Store indirectly via the header. The Snapshotting system knows to check for this. It
-		// will atomically move the directory into the snapshot directory and process the WAL files.
-		streamer, err := snapshot.NewSnapshotPathStreamer(sd.Path())
-		if err != nil {
-			return nil, err
+	finalizer := func(sink raft.SnapshotSink) error {
+		if closeWAL != nil {
+			if err := closeWAL(); err != nil {
+				return err
+			}
+			// Only hand off a complete WAL. The sink uses the path in the
+			// header to move the staging directory when the sink closes.
+			start := time.Now()
+			streamer, err := snapshot.NewSnapshotPathStreamer(s.walStagingDir)
+			if err != nil {
+				return err
+			}
+			reader := snapshot.NewStateReader(streamer)
+			snapshotStreamTime(time.Since(start))
+			numSnapshotsIncremental.Add(1)
+			if err := reader.Persist(sink); err != nil {
+				return err
+			}
 		}
-		fsmSnapshot = snapshot.NewStateReader(streamer)
-		numSnapshotsIncremental.Add(1)
+		index, term, err := snapshot.SinkIndexTerm(sink)
+		if err != nil {
+			return err
+		}
+		return s.createSnapshotFingerprint(index, term)
 	}
 
 	numSnapshots.Add(1)
-	dur := time.Since(startT)
+	cleanupStart = time.Now()
+	dur := cleanupStart.Sub(startT)
 	snapshotCreateDuration.Set(dur)
 	fs := FSMSnapshot{
 		Type:        dueNext,
@@ -2829,9 +2880,12 @@ func (s *Store) fsmSnapshot() (fSnap raft.FSMSnapshot, retErr error) {
 		OnRelease: func(invoked, succeeded bool) {
 			if !invoked {
 				s.logger.Printf("persisting %s snapshot was not invoked on node ID %s", dueNext, s.raftID)
-				// The WAL staging directory, if it has anything, will not have changed, so the WAL files
-				// will be ready for packaging with the next snapshot. This means we can avoid performing
-				// a full snapshot.
+				// Keep the WAL available for the next incremental snapshot.
+				if closeWAL != nil {
+					if err := closeWAL(); err != nil {
+						s.logger.Printf("failed to close unpersisted WAL: %s", err)
+					}
+				}
 			} else if !succeeded {
 				s.logger.Printf("persisting %s snapshot did not succeed on node ID %s", dueNext, s.raftID)
 				// In this situation the snapshot was processed, but the processing did not succeed.
@@ -2908,7 +2962,7 @@ func (s *Store) fsmRestore(rc io.ReadCloser) (retErr error) {
 	// fast-restart with it. Any WAL left staged by an earlier failed incremental
 	// snapshot was made from that file too, and must never be packaged on top
 	// of the database being installed.
-	if err := s.discardSnapshotBaseline(); err != nil {
+	if _, err := s.discardSnapshotBaseline(); err != nil {
 		return err
 	}
 
@@ -3262,19 +3316,18 @@ func (s *Store) selfLeaderChange(leader bool) {
 	}
 }
 
-// discardSnapshotBaseline removes everything on disk which describes the SQLite
-// database in terms of the snapshots in the Snapshot Store: the clean-snapshot
-// marker file, and any WAL files staged for the next incremental snapshot. It
-// must be called before a new full image of the database becomes the baseline,
-// whether that image is captured by a full snapshot or installed by a restore.
-func (s *Store) discardSnapshotBaseline() error {
-	if err := s.removeSnapshotFingerprint(); err != nil {
-		return err
+// discardSnapshotBaseline removes the clean snapshot fingerprint and
+// staged WALs before a full snapshot or restore replaces the baseline.
+// It returns the time spent syncing the Raft directory.
+func (s *Store) discardSnapshotBaseline() (time.Duration, error) {
+	syncTime, err := s.removeSnapshotFingerprint()
+	if err != nil {
+		return 0, err
 	}
 	if err := fsutil.RemoveAll(s.walStagingDir); err != nil {
-		return fmt.Errorf("failed to remove WAL staging directory: %w", err)
+		return 0, fmt.Errorf("failed to remove WAL staging directory: %w", err)
 	}
-	return nil
+	return syncTime, nil
 }
 
 // createSnapshotFingerprint writes the clean-snapshot marker file, recording the
@@ -3305,19 +3358,26 @@ func (s *Store) createSnapshotFingerprint(index, term uint64) error {
 		Term:    term,
 		CRC32:   sum,
 	}
+	start := time.Now()
 	if err := fp.WriteToFile(tmpFP); err != nil {
 		return fmt.Errorf("failed to write snapshot fingerprint to temp file: %s", err)
 	}
-	return fsutil.Rename(tmpFP, s.cleanSnapshotPath)
+	if err := fsutil.Rename(tmpFP, s.cleanSnapshotPath); err != nil {
+		return err
+	}
+	snapshotFingerprintWriteTime(time.Since(start))
+	return nil
 }
 
-// removeSnapshotFingerprint removes the clean-snapshot marker file, and syncs the
-// Raft directory so that the deletion is fully reflected in the file system.
-func (s *Store) removeSnapshotFingerprint() error {
+// removeSnapshotFingerprint removes the clean snapshot marker and returns
+// the time spent syncing the Raft directory to make the deletion durable.
+func (s *Store) removeSnapshotFingerprint() (time.Duration, error) {
 	if err := fsutil.Remove(s.cleanSnapshotPath); err != nil {
-		return fmt.Errorf("failed to remove clean snapshot file: %w", err)
+		return 0, fmt.Errorf("failed to remove clean snapshot file: %w", err)
 	}
-	return fsutil.SyncDirMaybe(s.raftDir)
+	start := time.Now()
+	err := fsutil.SyncDirMaybe(s.raftDir)
+	return time.Since(start), err
 }
 
 func (s *Store) installRestore() error {

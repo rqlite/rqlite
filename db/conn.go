@@ -985,7 +985,9 @@ func (c *Conn) Checkpoint(mode CheckpointMode) (*CheckpointMeta, error) {
 	}
 	meta := &CheckpointMeta{}
 	err := c.conn.Raw(func(driverConn any) error {
+		start := time.Now()
 		busy, pages, moved, err := driverConn.(*sqlite3.SQLiteConn).WALCheckpoint("main", sqlite3.CheckpointMode(mode))
+		meta.SQLiteDuration = time.Since(start)
 		if busy {
 			meta.Code = 1
 		}

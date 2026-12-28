@@ -221,6 +221,10 @@ type CheckpointMeta struct {
 	// (including any that were already checkpointed before Checkpoint
 	// was called).
 	Moved int
+
+	// SQLiteDuration measures the SQLite checkpoint call, including waits
+	// for readers, but excludes connection acquisition and configuration.
+	SQLiteDuration time.Duration
 }
 
 // String returns a string representation of the CheckpointMeta.

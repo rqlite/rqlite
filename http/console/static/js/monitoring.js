@@ -278,6 +278,8 @@
 
     function formatDurationMs(ms) {
         if (ms == null || !Number.isFinite(ms)) return "—";
+        if (ms > 0 && ms < 1) return Math.round(ms * 1000) + " µs";
+        if (ms < 1000 && !Number.isInteger(ms)) return Number(ms.toFixed(ms < 10 ? 2 : 1)) + " ms";
         if (ms < 1000) return Math.round(ms) + " ms";
         return (ms / 1000).toFixed(2) + " s";
     }
@@ -372,13 +374,12 @@
         var resp = await fetch("/console/static/monitoring.json", { signal: signal });
         if (!resp.ok) throw new Error("HTTP " + resp.status + " loading monitoring.json");
         var layout = await resp.json();
-        var colors = ["blue", "green", "amber", "slate", "sky", "red"];
         Object.values(layout).forEach(function (group) {
             group.charts.forEach(function (chart) {
                 var rate = chart.kind === "rate" || chart.kind === "bytesRate";
-                chart.series.forEach(function (series, i) {
+                if (chart.views) chart.view = Object.keys(chart.views)[0];
+                chart.series.forEach(function (series) {
                     series.mode = rate ? "rate" : "gauge";
-                    series.color = "var(--chart-" + colors[i % colors.length] + ")";
                 });
             });
         });
@@ -665,8 +666,40 @@
             '<div class="mon-chart-title">' + escapeHTML(def.title) + '</div>' +
             '<div class="mon-chart-desc">' + escapeHTML(def.desc) + '</div>';
 
+        if (def.views) {
+            var select = document.createElement("select");
+            select.className = "mon-chart-view";
+            select.setAttribute("aria-label", def.title + " breakdown");
+            Object.keys(def.views).forEach(function (name) {
+                var option = document.createElement("option");
+                option.value = option.textContent = name;
+                select.appendChild(option);
+            });
+            select.addEventListener("change", function () {
+                def.view = select.value;
+                renderCharts();
+            });
+            card.header.appendChild(select);
+            card.selector = select;
+        }
+        setChartSeries(card);
+    }
+
+    // Grid and maximized charts share the selected view and legend toggles.
+    function setChartSeries(card) {
+        var def = card.def;
+        var colors = ["blue", "green", "amber", "slate", "sky", "red"];
+        card.view = def.view;
+        card.series = def.series;
+        if (def.views) {
+            card.selector.value = def.view;
+            card.series = def.views[def.view].map(function (label) {
+                return def.series.find(function (s) { return s.label === label; });
+            });
+        }
         card.legend.replaceChildren();
-        card.legendValues = def.series.map(function (series) {
+        card.legendValues = card.series.map(function (series, i) {
+            series.color = "var(--chart-" + colors[i % colors.length] + ")";
             var button = document.createElement("button");
             button.type = "button";
             button.className = "mon-legend-item";
@@ -734,9 +767,10 @@
 
     function updateChartCard(card, samples, maxGapMs, start) {
         var chartDef = card.def;
+        if (card.view !== chartDef.view) setChartSeries(card);
         var fmt = FORMATTERS[chartDef.kind] || formatCount;
         var computed = [];
-        chartDef.series.forEach(function (s, i) {
+        card.series.forEach(function (s, i) {
             // Calculate rates before slicing so the first visible sample has a baseline.
             var points = computeSeries(samples, s, s.mode, maxGapMs).slice(start);
             var visible = !hiddenSeries.has(s);
@@ -783,7 +817,7 @@
         var yMax = niceMax(rawMax, chartDef.kind);
 
         // Shade the first visible series in its own color.
-        var primary = computed.length ? computed[0].def : chartDef.series[0];
+        var primary = computed.length ? computed[0].def : card.series[0];
         var gradId = (expanded ? "expanded-grad-" : "grad-") + chartDef.id;
         var defs = document.createElementNS(SVG_NS, "defs");
         var grad = document.createElementNS(SVG_NS, "linearGradient");

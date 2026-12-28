@@ -44,6 +44,8 @@ type FSMSnapshot struct {
 	Finalizer func(sink raft.SnapshotSink) error
 	OnRelease func(invoked, succeeded bool)
 
+	// Full snapshots have a reader at creation time. Incremental snapshots
+	// write their path header in Finalizer after closing the staged WAL.
 	raft.FSMSnapshot
 	persistInvoked   bool
 	persistSucceeded bool
@@ -68,9 +70,11 @@ func (f *FSMSnapshot) Persist(sink raft.SnapshotSink) (retError error) {
 			numSnapshotPersistsFailed.Add(1)
 		}
 	}()
-	if err := f.FSMSnapshot.Persist(sink); err != nil {
-		fsmSnapshotErrLogger.Printf("failed to persist %s snapshot %s: %v", f.Type, sink.ID(), err)
-		return err
+	if f.FSMSnapshot != nil {
+		if err := f.FSMSnapshot.Persist(sink); err != nil {
+			fsmSnapshotErrLogger.Printf("failed to persist %s snapshot %s: %v", f.Type, sink.ID(), err)
+			return err
+		}
 	}
 	if f.Finalizer != nil {
 		return f.Finalizer(sink)
@@ -78,9 +82,11 @@ func (f *FSMSnapshot) Persist(sink raft.SnapshotSink) (retError error) {
 	return nil
 }
 
-// Release performs any final cleanup once the Snapshot has been persisted.
+// Release frees snapshot resources even if Raft skipped persistence.
 func (f *FSMSnapshot) Release() {
-	f.FSMSnapshot.Release()
+	if f.FSMSnapshot != nil {
+		f.FSMSnapshot.Release()
+	}
 	if f.OnRelease != nil {
 		f.OnRelease(f.persistInvoked, f.persistSucceeded)
 	}
