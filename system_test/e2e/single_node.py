@@ -49,7 +49,8 @@ class TestSingleNode(unittest.TestCase):
     self.assertNotIn('error', n.execute('PRAGMA cache_size')['results'][0])
     self.assertEqual(n.execute('PRAGMA cache_size=5')['results'][0]['error'], 'not authorized')
     self.assertEqual(n.query('PRAGMA cache_size')['results'][0]['error'], 'not authorized')
-    for stmt in ['PRAGMA writable_schema=ON', 'PRAGMA unknown_pragma']:
+    for stmt in ['PRAGMA incremental_vacuum', 'PRAGMA incremental_vacuum(1)',
+                 'PRAGMA writable_schema=ON', 'PRAGMA unknown_pragma']:
       with self.subTest(stmt=stmt):
         self.assertEqual(n.execute(stmt)['results'][0]['error'], 'not authorized')
         self.assertEqual(n.query(stmt)['results'][0]['error'], 'not authorized')

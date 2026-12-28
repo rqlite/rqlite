@@ -59,7 +59,6 @@ var writerPragmas = sqlite3.PragmaPolicy{
 		"foreign_key_check",
 		"foreign_key_list",
 		"foreign_keys",
-		"incremental_vacuum",
 		"index_info",
 		"index_list",
 		"index_xinfo",

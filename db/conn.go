@@ -42,7 +42,6 @@ type Conn struct {
 	seededRandom bool
 
 	// pragmaPolicy is shared by connections from the same pool.
-	// Maintenance restores it before releasing the driver connection.
 	pragmaPolicy *sqlite3.PragmaPolicy
 
 	release   func() error
