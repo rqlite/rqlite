@@ -2,7 +2,6 @@ package store
 
 import (
 	"errors"
-	"fmt"
 	"io"
 	"log"
 	"path/filepath"
@@ -115,32 +114,28 @@ func Test_CommandProcessor_FatalError(t *testing.T) {
 				return response.(*fsmExecuteQueryResponse)
 			}
 
+			// Insert the largest SQLite row ID to exhaust AUTOINCREMENT without changing max_page_count.
+			const insertMaxID = "INSERT INTO data VALUES (9223372036854775807)"
 			for _, statement := range []string{
-				"CREATE TABLE data (id INTEGER PRIMARY KEY, value BLOB)",
-				"INSERT INTO data VALUES (1, NULL)",
+				"CREATE TABLE data (id INTEGER PRIMARY KEY AUTOINCREMENT)",
+				insertMaxID,
 			} {
 				response := process(statement)
 				if response.error != nil || len(response.results) != 1 || response.results[0].GetE().GetError() != "" {
 					t.Fatalf("setup failed: %+v", response)
 				}
 			}
-			response := process("INSERT INTO data VALUES (1, NULL)")
+			response := process(insertMaxID)
 			if response.error != nil || len(response.results) != 1 || response.results[0].GetE().GetError() == "" {
 				t.Fatalf("expected ordinary constraint error: %+v", response)
 			}
 
-			// Force a real SQLite capacity failure without filling the host disk.
-			rows, err := db.QueryStringStmt("PRAGMA page_count")
-			if err != nil || len(rows) != 1 || rows[0].Error != "" {
-				t.Fatalf("page count failed: %v, %v", rows, err)
-			}
-			pages := rows[0].Values[0].Parameters[0].GetI()
-			response = process(fmt.Sprintf("PRAGMA max_page_count=%d", pages))
-			if response.error != nil || len(response.results) != 1 || response.results[0].GetE().GetError() != "" {
-				t.Fatalf("setting page limit failed: %+v", response)
-			}
+			// DEFAULT VALUES asks SQLite to generate the row ID. AUTOINCREMENT
+			// requires an ID greater than the largest one ever committed. We
+			// already inserted the maximum signed 64-bit integer, so SQLite
+			// returns SQLITE_FULL even though the disk has space.
 			_, _, _, err = processor.Process(mustMarshalWriteCommand(t, cmdType,
-				"INSERT INTO data VALUES (2, zeroblob(1048576))"), db)
+				"INSERT INTO data DEFAULT VALUES"), db)
 			var fatal *sql.FatalError
 			var sqliteErr sqlite3.Error
 			if !errors.As(err, &fatal) || !errors.As(err, &sqliteErr) || sqliteErr.Code != sqlite3.ErrFull {
@@ -180,9 +175,9 @@ func Test_CommandProcessor_MalformedCommand(t *testing.T) {
 func Test_RecoverNode_FatalCommand(t *testing.T) {
 	logs := raft.NewInmemStore()
 	statements := []string{
-		"CREATE TABLE data (value BLOB)",
-		"PRAGMA max_page_count=2",
-		"INSERT INTO data VALUES (zeroblob(1048576))",
+		"CREATE TABLE data (id INTEGER PRIMARY KEY AUTOINCREMENT)",
+		"INSERT INTO data VALUES (9223372036854775807)",
+		"INSERT INTO data DEFAULT VALUES",
 	}
 	for i, statement := range statements {
 		if err := logs.StoreLog(&raft.Log{Index: uint64(i + 1), Term: 1, Type: raft.LogCommand,
@@ -197,8 +192,9 @@ func Test_RecoverNode_FatalCommand(t *testing.T) {
 	err := RecoverNode(t.TempDir(), &DBConfig{}, log.New(io.Discard, "", 0), logs, nil, snaps, transport,
 		raft.Configuration{Servers: []raft.Server{{ID: "node1", Address: "127.0.0.1:4002", Suffrage: raft.Voter}}})
 	var fatal *sql.FatalError
-	if !errors.As(err, &fatal) {
-		t.Fatalf("expected fatal replay error, got %v", err)
+	var sqliteErr sqlite3.Error
+	if !errors.As(err, &fatal) || !errors.As(err, &sqliteErr) || sqliteErr.Code != sqlite3.ErrFull {
+		t.Fatalf("expected fatal SQLITE_FULL during replay, got %v", err)
 	}
 	if snapshots, err := snaps.List(); err != nil || len(snapshots) != 0 {
 		t.Fatalf("unexpected recovery snapshot: %v, %v", snapshots, err)

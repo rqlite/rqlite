@@ -52,13 +52,7 @@ func Test_DBErrors_FullStopsBatch(t *testing.T) {
 						mustExecute(db, "CREATE TABLE marker (value INTEGER)")
 						mustExecute(db, "INSERT INTO marker VALUES (0)")
 
-						// Set the max page count to the current page count, which will prevent the database
-						// from growing, and trigger the SQLITE_FULL error.
-						var pages int
-						if err := db.writer.sqlDB.QueryRow("PRAGMA page_count").Scan(&pages); err != nil {
-							t.Fatal(err)
-						}
-						mustExecute(db, fmt.Sprintf("PRAGMA max_page_count=%d", pages))
+						mustPreventDatabaseGrowth(t, db)
 
 						insert := "INSERT INTO data VALUES (zeroblob(1048576))"
 						if forceQuery {
@@ -254,11 +248,7 @@ func Test_DBErrors_RequestCommit(t *testing.T) {
 	mustExecute(db, "CREATE VIRTUAL TABLE ft USING fts5(body)")
 	mustExecute(db, `CREATE TRIGGER on_flush AFTER INSERT ON ft_idx BEGIN
 		INSERT INTO data VALUES (zeroblob(1048576)); END`)
-	var pages int
-	if err := db.writer.sqlDB.QueryRow("PRAGMA page_count").Scan(&pages); err != nil {
-		t.Fatal(err)
-	}
-	mustExecute(db, fmt.Sprintf("PRAGMA max_page_count=%d", pages))
+	mustPreventDatabaseGrowth(t, db)
 	results, err := db.Request(&command.Request{Transaction: true, Statements: []*command.Statement{
 		{Sql: "INSERT INTO ft VALUES ('apple')"},
 	}}, false)
@@ -366,6 +356,17 @@ func newErrorTestDB(t *testing.T, wal bool) *DB {
 	}
 	t.Cleanup(func() { db.Close() })
 	return db
+}
+
+// mustPreventDatabaseGrowth caps the database at its current size so a
+// write that needs another page fails with SQLITE_FULL.
+func mustPreventDatabaseGrowth(t *testing.T, db *DB) {
+	t.Helper()
+	var pages int
+	if err := db.writer.sqlDB.QueryRow("PRAGMA page_count").Scan(&pages); err != nil {
+		t.Fatal(err)
+	}
+	mustSetWriterPragma(t, db, "max_page_count", fmt.Sprint(pages))
 }
 
 func mustBeFatalSQLiteError(t *testing.T, err error, code sqlite3.ErrNo) {
