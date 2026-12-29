@@ -603,11 +603,12 @@ func Test_WALDatabaseCheckpointTruncateFail_Blocked(t *testing.T) {
 
 // mustHoldReadTransaction verifies the row count in foo and keeps the read
 // transaction open until the caller rolls it back.
+//
+// Use database/sql directly to keep the transaction open during the
+// checkpoint. DB.Query returns the read-only connection to the pool
+// after each request, rolling back any open transaction by default.
 func mustHoldReadTransaction(t *testing.T, db *DB, want int) *sql.Tx {
 	t.Helper()
-	// Use database/sql directly to keep the transaction open during the
-	// checkpoint. DB.Query returns the read-only connection to the pool
-	// after each request, rolling back any open transaction by default.
 	tx, err := db.readers.sqlDB.Begin()
 	if err != nil {
 		t.Fatal(err)
