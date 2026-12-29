@@ -17,6 +17,15 @@ import (
 // each has a name of its own.
 var clockVFSSeq atomic.Uint64
 
+// registerClockVFS registers a private clock for one connection pool.
+func registerClockVFS() (*sqlite3.ClockVFS, error) {
+	clock, err := sqlite3.RegisterClockVFS(fmt.Sprintf("rqlite-clock-%d", clockVFSSeq.Add(1)))
+	if err != nil {
+		return nil, fmt.Errorf("failed to register clock VFS: %w", err)
+	}
+	return clock, nil
+}
+
 // pool is where connections of one role come from. It owns a database/sql
 // pool built from one connector, so every connection it hands out was
 // opened the same way.
@@ -184,9 +193,9 @@ type writer struct {
 // returns the SQLite file exists and, if WAL mode was requested, so do the
 // WAL files.
 func openWriter(cfg *ConnConfig, path string, wal bool, logger *log.Logger) (retW *writer, retErr error) {
-	clock, err := sqlite3.RegisterClockVFS(fmt.Sprintf("rqlite-clock-%d", clockVFSSeq.Add(1)))
+	clock, err := registerClockVFS()
 	if err != nil {
-		return nil, fmt.Errorf("failed to register clock VFS: %s", err.Error())
+		return nil, err
 	}
 	dsn := MakeDSN(path, clock.Name(), ModeReadWrite, cfg.ForeignKeys, wal)
 	w := &writer{newPool(cfg, dsn, logger, clock, &writerPragmas)}
@@ -253,4 +262,27 @@ func openReaderPool(cfg *ConnConfig, path string, wal bool, logger *log.Logger) 
 // https://pkg.go.dev/database/sql#DB.SetMaxOpenConns for full details.
 func (p *readerPool) setMaxConns(n int) {
 	p.sqlDB.SetMaxOpenConns(n)
+}
+
+// pinnedReader provides a single read-only connection with its own clock
+// and seedable random functions. Only one borrower can set its time at once.
+type pinnedReader struct {
+	pool
+}
+
+// openPinnedReader opens a dedicated reader using a copy of the reader policy.
+func openPinnedReader(cfg ConnConfig, path string, wal bool, logger *log.Logger) (*pinnedReader, error) {
+	clock, err := registerClockVFS()
+	if err != nil {
+		return nil, err
+	}
+	cfg.SeededRandom = true
+	dsn := MakeDSN(path, clock.Name(), ModeReadOnly, cfg.ForeignKeys, wal)
+	r := &pinnedReader{newPool(&cfg, dsn, logger, clock, &readerPragmas)}
+	r.sqlDB.SetMaxOpenConns(1)
+	if err := r.sqlDB.Ping(); err != nil {
+		r.close()
+		return nil, fmt.Errorf("failed to open pinned reader: %w", err)
+	}
+	return r, nil
 }

@@ -14,10 +14,11 @@ This shifts a lot of responsibility into the `db` package. SQLite's normal "I'll
 
 ## Writer, Readers, and Connections
 
-A database is two sources of connections to the same file, each with its own policy:
+A database has three sources of connections to the same file.
 
 - The writer. One read-write connection, held in a pool of size one so that writes are serialized. It is the connection that creates the WAL files at open, checkpoints, vacuums, changes the synchronous mode, and runs every statement that changes the database. It is also the only place the CDC hooks are installed, since only it can commit a change.
 - The reader pool. Any number of read-only connections (`mode=ro`, `_query_only`), with an idle timeout and a configurable size limit. Queries, dumps, schema reads and the read-only check of a statement all run on a reader. The default configuration also stops a reader attaching any database at all, since SQLite treats ATTACH as a read-only statement and the read-only mode alone would not stop it.
+- The pinned reader. One dedicated read-only connection with the same restrictions as the reader pool, its own `ClockVFS` and seedable random functions. It opens with the database and stays outside the reader pool's size limit. No queries are routed to it yet.
 
 Every connection, writer or reader, refuses to attach a database file. This stops `ATTACH DATABASE`, and with it `VACUUM INTO`, which attaches the file it writes to, so no statement can read or create a file outside the database. A plain `VACUUM` is unaffected.
 
@@ -29,7 +30,7 @@ A pool of size one serializes writes on a single connection, but it does not gua
 
 `Open` also forces the WAL files into existence at open time when WAL mode is requested. SQLite normally creates `-wal` and `-shm` lazily on the first write; the writer executes `BEGIN IMMEDIATE; ROLLBACK` on its single connection to materialize them, then calls the driver's `WALCheckpoint` on the main database in `TRUNCATE` mode. This matters because external read-only connections (and startup checks elsewhere in rqlite) need to be able to see the WAL files even on a brand-new database.
 
-`Close` closes the reader pool first and the writer second. The order matters in the rare case where the policy does want close-time cleanup (see below) — that cleanup must run on the writer connection, which has to outlive any reader.
+`Close` closes the reader pool and the pinned reader before the writer. The order matters in the rare case where the policy does want close-time cleanup (see below) — that cleanup must run on the writer connection, which has to outlive any reader.
 
 ## Connection Policy
 

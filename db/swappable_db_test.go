@@ -80,7 +80,8 @@ func Test_SwapSuccess(t *testing.T) {
 	if err := srcDB.Close(); err != nil {
 		t.Fatalf("failed to close source database pre-swap: %s", err)
 	}
-	clockName := swappableDB.db.writer.clock.Name()
+	writerClock := swappableDB.db.writer.clock.Name()
+	readerClock := swappableDB.db.pinnedReader.clock.Name()
 	if err := swappableDB.Swap(srcPath); err != nil {
 		t.Fatalf("failed to swap database: %s", err)
 	}
@@ -94,15 +95,16 @@ func Test_SwapSuccess(t *testing.T) {
 		t.Fatalf("unexpected results after swap, expected %s, got %s", exp, got)
 	}
 
-	// The clock of the database which was swapped out must be gone. If it is,
-	// the name it was registered under can be registered again.
-	clock, err := sqlite3.RegisterClockVFS(clockName)
-	if err != nil {
-		t.Fatalf("clock still registered after swap: %s", err)
+	// The pinned reader must see the replacement database too.
+	var name string
+	if err := swappableDB.db.pinnedReader.sqlDB.QueryRow("SELECT name FROM foo").Scan(&name); err != nil {
+		t.Fatal(err)
 	}
-	if err := clock.Unregister(); err != nil {
-		t.Fatalf("failed to unregister clock: %s", err)
+	if name != "test" {
+		t.Fatalf("unexpected name after swap: %s", name)
 	}
+	assertClockUnregistered(t, writerClock)
+	assertClockUnregistered(t, readerClock)
 }
 
 func Test_SwapSuccess_ForeignKeys(t *testing.T) {

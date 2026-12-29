@@ -181,6 +181,94 @@ func Test_WriterClock_CloseWaitingAcquire(t *testing.T) {
 	assertClockUnregistered(t, name)
 }
 
+// Test_PinnedReader_ReadOnly verifies that the dedicated reader opens with
+// the database and enforces the same restrictions as ordinary readers.
+func Test_PinnedReader_ReadOnly(t *testing.T) {
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
+	defer db.Close()
+	db.SetMaxReadOnlyConns(3)
+	stats, err := db.Stats()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pools := stats["conn_pool_stats"].(map[string]any)
+	pinned, ok := pools["pinned_ro"].(*PoolStats)
+	if !ok || pinned.MaxOpenConnections != 1 || pinned.Idle != 1 {
+		t.Fatalf("expected one idle pinned reader and a limit of one, got %+v", pinned)
+	}
+
+	ctx := context.Background()
+	conn, err := db.pinnedReader.acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	for _, stmt := range []string{
+		"CREATE TABLE foo (id INTEGER)",
+		"CREATE TEMP TABLE tmp (id INTEGER)",
+		"PRAGMA query_only = OFF",
+		"ATTACH ':memory:' AS other",
+	} {
+		if err := conn.exec(ctx, stmt); err == nil {
+			t.Errorf("pinned reader allowed %s", stmt)
+		}
+	}
+}
+
+// Test_PinnedReader_ClockAndRandom verifies that the dedicated reader can
+// use a fixed time and seed without changing the time on other connections.
+func Test_PinnedReader_ClockAndRandom(t *testing.T) {
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
+	defer db.Close()
+	ctx := context.Background()
+	conn, err := db.pinnedReader.acquire(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if conn.clock == nil || !conn.seededRandom {
+		t.Fatal("pinned reader lacks a clock or seedable random functions")
+	}
+	const pinned = 1_000_000_000
+	conn.clock.Pin(time.Unix(pinned, 0))
+	defer conn.clock.Unpin()
+	if err := conn.seedRandom([sqlite3.RandomSeedSize]byte{}); err != nil {
+		t.Fatal(err)
+	}
+	defer conn.unseedRandom()
+
+	var now int64
+	var blob string
+	if err := conn.conn.QueryRowContext(ctx, "SELECT unixepoch(), hex(randomblob(8))").Scan(&now, &blob); err != nil {
+		t.Fatal(err)
+	}
+	if now != pinned || blob != zeroSeedBlob1 {
+		t.Fatalf("unexpected time %d or random value %s", now, blob)
+	}
+	for role, p := range map[string]*pool{"writer": &db.writer.pool, "reader": &db.readers.pool} {
+		if err := p.sqlDB.QueryRow("SELECT unixepoch()").Scan(&now); err != nil {
+			t.Fatal(err)
+		}
+		if now == pinned {
+			t.Errorf("%s sees the pinned reader's time", role)
+		}
+	}
+}
+
+// Test_PinnedReader_FailedOpen verifies that a failure opening the pinned
+// reader releases both its clock and the writer's clock.
+func Test_PinnedReader_FailedOpen(t *testing.T) {
+	cfg := NewConfig(ConnConfig{}, true)
+	cfg.Readers.Extensions = []string{t.TempDir() + "/missing"}
+	next := clockVFSSeq.Load() + 1
+	if db, err := OpenWithConfig(mustTempPath(t), cfg); err == nil {
+		db.Close()
+		t.Fatal("opened database with a missing reader extension")
+	}
+	assertClockUnregistered(t, fmt.Sprintf("rqlite-clock-%d", next))
+	assertClockUnregistered(t, fmt.Sprintf("rqlite-clock-%d", next+1))
+}
+
 func assertClockUnregistered(t *testing.T, name string) {
 	t.Helper()
 	clock, err := sqlite3.RegisterClockVFS(name)

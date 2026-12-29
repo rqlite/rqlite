@@ -151,15 +151,15 @@ type Config struct {
 	// DELETE mode.
 	WAL bool
 
-	// MaxReaders is the maximum number of read-only connections. Zero means
-	// no limit.
+	// MaxReaders limits the ordinary reader pool. Zero means no limit.
+	// The dedicated pinned reader is separate.
 	MaxReaders int
 }
 
 // NewConfig returns a configuration which opens the writer and the readers
-// with the same connection policy, with two exceptions. The readers cannot
-// attach other database files, and only the writer has random functions
-// which can be seeded.
+// with the same connection policy, with two exceptions. Readers cannot
+// attach other databases, and only the writer and the dedicated pinned
+// reader have random functions which can be seeded.
 func NewConfig(cfg ConnConfig, wal bool) *Config {
 	writerCfg := cfg
 	writerCfg.SeededRandom = true
@@ -187,8 +187,9 @@ type DB struct {
 	path    string // Path to database file.
 	walPath string // Path to WAL file.
 
-	writer  *writer     // The one read-write connection.
-	readers *readerPool // The read-only connections.
+	writer       *writer       // The one read-write connection.
+	readers      *readerPool   // The ordinary read-only connections.
+	pinnedReader *pinnedReader // The read-only connection with its own clock.
 
 	allOptimized   bool
 	allOptimizedMu sync.Mutex
@@ -260,6 +261,11 @@ func OpenWithConfig(dbPath string, cfg *Config) (retDB *DB, retErr error) {
 	if err != nil {
 		return nil, err
 	}
+	pinnedReader, err := openPinnedReader(cfg.Readers, dbPath, cfg.WAL, logger)
+	if err != nil {
+		writer.close()
+		return nil, err
+	}
 	readers := openReaderPool(&cfg.Readers, dbPath, cfg.WAL, logger)
 	readers.setMaxConns(cfg.MaxReaders)
 
@@ -270,17 +276,18 @@ func OpenWithConfig(dbPath string, cfg *Config) (retDB *DB, retErr error) {
 	}
 
 	return &DB{
-		cfg:     cfg,
-		path:    dbPath,
-		walPath: dbPath + "-wal",
-		writer:  writer,
-		readers: readers,
-		logger:  logger,
+		cfg:          cfg,
+		path:         dbPath,
+		walPath:      dbPath + "-wal",
+		writer:       writer,
+		readers:      readers,
+		pinnedReader: pinnedReader,
+		logger:       logger,
 	}, nil
 }
 
-// SetMaxReadOnlyConns sets the maximum number of open read-only connections
-// to the database. See https://pkg.go.dev/database/sql#DB.SetMaxOpenConns
+// SetMaxReadOnlyConns sets the maximum number of connections in the ordinary
+// reader pool. See https://pkg.go.dev/database/sql#DB.SetMaxOpenConns
 // for full details.
 func (db *DB) SetMaxReadOnlyConns(n int) {
 	db.readers.setMaxConns(n)
@@ -340,10 +347,7 @@ func (db *DB) WALSum() (string, error) {
 // connections first so if there is any clean-up -- perhaps a checkpoint
 // on close -- it can be done by the read-write connection.
 func (db *DB) Close() error {
-	if err := db.readers.close(); err != nil {
-		return err
-	}
-	return db.writer.close()
+	return errors.Join(db.readers.close(), db.pinnedReader.close(), db.writer.close())
 }
 
 // Stats returns status and diagnostics for the database.
@@ -357,8 +361,9 @@ func (db *DB) Stats() (map[string]any, error) {
 		return nil, err
 	}
 	connPoolStats := map[string]any{
-		"ro": db.readers.poolStats(),
-		"rw": db.writer.poolStats(),
+		"ro":        db.readers.poolStats(),
+		"pinned_ro": db.pinnedReader.poolStats(),
+		"rw":        db.writer.poolStats(),
 	}
 	dbSz, err := db.Size()
 	if err != nil {
@@ -381,6 +386,7 @@ func (db *DB) Stats() (map[string]any, error) {
 		"db_size_friendly": humanize.Bytes(uint64(dbSz)),
 		"rw_dsn":           db.writer.dsn,
 		"ro_dsn":           db.readers.dsn,
+		"pinned_ro_dsn":    db.pinnedReader.dsn,
 		"conn_pool_stats":  connPoolStats,
 		"pragmas":          pragmas,
 		"transaction":      txStatus,

@@ -32,13 +32,11 @@ type Conn struct {
 	logger *log.Logger
 
 	// clock sets the time SQLite sees as the current time on this
-	// connection. It is nil if that time cannot be set, which is the case
-	// for every read-only connection.
+	// connection. It is nil if that time cannot be set.
 	clock *sqlite3.ClockVFS
 
 	// seededRandom is whether the random values SQLite generates on this
-	// connection can be fixed by a seed. It is false for every read-only
-	// connection.
+	// connection can be fixed by a seed.
 	seededRandom bool
 
 	// pragmaPolicy is shared by connections from the same pool.
