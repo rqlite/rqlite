@@ -172,6 +172,96 @@ func Test_HasAllowOriginHeader(t *testing.T) {
 	}
 }
 
+// Test_CrossOriginProtection verifies that cross-origin browser writes are
+// rejected before authentication, even when the browser sends valid credentials.
+func Test_CrossOriginProtection(t *testing.T) {
+	const node = "http://db.example.com:4001"
+	const other = "https://other.example.org"
+	for _, tc := range []struct {
+		name, method, path, body string
+		origin, fetchSite        string
+		statusExp                int
+	}{
+		{"execute", "POST", "/db/execute", "INSERT INTO t VALUES (1)", other, "cross-site", http.StatusForbidden},
+		{"queued execute", "POST", "/db/execute?queue", `["INSERT INTO t VALUES (1)"]`, other, "cross-site", http.StatusForbidden},
+		{"request", "POST", "/db/request", `["INSERT INTO t VALUES (1)"]`, other, "", http.StatusForbidden},
+		{"fetch metadata only", "POST", "/db/execute", "SELECT 1", "", "cross-site", http.StatusForbidden},
+		{"same site", "POST", "/db/execute", "SELECT 1", "http://app.example.com", "same-site", http.StatusForbidden},
+		{"different port", "POST", "/db/execute", "SELECT 1", "http://db.example.com:8000", "", http.StatusForbidden},
+		{"opaque origin", "POST", "/db/execute", "SELECT 1", "null", "", http.StatusForbidden},
+		{"cluster change", "DELETE", "/remove", `{"id":"n1"}`, other, "cross-site", http.StatusForbidden},
+		{"same origin", "POST", "/db/execute", "SELECT 1", node, "same-origin", http.StatusOK},
+		{"matching host", "POST", "/db/execute", "SELECT 1", node, "", http.StatusOK},
+		{"non-browser", "POST", "/db/execute", "SELECT 1", "", "", http.StatusOK},
+		{"navigation", "GET", "/console/", "", other, "cross-site", http.StatusOK},
+		{"head", "HEAD", "/console/", "", other, "cross-site", http.StatusOK},
+		{"preflight", "OPTIONS", "/db/execute", "", other, "cross-site", http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			creds := &mockCredentialStore{aaFunc: func(user, password, perm string) bool {
+				if tc.statusExp == http.StatusForbidden {
+					t.Errorf("request reached permission check for %s", perm)
+				}
+				return user == "operator" && password == "secret"
+			}}
+			m := &MockStore{}
+			s := New("", m, nil, proxy.New(m, nil), creds)
+			r := httptest.NewRequest(tc.method, node+tc.path, strings.NewReader(tc.body))
+			r.SetBasicAuth("operator", "secret")
+			r.Header.Set("Content-Type", "text/plain")
+			if tc.origin != "" {
+				r.Header.Set("Origin", tc.origin)
+			}
+			if tc.fetchSite != "" {
+				r.Header.Set("Sec-Fetch-Site", tc.fetchSite)
+			}
+			w := httptest.NewRecorder()
+			s.ServeHTTP(w, r)
+			if w.Code != tc.statusExp {
+				t.Fatalf("got %d, want %d: %s", w.Code, tc.statusExp, w.Body.String())
+			}
+		})
+	}
+}
+
+// Test_CrossOriginTrust verifies that changing or clearing the allowed origin
+// revokes the previous site's access, even when authentication is disabled.
+func Test_CrossOriginTrust(t *testing.T) {
+	const app = "https://app.example.org"
+	const other = "https://other.example.org"
+	m := &MockStore{}
+	s := New("", m, nil, proxy.New(m, nil), nil)
+	for _, tc := range []struct {
+		allow, origin, fetchSite string
+		statusExp                int
+	}{
+		{"", app, "cross-site", http.StatusForbidden},
+		{app, app, "cross-site", http.StatusOK},
+		{app, other, "cross-site", http.StatusForbidden},
+		{other, app, "cross-site", http.StatusForbidden},
+		{other, other, "", http.StatusOK},
+		{"", other, "", http.StatusForbidden},
+		{"*", app, "cross-site", http.StatusForbidden},
+		{"null", "null", "cross-site", http.StatusForbidden},
+	} {
+		s.SetAllowOrigin(tc.allow)
+		r := httptest.NewRequest(http.MethodPost, "/db/execute", strings.NewReader(`["SELECT 1"]`))
+		r.Header.Set("Content-Type", "application/json")
+		r.Header.Set("Origin", tc.origin)
+		if tc.fetchSite != "" {
+			r.Header.Set("Sec-Fetch-Site", tc.fetchSite)
+		}
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, r)
+		if w.Code != tc.statusExp {
+			t.Errorf("allow %q, origin %q: got %d, want %d", tc.allow, tc.origin, w.Code, tc.statusExp)
+		}
+		if got := w.Header().Get(AllowOriginHeader); got != tc.allow {
+			t.Errorf("got %s %q, want %q", AllowOriginHeader, got, tc.allow)
+		}
+	}
+}
+
 func Test_Options(t *testing.T) {
 	m := &MockStore{}
 	c := &mockClusterService{}

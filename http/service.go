@@ -249,6 +249,13 @@ func ResetStats() {
 	stats.Reset()
 }
 
+// originPolicy keeps the CORS response header and the CSRF check in sync
+// for the duration of a request, even if the allowed origin changes.
+type originPolicy struct {
+	allowOrigin string
+	csrf        http.CrossOriginProtection
+}
+
 // Service provides HTTP service.
 type Service struct {
 	httpServer http.Server
@@ -280,8 +287,7 @@ type Service struct {
 	certReloader           *rtls.CertReloader
 	tlsConfig              *tls.Config
 
-	aoMu        sync.RWMutex
-	allowOrigin string // Value to set for Access-Control-Allow-Origin
+	origins atomic.Pointer[originPolicy]
 
 	DefaultQueueCap     int
 	DefaultQueueBatchSz int
@@ -320,6 +326,7 @@ func New(addr string, store Store, cluster Cluster, pxy *proxy.Proxy, credential
 		credentialStore:     credentials,
 		logger:              log.New(os.Stderr, "[http] ", log.LstdFlags),
 	}
+	s.SetAllowOrigin("")
 	s.queueRetry.Store(defaultQueueRetry)
 	s.uiHandler = http.StripPrefix("/console/", http.FileServerFS(console.Assets))
 	return s
@@ -424,24 +431,34 @@ func (s *Service) HTTPS() bool {
 	return s.CertFile != "" && s.KeyFile != ""
 }
 
-// SetAllowOrigin sets the value for the Access-Control-Allow-Origin header.
+// SetAllowOrigin sets the Access-Control-Allow-Origin header and replaces
+// the trusted origin for browser requests. Empty, wildcard and invalid
+// values clear any previously trusted origin.
 func (s *Service) SetAllowOrigin(origin string) {
-	s.aoMu.Lock()
-	defer s.aoMu.Unlock()
-	s.allowOrigin = origin
+	policy := &originPolicy{allowOrigin: origin}
+	if origin != "" && origin != "*" {
+		if err := policy.csrf.AddTrustedOrigin(origin); err != nil {
+			s.logger.Printf("cannot trust HTTP origin for cross-origin requests: %s", err)
+		}
+	}
+	s.origins.Store(policy)
 }
 
 // AllowOrigin returns the value for the Access-Control-Allow-Origin header.
 func (s *Service) AllowOrigin() string {
-	s.aoMu.RLock()
-	defer s.aoMu.RUnlock()
-	return s.allowOrigin
+	return s.origins.Load().allowOrigin
 }
 
-// ServeHTTP allows Service to serve HTTP requests.
+// ServeHTTP rejects untrusted cross-origin browser writes before routing
+// requests to the console or API.
 func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	s.addBuildVersion(w)
-	s.addAllowHeaders(w)
+	policy := s.origins.Load()
+	s.addAllowHeaders(w, policy.allowOrigin)
+	if err := policy.csrf.Check(r); err != nil {
+		http.Error(w, err.Error(), http.StatusForbidden)
+		return
+	}
 	if s.credentialStore != nil {
 		w.Header().Set("WWW-Authenticate", `Basic realm="rqlite"`)
 	}
@@ -2169,12 +2186,10 @@ func (s *Service) addBuildVersion(w http.ResponseWriter) {
 	w.Header().Add(VersionHTTPHeader, version)
 }
 
-// addAllowHeaders adds the Access-Control-Allow-Origin, Access-Control-Allow-Methods,
-// and Access-Control-Allow-Headers headers to the HTTP response.
-func (s *Service) addAllowHeaders(w http.ResponseWriter) {
-	ao := s.AllowOrigin()
-	if ao != "" {
-		w.Header().Add(AllowOriginHeader, ao)
+// addAllowHeaders adds the CORS headers for the given origin.
+func (s *Service) addAllowHeaders(w http.ResponseWriter, origin string) {
+	if origin != "" {
+		w.Header().Add(AllowOriginHeader, origin)
 	}
 	w.Header().Add(AllowMethodsHeader, "OPTIONS, GET, POST, DELETE")
 	if s.credentialStore == nil {
