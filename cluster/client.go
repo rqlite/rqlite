@@ -71,8 +71,9 @@ func CredentialsFor(credStr *auth.CredentialsStore, username string) *proto.Cred
 
 // Client allows communicating with a remote node.
 type Client struct {
-	dialer  Dialer
-	timeout time.Duration
+	dialer      Dialer
+	timeout     time.Duration
+	maxIdleTime time.Duration
 
 	localMu       sync.RWMutex
 	localNodeAddr string
@@ -91,9 +92,10 @@ type Client struct {
 // higher-level code will usually retry these operations.
 func NewClient(dl Dialer, t time.Duration) *Client {
 	return &Client{
-		dialer:  dl,
-		timeout: t,
-		pools:   make(map[string]pool.Pool),
+		dialer:      dl,
+		timeout:     t,
+		maxIdleTime: DefaultClientPoolMaxIdleTime,
+		pools:       make(map[string]pool.Pool),
 	}
 }
 
@@ -661,7 +663,7 @@ func (c *Client) dial(nodeAddr string) (net.Conn, error) {
 
 			// New pool is needed for given address.
 			factory := func() (net.Conn, error) { return c.dialer.Dial(nodeAddr, c.timeout) }
-			p, err := pool.NewChannelPool(maxPoolCapacity, factory)
+			p, err := pool.NewChannelPool(maxPoolCapacity, factory, pool.WithMaxIdleTime(c.maxIdleTime))
 			if err != nil {
 				return err
 			}
