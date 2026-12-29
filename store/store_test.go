@@ -3226,6 +3226,9 @@ func Test_RWROCount(t *testing.T) {
 		{
 			name:  "EXPLAIN with missing table",
 			stmts: []string{"EXPLAIN DELETE FROM nonexistent"},
+			// The missing table prevents SQLite from preparing the statement,
+			// so IsExplain() is unavailable. RORWCount conservatively counts
+			// preparation failures as writes.
 			expRW: 1,
 		},
 		{

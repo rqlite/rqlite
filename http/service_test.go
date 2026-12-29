@@ -722,8 +722,10 @@ func Test_ReapOK(t *testing.T) {
 	}
 }
 
-// Test_WritesPinTime verifies that /db/execute and /db/request forward
-// timestamped SQL without classifying it. Time is pinned by default.
+// Test_WritesPinTime tests that statements sent to /db/execute and
+// /db/request reach the Store unmodified, each carrying the time it was
+// received, in a request which asks for that time to be pinned unless told
+// otherwise.
 func Test_WritesPinTime(t *testing.T) {
 	var req *command.Request
 	m := &MockStore{leaderAddr: "foo:1234"}
@@ -802,6 +804,7 @@ func Test_WritesPinTime(t *testing.T) {
 				if stmt.Sql != expSQLs[i] {
 					t.Fatalf("statement %d was changed, exp %s, got %s", i, expSQLs[i], stmt.Sql)
 				}
+				// The HTTP layer leaves RETURNING and EXPLAIN detection to SQLite.
 				if stmt.ForceQuery || stmt.SqlExplain {
 					t.Fatalf("HTTP classified statement %d: %v", i, stmt)
 				}

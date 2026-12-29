@@ -26,8 +26,13 @@ func ResetStats() {
 	stats.Reset()
 }
 
-// Process rewrites random and time expressions in place when requested.
-// Statements that cannot be parsed or need no rewriting are left unchanged.
+// Process processes the given SQL statements, rewriting them if necessary. If
+// random-rewriting is enabled, calls to the RANDOM() function are replaced with
+// an actual random value. If time-rewriting is enabled, 'now' arguments to the
+// time functions are replaced with the current Julian day, as are time values
+// which are omitted and so default to the current time, and the keywords
+// CURRENT_TIMESTAMP, CURRENT_DATE and CURRENT_TIME are replaced with the
+// equivalent datetime(), date() and time() calls on that Julian day.
 func Process(stmts []*proto.Statement, rwrand, rwtime bool) (retErr error) {
 	defer func() {
 		if r := recover(); r != nil {
