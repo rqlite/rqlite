@@ -261,6 +261,8 @@ func Test_SingleNodeDBAppliedIndex(t *testing.T) {
 	}, 100*time.Millisecond, 2*time.Second)
 }
 
+// Test_SingleNodeDBAppliedIndex_RequestReturning verifies that a write with
+// RETURNING advances the database applied index and a strong read leaves it unchanged.
 func Test_SingleNodeDBAppliedIndex_RequestReturning(t *testing.T) {
 	s, ln := mustNewStore(t)
 	defer ln.Close()
@@ -307,7 +309,6 @@ func Test_SingleNodeDBAppliedIndex_RequestReturning(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			before := s.DBAppliedIndex()
 			eqr := executeQueryRequestFromString(tt.sql, proto.ConsistencyLevel_WEAK, false, false, false)
-			eqr.Request.Statements[0].ForceQuery = true
 			r, _, idx, err := s.Request(context.Background(), eqr)
 			if err != nil {
 				t.Fatalf("failed to execute RETURNING request: %s", err)
@@ -971,6 +972,8 @@ func Test_SingleNodeExecuteQuery_Linearizable(t *testing.T) {
 	}
 }
 
+// Test_SingleNodeExecuteQuery_EXPLAIN verifies that weak requests for query
+// plans bypass Raft even when the statement being explained is a write.
 func Test_SingleNodeExecuteQuery_EXPLAIN(t *testing.T) {
 	s, ln := mustNewStore(t)
 	defer ln.Close()
@@ -997,7 +1000,6 @@ func Test_SingleNodeExecuteQuery_EXPLAIN(t *testing.T) {
 	// Simple read-only statement.
 	eqr := executeQueryRequestFromString("EXPLAIN QUERY PLAN SELECT * FROM foo",
 		proto.ConsistencyLevel_WEAK, false, false, false)
-	eqr.Request.Statements[0].SqlExplain = true
 	resp, _, _, err := s.Request(context.Background(), eqr)
 	if err != nil {
 		t.Fatalf("failed to perform EXPLAIN SELECT on single node: %s", err.Error())
@@ -1006,14 +1008,15 @@ func Test_SingleNodeExecuteQuery_EXPLAIN(t *testing.T) {
 		t.Fatalf("unexpected results for EXPLAIN QUERY PLAN\ngot: %s", asJSON(resp))
 	}
 
-	// SQLite C code considers this a read-write statement so check that
-	// the Store handles this by converting to query.
+	// SQLite reports the read-only flag of the INSERT being explained.
 	eqr = executeQueryRequestFromString(`EXPLAIN QUERY PLAN INSERT INTO foo(name) VALUES("fiona")`,
 		proto.ConsistencyLevel_WEAK, false, false, false)
-	eqr.Request.Statements[0].SqlExplain = true
-	resp, _, _, err = s.Request(context.Background(), eqr)
+	resp, writes, index, err := s.Request(context.Background(), eqr)
 	if err != nil {
 		t.Fatalf("failed to perform EXPLAIN INSERT on single node: %s", err.Error())
+	}
+	if writes != 0 || index != 0 {
+		t.Fatalf("EXPLAIN INSERT went through Raft: writes=%d index=%d", writes, index)
 	}
 	if !strings.Contains(asJSON(resp), "columns") { // Simple check that it looks right
 		t.Fatalf("unexpected results for EXPLAIN QUERY PLAN\ngot: %s", asJSON(resp))
@@ -1022,7 +1025,6 @@ func Test_SingleNodeExecuteQuery_EXPLAIN(t *testing.T) {
 	// Check that EXPLAIN sent directly to the query endpoint also works OK.
 	qr := queryRequestFromString("EXPLAIN QUERY PLAN SELECT * FROM foo", false, false, false)
 	qr.Level = proto.ConsistencyLevel_WEAK
-	qr.Request.Statements[0].SqlExplain = true
 	rows, _, _, err := s.Query(context.Background(), qr)
 	if err != nil {
 		t.Fatalf("failed to perform EXPLAIN SELECT on single node: %s", err.Error())
@@ -1033,7 +1035,6 @@ func Test_SingleNodeExecuteQuery_EXPLAIN(t *testing.T) {
 
 	qr = queryRequestFromString(`EXPLAIN QUERY PLAN INSERT INTO foo(name) VALUES("fiona")`, false, false, false)
 	qr.Level = proto.ConsistencyLevel_WEAK
-	qr.Request.Statements[0].SqlExplain = true
 	rows, _, _, err = s.Query(context.Background(), qr)
 	if err != nil {
 		t.Fatalf("failed to perform EXPLAIN SELECT on single node: %s", err.Error())
@@ -3167,6 +3168,8 @@ func Test_VerifyLeader(t *testing.T) {
 	}
 }
 
+// Test_RWROCount verifies that requests count EXPLAIN as a read and
+// count writes with RETURNING and statements that fail to prepare as writes.
 func Test_RWROCount(t *testing.T) {
 	s, ln := mustNewStore(t)
 	defer ln.Close()
@@ -3212,6 +3215,17 @@ func Test_RWROCount(t *testing.T) {
 		{
 			name:  "Single INSERT",
 			stmts: []string{"INSERT INTO foo(id, name) VALUES(1, 'fiona')"},
+			expRW: 1,
+		},
+		{
+			name:  "EXPLAIN writes and write with RETURNING",
+			stmts: []string{"EXPLAIN DELETE FROM foo", "EXPLAIN QUERY PLAN UPDATE foo SET name = ?", "DELETE FROM foo RETURNING id"},
+			expRO: 2,
+			expRW: 1,
+		},
+		{
+			name:  "EXPLAIN with missing table",
+			stmts: []string{"EXPLAIN DELETE FROM nonexistent"},
 			expRW: 1,
 		},
 		{

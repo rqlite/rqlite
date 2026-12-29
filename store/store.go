@@ -2433,20 +2433,16 @@ func (s *Store) Noop(id string) (raft.ApplyFuture, error) {
 	return s.raft.Apply(bc, s.ApplyTimeout), nil
 }
 
-// RORWCount returns the number of read-only and read-write statements in the
-// given ExecuteQueryRequest. EXPLAIN statements are always considered read-only.
+// RORWCount counts writes and reads in the request. EXPLAIN counts as a read
+// even when it describes a write. Statements that fail to prepare count as writes.
 func (s *Store) RORWCount(eqr *proto.ExecuteQueryRequest) (nRW, nRO int) {
 	for _, stmt := range eqr.Request.Statements {
 		sql := stmt.Sql
 		if sql == "" {
 			continue
 		}
-		if stmt.SqlExplain {
-			nRO++
-			continue
-		}
-		ro, err := s.db.StmtReadOnly(sql)
-		if err == nil && ro {
+		info, err := s.db.StmtInfo(sql)
+		if err == nil && (info.ReadOnly || info.Explain) {
 			nRO++
 		} else {
 			nRW++
