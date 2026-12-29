@@ -41,6 +41,9 @@ type Conn struct {
 	// connection.
 	seededRandom bool
 
+	// rollbackOnClose is set for connections from the reader pool.
+	rollbackOnClose bool
+
 	// pragmaPolicy is shared by connections from the same pool.
 	pragmaPolicy *sqlite3.PragmaPolicy
 
@@ -53,15 +56,35 @@ func newConn(conn *sql.Conn, logger *log.Logger) *Conn {
 	return &Conn{conn: conn, logger: logger}
 }
 
-// Close returns the connection to its pool.
+// Close returns the connection to its pool. It rolls back any transaction
+// left open on a reader and discards the reader if cleanup fails.
 func (c *Conn) Close() error {
 	c.closeOnce.Do(func() {
-		c.closeErr = c.conn.Close()
+		c.closeErr = c.returnToPool()
 		if c.release != nil {
 			c.closeErr = errors.Join(c.closeErr, c.release())
 		}
 	})
 	return c.closeErr
+}
+
+func (c *Conn) returnToPool() error {
+	if c.rollbackOnClose {
+		// A reader can hold a snapshot across several queries. Release it
+		// before the reader goes idle so it cannot block WAL checkpoints.
+		open, err := c.InTransaction()
+		if err == nil && open {
+			err = c.exec(context.Background(), "ROLLBACK")
+		}
+		if err != nil {
+			// Returning ErrBadConn from Raw makes database/sql discard the
+			// underlying connection instead of lending it to another caller.
+			return c.conn.Raw(func(any) error {
+				return errors.Join(fmt.Errorf("reset reader: %w", err), driver.ErrBadConn)
+			})
+		}
+	}
+	return c.conn.Close()
 }
 
 // randomSeed returns the seed of the request as the array a connection is
