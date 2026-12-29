@@ -8,6 +8,7 @@
 - [PR #3220](https://github.com/rqlite/rqlite/pull/3220): Centralize internal SQLite maintenance PRAGMAs.
 - [PR #3223](https://github.com/rqlite/rqlite/pull/3223): Decouple SQLite test setup from client PRAGMA permissions.
 - [PR #3218](https://github.com/rqlite/rqlite/pull/3218): Enforce separate SQLite PRAGMA allowlists for readers and writers.
+- [PR #3226](https://github.com/rqlite/rqlite/pull/3226): Remove all Recovery database files after node recovery. Fixes issue [#3225](https://github.com/rqlite/rqlite/issues/3225). Thanks @JasenKostelac, @ump45nose
 
 ## v10.11.1 (December 26th 2026)
 This release addresses a _moderate_ severity security vulnerability. A user with [query-only permissions](https://rqlite.io/docs/guides/security/) could craft a query that would allow them to create temporary views. The main database would not be affected, but query results for all users could be. If you use rqlite _Permissions_ you should upgrade.
