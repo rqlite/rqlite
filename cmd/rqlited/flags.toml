@@ -58,9 +58,11 @@ name = "HTTPAllowOrigin"
 cli = "http-allow-origin"
 section = "HTTP API"
 type = "string"
-short_help = "Value to set for Access-Control-Allow-Origin HTTP header"
+short_help = "Set Access-Control-Allow-Origin and trust a specific origin for browser writes"
 long_help = """
-You usually need to set this if you're using a browser-based application to interact with rqlite. You should set it to the website that is serving the browser-based application e.g. -http-allow-origin="https://example.com".
+By default, rqlite rejects cross-origin browser requests other than GET, HEAD and OPTIONS. The built-in console works without this flag. To allow a trusted web application to use the API, specify its exact origin, including the scheme and any non-default port, e.g. <code>-http-allow-origin="https://app.example.com"</code>. Only trust a site that should be able to make requests with the operator's credentials. The wildcard <code>*</code> sets the CORS response header but does not allow cross-origin browser writes.
+
+If a reverse proxy rewrites the Host header, preserve the original Host or set this flag to the console's public origin so requests without Sec-Fetch-Site pass the origin check.
 """
 default = ""
 
