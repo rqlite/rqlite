@@ -19,6 +19,8 @@ import (
 	"github.com/rqlite/go-sqlite3"
 )
 
+// Test_SQLForceQuery verifies that writes with RETURNING produce the same
+// results with and without the legacy ForceQuery flag.
 func Test_SQLForceQuery(t *testing.T) {
 	db, _ := mustCreateOnDiskDatabaseWAL(t)
 	defer db.Close()
@@ -51,7 +53,7 @@ func Test_SQLForceQuery(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to insert records: %s", err.Error())
 	}
-	if exp, got := `[{"last_insert_id":2,"rows_affected":1}]`, asJSON(r); exp != got {
+	if exp, got := `[{"columns":["id","name"],"types":["integer","text"],"values":[[2,"fiona"]]}]`, asJSON(r); exp != got {
 		t.Fatalf("unexpected results for query\nexp: %s\ngot: %s", exp, got)
 	}
 
@@ -928,6 +930,35 @@ func Test_DB_SeededRandom_SameOnEveryDatabase(t *testing.T) {
 	}
 }
 
+// Test_DB_ExecuteReturning verifies that result columns are preserved when a
+// write matches no rows and that comments and literals do not change the response.
+func Test_DB_ExecuteReturning(t *testing.T) {
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
+	defer db.Close()
+	mustExecute(db, `CREATE TABLE foo (id INTEGER PRIMARY KEY, name TEXT)`)
+
+	for _, tt := range []struct {
+		sql  string
+		want string
+	}{
+		{`INSERT INTO foo VALUES (1, 'RETURNING')`, `[{"last_insert_id":1,"rows_affected":1}]`},
+		{`UPDATE foo SET name = 'a' /* returning id */`, `[{"last_insert_id":1,"rows_affected":1}]`},
+		{`UPDATE foo SET name = 'b' WHERE id = 2 ReTuRnInG id`, `[{"columns":["id"],"types":["integer"]}]`},
+		{`WITH ids AS (SELECT 1) DELETE FROM foo WHERE id IN ids RETURNING name`, `[{"columns":["name"],"types":["text"],"values":[["a"]]}]`},
+		{`/* RETURNING */ ; PRAGMA journal_mode`, `[{}]`},
+	} {
+		results, err := db.ExecuteStringStmt(tt.sql)
+		if err != nil {
+			t.Fatalf("execute %q: %v", tt.sql, err)
+		}
+		if got := asJSON(results); got != tt.want {
+			t.Errorf("%q returned %s, want %s", tt.sql, got, tt.want)
+		}
+	}
+}
+
+// Test_DB_ExecuteMutationReturning verifies that successful writes with
+// RETURNING count as mutations even when they return no rows.
 func Test_DB_ExecuteMutationReturning(t *testing.T) {
 	db, _ := mustCreateOnDiskDatabaseWAL(t)
 	defer db.Close()
@@ -935,11 +966,11 @@ func Test_DB_ExecuteMutationReturning(t *testing.T) {
 
 	responses, err := db.Execute(&command.Request{
 		Statements: []*command.Statement{
-			{Sql: `INSERT INTO foo VALUES (1) RETURNING id`, ForceQuery: true},
-			{Sql: `UPDATE foo SET id = 2 WHERE id = 1 RETURNING id`, ForceQuery: true},
-			{Sql: `DELETE FROM foo WHERE id = 2 RETURNING id`, ForceQuery: true},
-			{Sql: `DELETE FROM foo WHERE id = 2 RETURNING id`, ForceQuery: true},
-			{Sql: `INSERT INTO foo VALUES (NULL) RETURNING id`, ForceQuery: true},
+			{Sql: `INSERT INTO foo VALUES (1) RETURNING id`},
+			{Sql: `UPDATE foo SET id = 2 WHERE id = 1 RETURNING id`},
+			{Sql: `DELETE FROM foo WHERE id = 2 RETURNING id`},
+			{Sql: `DELETE FROM foo WHERE id = 2 RETURNING id`},
+			{Sql: `INSERT INTO foo VALUES (NULL) RETURNING id`},
 		},
 	}, false)
 	if err != nil {
@@ -961,6 +992,40 @@ func Test_DB_ExecuteMutationReturning(t *testing.T) {
 	}
 	if responses[4].GetMutated() {
 		t.Fatal("failed write reported a mutation")
+	}
+}
+
+// Test_DB_RequestStatementResults verifies that a transaction can return rows
+// from a write to a newly created table and explain a write without applying it.
+func Test_DB_RequestStatementResults(t *testing.T) {
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
+	defer db.Close()
+	results, err := db.Request(&command.Request{
+		Transaction: true,
+		Statements: []*command.Statement{
+			{Sql: `CREATE TABLE foo (id INTEGER PRIMARY KEY)`},
+			{Sql: `INSERT INTO foo VALUES (1) RETURNING id`},
+			{Sql: `EXPLAIN QUERY PLAN DELETE FROM foo WHERE id = 1`},
+			{Sql: `SELECT id FROM foo`},
+			{Sql: `PRAGMA journal_mode`},
+		},
+	}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(results) != 5 {
+		t.Fatalf("unexpected results: %s", asJSON(results))
+	}
+	if !results[1].Mutated || results[2].Mutated || len(results[2].GetQ().GetColumns()) == 0 {
+		t.Fatalf("expected a write followed by a read-only query plan: %s", asJSON(results))
+	}
+	for _, i := range []int{1, 3} {
+		if got, want := asJSON(results[i:i+1]), `[{"columns":["id"],"types":["integer"],"values":[[1]]}]`; got != want {
+			t.Errorf("result %d = %s, want %s", i, got, want)
+		}
+	}
+	if got := asJSON(results[4:]); got != `[{}]` {
+		t.Errorf("unexpected PRAGMA result: %s", got)
 	}
 }
 
@@ -1477,6 +1542,33 @@ func Test_DB_WriteOnQueryDatabaseShouldFail(t *testing.T) {
 	}
 	if exp, got := `[{"columns":["COUNT(*)"],"types":["integer"],"values":[[1]]}]`, asJSON(ro); exp != got {
 		t.Fatalf("unexpected results for query\nexp: %s\ngot: %s", exp, got)
+	}
+}
+
+// Test_DB_StmtInfo verifies that SQLite reports result columns independently
+// of write access and identifies EXPLAIN even when it describes a write.
+func Test_DB_StmtInfo(t *testing.T) {
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
+	defer db.Close()
+	mustExecute(db, `CREATE TABLE foo (id INTEGER PRIMARY KEY)`)
+
+	for _, tt := range []struct {
+		sql  string
+		want StmtInfo
+	}{
+		{`SELECT * FROM foo`, StmtInfo{ReadOnly: true, ReturnsRows: true}},
+		{`INSERT INTO foo VALUES (?)`, StmtInfo{}},
+		{`DELETE FROM foo WHERE 0 RETURNING id`, StmtInfo{ReturnsRows: true}},
+		{`EXPLAIN UPDATE foo SET id = ?`, StmtInfo{ReturnsRows: true, Explain: true}},
+		{`EXPLAIN QUERY PLAN SELECT * FROM foo`, StmtInfo{ReadOnly: true, ReturnsRows: true, Explain: true}},
+	} {
+		got, err := db.StmtInfo(tt.sql)
+		if err != nil {
+			t.Fatalf("StmtInfo(%q): %v", tt.sql, err)
+		}
+		if got != tt.want {
+			t.Errorf("StmtInfo(%q) = %+v, want %+v", tt.sql, got, tt.want)
+		}
 	}
 }
 

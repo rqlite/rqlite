@@ -747,8 +747,8 @@ func Test_WritesPinTime(t *testing.T) {
 	host := fmt.Sprintf("http://%s", s.Addr().String())
 
 	sqls := []string{
-		`INSERT INTO foo VALUES(datetime('now'))`,
-		`INSERT INTO foo VALUES(datetime(?))`,
+		`INSERT INTO foo VALUES(datetime('now')) RETURNING *`,
+		`EXPLAIN INSERT INTO foo VALUES(datetime(?))`,
 	}
 	jsonBody := fmt.Sprintf(`[%q, [%q, "now"]]`, sqls[0], sqls[1])
 	textBody := sqls[0]
@@ -803,6 +803,10 @@ func Test_WritesPinTime(t *testing.T) {
 			for i, stmt := range req.Statements {
 				if stmt.Sql != expSQLs[i] {
 					t.Fatalf("statement %d was changed, exp %s, got %s", i, expSQLs[i], stmt.Sql)
+				}
+				// The HTTP layer leaves RETURNING and EXPLAIN detection to SQLite.
+				if stmt.ForceQuery || stmt.SqlExplain {
+					t.Fatalf("HTTP classified statement %d: %v", i, stmt)
 				}
 				// Each statement is stamped in turn with the time of this node,
 				// whether or not that time is to be pinned.

@@ -225,11 +225,16 @@ func (c *Conn) commit(tx *sql.Tx, lastStmt *command.Statement, pinTime bool) err
 	return tx.Commit()
 }
 
-// executeStmt runs a single statement which modifies the database. If pinTime
-// is set and the statement carries a timestamp, the statement is run with
-// that timestamp as the time SQLite sees as the current time, to the
-// millisecond.
-func (c *Conn) executeStmt(ctx context.Context, stmt *command.Statement, pinTime, xTime bool, eq execerQueryer, timeout time.Duration) (res *command.ExecuteQueryResponse, retErr error) {
+// executeStmt runs a write that has not yet been classified.
+func (c *Conn) executeStmt(ctx context.Context, stmt *command.Statement, pinTime, xTime bool, eq execerQueryer, timeout time.Duration) (*command.ExecuteQueryResponse, error) {
+	return c.executeStmtWithInfo(ctx, stmt, nil, pinTime, xTime, eq, timeout)
+}
+
+// executeStmtWithInfo runs a write using its classification on this connection.
+// If info is nil, it inspects the statement only when needed to detect RETURNING.
+// If pinTime is set and the statement carries a timestamp, SQLite sees that
+// timestamp as the current time, to the millisecond.
+func (c *Conn) executeStmtWithInfo(ctx context.Context, stmt *command.Statement, info *StmtInfo, pinTime, xTime bool, eq execerQueryer, timeout time.Duration) (res *command.ExecuteQueryResponse, retErr error) {
 	if ns := stmt.GetTimestamp().GetUnixNano(); pinTime && ns != 0 && c.clock != nil {
 		c.clock.Pin(time.Unix(0, ns))
 		defer c.clock.Unpin()
@@ -268,7 +273,17 @@ func (c *Conn) executeStmt(ctx context.Context, stmt *command.Statement, pinTime
 		return response, err
 	}
 
-	if stmt.ForceQuery {
+	query := stmt.ForceQuery
+	if info != nil {
+		query = query || (info.ReturnsRows && !isPragma(stmt.Sql))
+	} else if !query && mayHaveReturning(stmt.Sql) && !isPragma(stmt.Sql) {
+		info, err := c.StmtInfo(stmt.Sql)
+		if err != nil {
+			return response, err
+		}
+		query = info.ReturnsRows && !info.ReadOnly && !info.Explain
+	}
+	if query {
 		numExecutionsForceQueries.Add(1)
 		rows, err := c.queryStmt(ctx, stmt, xTime, eq)
 		if err != nil {
@@ -347,6 +362,30 @@ func (c *Conn) executeStmt(ctx context.Context, stmt *command.Statement, pinTime
 		}
 	}
 	return response, nil
+}
+
+// mayHaveReturning checks for the keyword without allocating a copy of the
+// SQL. A match only means SQLite needs to inspect the statement.
+func mayHaveReturning(sql string) bool {
+	const keyword = "RETURNING"
+	for i := 0; i+len(keyword) <= len(sql); i++ {
+		if (sql[i] == 'R' || sql[i] == 'r') && strings.EqualFold(sql[i:i+len(keyword)], keyword) {
+			return true
+		}
+	}
+	return false
+}
+
+// isPragma identifies PRAGMAs such as journal_mode that SQLite may classify
+// as writes with result columns. They keep their usual execute response.
+func isPragma(sql string) bool {
+	for {
+		token, rest := nextPragmaToken(sql)
+		if token != ";" {
+			return strings.EqualFold(token, "PRAGMA")
+		}
+		sql = rest
+	}
 }
 
 // totalChanger is a driver connection which counts the rows changed on it.
@@ -595,7 +634,7 @@ func (c *Conn) Request(ctx context.Context, req *command.Request, xTime bool) (e
 			continue
 		}
 
-		ro, err := c.StmtReadOnly(ss)
+		info, err := c.StmtInfo(ss)
 		if err != nil {
 			eqResponse = append(eqResponse, &command.ExecuteQueryResponse{
 				Result: &command.ExecuteQueryResponse_E{
@@ -608,7 +647,7 @@ func (c *Conn) Request(ctx context.Context, req *command.Request, xTime bool) (e
 			continue
 		}
 
-		if ro {
+		if info.ReadOnly || info.Explain {
 			rows, opErr := func() (*command.QueryRows, error) {
 				if ns := stmt.GetTimestamp().GetUnixNano(); req.PinTime && ns != 0 && c.clock != nil {
 					c.clock.Pin(time.Unix(0, ns))
@@ -629,7 +668,7 @@ func (c *Conn) Request(ctx context.Context, req *command.Request, xTime bool) (e
 				break
 			}
 		} else {
-			result, opErr := c.executeStmt(ctx, stmt, req.PinTime, xTime, eq, time.Duration(req.DbTimeout))
+			result, opErr := c.executeStmtWithInfo(ctx, stmt, &info, req.PinTime, xTime, eq, time.Duration(req.DbTimeout))
 			eqResponse = append(eqResponse, result)
 			if abortOnError(opErr) {
 				break
@@ -766,26 +805,37 @@ func (c *Conn) Dump(w io.Writer, tableNames ...string) (n int, retErr error) {
 	return 0, err
 }
 
-// StmtReadOnly returns whether the given SQL statement is read-only.
-// As per https://www.sqlite.org/c3ref/stmt_readonly.html, this function
-// may not return 100% correct results, but should cover most scenarios.
-func (c *Conn) StmtReadOnly(sql string) (bool, error) {
-	var readOnly bool
-	f := func(driverConn any) error {
-		c := driverConn.(*sqlite3.SQLiteConn)
-		drvStmt, err := c.Prepare(sql)
+// StmtInfo describes the first statement SQLite prepares from a SQL string.
+type StmtInfo struct {
+	ReadOnly    bool // For EXPLAIN, SQLite reports this for the underlying statement.
+	ReturnsRows bool // The statement has result columns, even if it produces zero rows.
+	Explain     bool // EXPLAIN or EXPLAIN QUERY PLAN.
+}
+
+// StmtInfo prepares the statement on this connection and reports its properties
+// without stepping it.
+func (c *Conn) StmtInfo(sql string) (StmtInfo, error) {
+	var info StmtInfo
+	err := c.conn.Raw(func(driverConn any) error {
+		drvStmt, err := driverConn.(*sqlite3.SQLiteConn).Prepare(sql)
 		if err != nil {
 			return err
 		}
-		sqliteStmt := drvStmt.(*sqlite3.SQLiteStmt)
-		readOnly = sqliteStmt.Readonly()
+		stmt := drvStmt.(*sqlite3.SQLiteStmt)
+		info = StmtInfo{
+			ReadOnly:    stmt.Readonly(),
+			ReturnsRows: stmt.ColumnCount() > 0,
+			Explain:     stmt.IsExplain(),
+		}
 		return drvStmt.Close()
-	}
+	})
+	return info, err
+}
 
-	if err := c.conn.Raw(f); err != nil {
-		return false, err
-	}
-	return readOnly, nil
+// StmtReadOnly reports SQLite's read-only classification of the statement.
+func (c *Conn) StmtReadOnly(sql string) (bool, error) {
+	info, err := c.StmtInfo(sql)
+	return info.ReadOnly, err
 }
 
 // schemaObjects returns every index, trigger and view of the database, in

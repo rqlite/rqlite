@@ -15,7 +15,7 @@ import (
 // Benchmark using strings.Contains
 func BenchmarkContains(b *testing.B) {
 	// The set of strings to search for
-	keywords := []string{"date", "time", "julianday", "unixepoch", "random", "returning"}
+	keywords := []string{"date", "time", "julianday", "unixepoch", "random"}
 	// Generate a random string
 	text := random.StringN(100)
 
@@ -31,7 +31,7 @@ func BenchmarkContains(b *testing.B) {
 // Benchmark using regular expressions
 func BenchmarkRegex(b *testing.B) {
 	// Compile the regex once
-	pattern := `(?i)date|time|julianday|unixepoch|random|returning`
+	pattern := `(?i)date|time|julianday|unixepoch|random`
 	regex := regexp.MustCompile(pattern)
 	// Generate a random string
 	text := random.StringN(100)

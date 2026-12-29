@@ -765,7 +765,7 @@ func (s *Service) handleSQLAnalyze(w http.ResponseWriter, r *http.Request, qp Qu
 			return res, nil
 		}
 
-		rwSQL, _, _, err := sql.RewriteAll(parsed, rwRand, rwTime)
+		rwSQL, _, err := sql.RewriteAll(parsed, rwRand, rwTime)
 		if err != nil {
 			res.Error = err.Error()
 			return res, nil
@@ -1519,15 +1519,6 @@ func (s *Service) queuedExecute(w http.ResponseWriter, r *http.Request, qp Query
 			return
 		}
 	}
-	if !qp.NoParse() {
-		// Neither time nor random functions are rewritten, as queued
-		// statements are always executed with the time they carry, and with
-		// the seed of the request they end up in.
-		if err := sql.Process(stmts, false, false); err != nil {
-			http.Error(w, fmt.Sprintf("SQL rewrite: %s", err.Error()), http.StatusInternalServerError)
-			return
-		}
-	}
 
 	var fc queue.FlushChannel
 	if qp.Wait() {
@@ -1582,15 +1573,6 @@ func (s *Service) execute(w http.ResponseWriter, r *http.Request, qp QueryParams
 		}
 	}
 	numExecuteStmtsRx.Add(int64(len(stmts)))
-	if !qp.NoParse() {
-		// Neither time nor random functions are rewritten. The request
-		// instead asks for each statement to be executed with the time it
-		// carries, and for its seed to be used.
-		if err := sql.Process(stmts, false, false); err != nil {
-			http.Error(w, fmt.Sprintf("SQL rewrite: %s", err.Error()), http.StatusInternalServerError)
-			return
-		}
-	}
 
 	seed, err := newSeed()
 	if err != nil {
@@ -1680,9 +1662,9 @@ func (s *Service) handleQuery(w http.ResponseWriter, r *http.Request, qp QueryPa
 	}
 	numQueryStmtsRx.Add(int64(len(queries)))
 
-	if !qp.NoParse() {
-		rLvl := qp.Level() == proto.ConsistencyLevel_STRONG
-		if err := sql.Process(queries, !qp.NoRewriteRandom() && rLvl, !qp.NoRewriteTime() && rLvl); err != nil {
+	rwRand, rwTime := !qp.NoRewriteRandom(), !qp.NoRewriteTime()
+	if qp.Level() == proto.ConsistencyLevel_STRONG && !qp.NoParse() && (rwRand || rwTime) {
+		if err := sql.Process(queries, rwRand, rwTime); err != nil {
 			http.Error(w, fmt.Sprintf("SQL rewrite: %s", err.Error()), http.StatusInternalServerError)
 			return
 		}
@@ -1757,16 +1739,6 @@ func (s *Service) handleRequest(w http.ResponseWriter, r *http.Request, qp Query
 		return
 	}
 	numRequestStmtsRx.Add(int64(len(stmts)))
-
-	if !qp.NoParse() {
-		// Neither time nor random functions are rewritten. The request
-		// instead asks for each statement to be executed with the time it
-		// carries, and for its seed to be used.
-		if err := sql.Process(stmts, false, false); err != nil {
-			http.Error(w, fmt.Sprintf("SQL rewrite: %s", err.Error()), http.StatusInternalServerError)
-			return
-		}
-	}
 
 	resp := NewResponse()
 	resp.Results.AssociativeJSON = qp.Associative()
