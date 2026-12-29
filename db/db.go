@@ -60,7 +60,7 @@ var (
 	numCheckpointWALTruncated    = stats.Counter("checkpoint_wal_truncated", metrics.Count, "Checkpoint manager operations that wrote a compacted WAL and truncated the source WAL.")
 	numExecutions                = stats.Counter("executions", metrics.Count, "Statements submitted to the database execute path.")
 	numExecutionErrors           = stats.Counter("execution_errors", metrics.Count, "Errors during SQL statement execution on the execute path.")
-	numExecutionsForceQueries    = stats.Counter("executions_force_queries", metrics.Count, "Executed statements explicitly forced through the query path to return rows.")
+	numExecutionsForceQueries    = stats.Counter("executions_force_queries", metrics.Count, "Execute statements run through the query path to return rows.")
 	numQueries                   = stats.Counter("queries", metrics.Count, "Statements submitted to the database query path, including internal queries.")
 	numQueryErrors               = stats.Counter("query_errors", metrics.Count, "Errors recorded while running database queries.")
 	numRequests                  = stats.Counter("requests", metrics.Count, "Statements submitted to the unified database request path.")

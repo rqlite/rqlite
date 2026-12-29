@@ -268,7 +268,15 @@ func (c *Conn) executeStmt(ctx context.Context, stmt *command.Statement, pinTime
 		return response, err
 	}
 
-	if stmt.ForceQuery {
+	query := stmt.ForceQuery
+	if !query && mayHaveReturning(stmt.Sql) && !isPragma(stmt.Sql) {
+		info, err := c.StmtInfo(stmt.Sql)
+		if err != nil {
+			return response, err
+		}
+		query = info.ReturnsRows && !info.ReadOnly && !info.Explain
+	}
+	if query {
 		numExecutionsForceQueries.Add(1)
 		rows, err := c.queryStmt(ctx, stmt, xTime, eq)
 		if err != nil {
@@ -347,6 +355,30 @@ func (c *Conn) executeStmt(ctx context.Context, stmt *command.Statement, pinTime
 		}
 	}
 	return response, nil
+}
+
+// mayHaveReturning checks for the keyword without allocating a copy of the
+// SQL. A match only means SQLite needs to inspect the statement.
+func mayHaveReturning(sql string) bool {
+	const keyword = "RETURNING"
+	for i := 0; i+len(keyword) <= len(sql); i++ {
+		if (sql[i] == 'R' || sql[i] == 'r') && strings.EqualFold(sql[i:i+len(keyword)], keyword) {
+			return true
+		}
+	}
+	return false
+}
+
+// isPragma identifies PRAGMAs such as journal_mode that SQLite may classify
+// as writes with result columns. They keep their usual execute response.
+func isPragma(sql string) bool {
+	for {
+		token, rest := nextPragmaToken(sql)
+		if token != ";" {
+			return strings.EqualFold(token, "PRAGMA")
+		}
+		sql = rest
+	}
 }
 
 // totalChanger is a driver connection which counts the rows changed on it.

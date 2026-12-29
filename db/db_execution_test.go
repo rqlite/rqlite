@@ -19,6 +19,8 @@ import (
 	"github.com/rqlite/go-sqlite3"
 )
 
+// Test_SQLForceQuery verifies that writes with RETURNING produce the same
+// results with and without the legacy ForceQuery flag.
 func Test_SQLForceQuery(t *testing.T) {
 	db, _ := mustCreateOnDiskDatabaseWAL(t)
 	defer db.Close()
@@ -51,7 +53,7 @@ func Test_SQLForceQuery(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to insert records: %s", err.Error())
 	}
-	if exp, got := `[{"last_insert_id":2,"rows_affected":1}]`, asJSON(r); exp != got {
+	if exp, got := `[{"columns":["id","name"],"types":["integer","text"],"values":[[2,"fiona"]]}]`, asJSON(r); exp != got {
 		t.Fatalf("unexpected results for query\nexp: %s\ngot: %s", exp, got)
 	}
 
@@ -928,6 +930,35 @@ func Test_DB_SeededRandom_SameOnEveryDatabase(t *testing.T) {
 	}
 }
 
+// Test_DB_ExecuteReturning verifies that result columns are preserved when a
+// write matches no rows and that comments and literals do not change the response.
+func Test_DB_ExecuteReturning(t *testing.T) {
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
+	defer db.Close()
+	mustExecute(db, `CREATE TABLE foo (id INTEGER PRIMARY KEY, name TEXT)`)
+
+	for _, tt := range []struct {
+		sql  string
+		want string
+	}{
+		{`INSERT INTO foo VALUES (1, 'RETURNING')`, `[{"last_insert_id":1,"rows_affected":1}]`},
+		{`UPDATE foo SET name = 'a' /* returning id */`, `[{"last_insert_id":1,"rows_affected":1}]`},
+		{`UPDATE foo SET name = 'b' WHERE id = 2 ReTuRnInG id`, `[{"columns":["id"],"types":["integer"]}]`},
+		{`WITH ids AS (SELECT 1) DELETE FROM foo WHERE id IN ids RETURNING name`, `[{"columns":["name"],"types":["text"],"values":[["a"]]}]`},
+		{`/* RETURNING */ ; PRAGMA journal_mode`, `[{}]`},
+	} {
+		results, err := db.ExecuteStringStmt(tt.sql)
+		if err != nil {
+			t.Fatalf("execute %q: %v", tt.sql, err)
+		}
+		if got := asJSON(results); got != tt.want {
+			t.Errorf("%q returned %s, want %s", tt.sql, got, tt.want)
+		}
+	}
+}
+
+// Test_DB_ExecuteMutationReturning verifies that successful writes with
+// RETURNING count as mutations even when they return no rows.
 func Test_DB_ExecuteMutationReturning(t *testing.T) {
 	db, _ := mustCreateOnDiskDatabaseWAL(t)
 	defer db.Close()
@@ -935,11 +966,11 @@ func Test_DB_ExecuteMutationReturning(t *testing.T) {
 
 	responses, err := db.Execute(&command.Request{
 		Statements: []*command.Statement{
-			{Sql: `INSERT INTO foo VALUES (1) RETURNING id`, ForceQuery: true},
-			{Sql: `UPDATE foo SET id = 2 WHERE id = 1 RETURNING id`, ForceQuery: true},
-			{Sql: `DELETE FROM foo WHERE id = 2 RETURNING id`, ForceQuery: true},
-			{Sql: `DELETE FROM foo WHERE id = 2 RETURNING id`, ForceQuery: true},
-			{Sql: `INSERT INTO foo VALUES (NULL) RETURNING id`, ForceQuery: true},
+			{Sql: `INSERT INTO foo VALUES (1) RETURNING id`},
+			{Sql: `UPDATE foo SET id = 2 WHERE id = 1 RETURNING id`},
+			{Sql: `DELETE FROM foo WHERE id = 2 RETURNING id`},
+			{Sql: `DELETE FROM foo WHERE id = 2 RETURNING id`},
+			{Sql: `INSERT INTO foo VALUES (NULL) RETURNING id`},
 		},
 	}, false)
 	if err != nil {
