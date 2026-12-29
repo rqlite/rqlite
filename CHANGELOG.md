@@ -13,6 +13,7 @@
 - [PR #3226](https://github.com/rqlite/rqlite/pull/3226): Remove all Recovery database files after node recovery. Fixes issue [#3225](https://github.com/rqlite/rqlite/issues/3225). Thanks @JasenKostelac, @ump45nose
 - [PR #3229](https://github.com/rqlite/rqlite/pull/3229): auto/restore: fix race in download byte accounting. Thanks @Pika-Gopher
 - [PR #3234](https://github.com/rqlite/rqlite/pull/3234): Roll back any open transactions before returning read-only connections to the pool.
+- [PR #3232](https://github.com/rqlite/rqlite/pull/3232): Check the origin of browser requests to the HTTP API. Thanks @NotACop38
 
 ## v10.11.1 (December 26th 2026)
 This release addresses a _moderate_ severity security vulnerability. A user with [query-only permissions](https://rqlite.io/docs/guides/security/) could craft a query that would allow them to create temporary views. The main database would not be affected, but query results for all users could be. If you use rqlite _Permissions_ you should upgrade.
