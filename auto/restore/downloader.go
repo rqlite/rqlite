@@ -8,6 +8,7 @@ import (
 	"io"
 	"log"
 	"os"
+	"sync/atomic"
 	"time"
 
 	"github.com/rqlite/rqlite/v10/internal/fsutil"
@@ -99,7 +100,7 @@ func (d *Downloader) Do(ctx context.Context, w io.Writer, timeout time.Duration)
 		if err == nil {
 			numDownloadsOK.Add(1)
 			if cw != nil {
-				numDownloadBytes.Add(cw.count)
+				numDownloadBytes.Add(cw.count.Load())
 			}
 		} else {
 			numDownloadsFail.Add(1)
@@ -151,12 +152,12 @@ func (d *Downloader) Do(ctx context.Context, w io.Writer, timeout time.Duration)
 
 type countingWriterAt struct {
 	writerAt io.WriterAt
-	count    int64
+	count    atomic.Int64
 }
 
 func (c *countingWriterAt) WriteAt(p []byte, off int64) (n int, err error) {
 	n, err = c.writerAt.WriteAt(p, off)
-	c.count += int64(n)
+	c.count.Add(int64(n))
 	return
 }
 
