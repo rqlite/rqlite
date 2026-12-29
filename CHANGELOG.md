@@ -12,6 +12,7 @@
 - [PR #3228](https://github.com/rqlite/rqlite/pull/3228): Set cluster client connection timeout to 30 secs. Fixes issue [#3221](https://github.com/rqlite/rqlite/issues/3221). Thanks @joshdoesthis
 - [PR #3226](https://github.com/rqlite/rqlite/pull/3226): Remove all Recovery database files after node recovery. Fixes issue [#3225](https://github.com/rqlite/rqlite/issues/3225). Thanks @JasenKostelac, @ump45nose
 - [PR #3229](https://github.com/rqlite/rqlite/pull/3229): auto/restore: fix race in download byte accounting. Thanks @Pika-Gopher
+- [PR #3234](https://github.com/rqlite/rqlite/pull/3234): Roll back any open transactions before returning read-only connections to the pool. Thanks @carfeii
 - [PR #3232](https://github.com/rqlite/rqlite/pull/3232): Check the origin of browser requests to the HTTP API. Thanks @NotACop38
 
 ## v10.11.1 (December 26th 2026)

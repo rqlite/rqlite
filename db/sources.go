@@ -34,6 +34,10 @@ type pool struct {
 	// functions which can be seeded.
 	seededRandom bool
 
+	// rollbackOnClose ends any open transaction before a connection
+	// is returned to this pool.
+	rollbackOnClose bool
+
 	// pragmaPolicy is shared by connections from the same pool.
 	// Each new connection installs it before serving client SQL.
 	pragmaPolicy *sqlite3.PragmaPolicy
@@ -78,6 +82,7 @@ func (p *pool) acquire(ctx context.Context) (*Conn, error) {
 	c.pragmaPolicy = p.pragmaPolicy
 	c.clock = p.clock
 	c.seededRandom = p.seededRandom
+	c.rollbackOnClose = p.rollbackOnClose
 	c.release = p.release
 	return c, nil
 }
@@ -245,6 +250,7 @@ type readerPool struct {
 func openReaderPool(cfg *ConnConfig, path string, wal bool, logger *log.Logger) *readerPool {
 	dsn := MakeDSN(path, NoVFS, ModeReadOnly, cfg.ForeignKeys, wal)
 	p := &readerPool{newPool(cfg, dsn, logger, nil, &readerPragmas)}
+	p.rollbackOnClose = true
 	p.sqlDB.SetConnMaxIdleTime(30 * time.Second)
 	return p
 }
