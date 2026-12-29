@@ -70,8 +70,8 @@ func (c *Conn) Close() error {
 
 func (c *Conn) returnToPool() error {
 	if c.rollbackOnClose {
-		// A reader can hold a snapshot across several queries. Release it
-		// before the reader goes idle so it cannot block WAL checkpoints.
+		// A read transaction can span several queries. End it before the
+		// reader goes idle so it cannot block WAL checkpoints.
 		open, err := c.InTransaction()
 		if err == nil && open {
 			err = c.exec(context.Background(), "ROLLBACK")
