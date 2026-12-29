@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"os"
+	"sync"
 	"testing"
 	"time"
 )
@@ -64,6 +66,57 @@ func TestDownloader_Do(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// Test_CountingWriterAtConcurrent verifies that concurrent writes preserve
+// their contents and contribute all written bytes to the count.
+func Test_CountingWriterAtConcurrent(t *testing.T) {
+	const workers, writes = 8, 512
+	f, err := os.CreateTemp(t.TempDir(), "counting-writer")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+
+	cw := &countingWriterAt{writerAt: f}
+	start := make(chan struct{})
+	errs := make(chan error, workers)
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			<-start
+			data := []byte{byte(i + 1)}
+			for j := 0; j < writes; j++ {
+				n, err := cw.WriteAt(data, int64(i*writes+j))
+				if err != nil || n != len(data) {
+					errs <- fmt.Errorf("write returned %d bytes: %v", n, err)
+					return
+				}
+			}
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatal(err)
+	}
+
+	if got, want := cw.count.Load(), int64(workers*writes); got != want {
+		t.Errorf("count = %d, want %d", got, want)
+	}
+	data, err := os.ReadFile(f.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < workers; i++ {
+		want := bytes.Repeat([]byte{byte(i + 1)}, writes)
+		if len(data) < (i+1)*writes || !bytes.Equal(data[i*writes:(i+1)*writes], want) {
+			t.Fatalf("unexpected contents for writer %d", i)
+		}
 	}
 }
 
