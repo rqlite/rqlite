@@ -179,9 +179,9 @@ func Test_HasAllowOriginHeader(t *testing.T) {
 // Test_SetAllowOriginInvalid verifies that an invalid origin returns an error
 // and leaves the previous origin trusted.
 func Test_SetAllowOriginInvalid(t *testing.T) {
-	const app = "https://app.example.org"
+	const trustedSite = "https://app.example.org"
 	for _, tc := range []struct {
-		name, origin string
+		name, invalidOrigin string
 	}{
 		{"opaque origin", "null"},
 		{"missing scheme", "example.org"},
@@ -193,18 +193,18 @@ func Test_SetAllowOriginInvalid(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			m := &MockStore{}
 			s := New("", m, nil, proxy.New(m, nil), nil)
-			if err := s.SetAllowOrigin(app); err != nil {
+			if err := s.SetAllowOrigin(trustedSite); err != nil {
 				t.Fatal(err)
 			}
-			if err := s.SetAllowOrigin(tc.origin); err == nil {
-				t.Fatalf("expected an error for origin %q", tc.origin)
+			if err := s.SetAllowOrigin(tc.invalidOrigin); err == nil {
+				t.Fatalf("expected an error for origin %q", tc.invalidOrigin)
 			}
-			if got := s.AllowOrigin(); got != app {
-				t.Fatalf("allowed origin is %q, want %q", got, app)
+			if got := s.AllowOrigin(); got != trustedSite {
+				t.Fatalf("allowed origin is %q, want %q", got, trustedSite)
 			}
 
 			r := httptest.NewRequest(http.MethodPost, "/db/execute", strings.NewReader(`["SELECT 1"]`))
-			r.Header.Set("Origin", app)
+			r.Header.Set("Origin", trustedSite)
 			r.Header.Set("Sec-Fetch-Site", "cross-site")
 			w := httptest.NewRecorder()
 			s.ServeHTTP(w, r)
@@ -218,27 +218,27 @@ func Test_SetAllowOriginInvalid(t *testing.T) {
 // Test_CrossOriginProtection verifies that cross-origin browser writes are
 // rejected before authentication, even when the browser sends valid credentials.
 func Test_CrossOriginProtection(t *testing.T) {
-	const node = "http://db.example.com:4001"
-	const other = "https://other.example.org"
+	const nodeOrigin = "http://db.example.com:4001"
+	const evilSite = "https://evil.example.org"
 	for _, tc := range []struct {
-		name, method, path, body string
-		origin, fetchSite        string
-		statusExp                int
+		name, method, path, body      string
+		requestOrigin, fetchSiteValue string
+		statusExp                     int
 	}{
-		{"execute", "POST", "/db/execute", "INSERT INTO t VALUES (1)", other, "cross-site", http.StatusForbidden},
-		{"queued execute", "POST", "/db/execute?queue", `["INSERT INTO t VALUES (1)"]`, other, "cross-site", http.StatusForbidden},
-		{"request", "POST", "/db/request", `["INSERT INTO t VALUES (1)"]`, other, "", http.StatusForbidden},
+		{"execute", "POST", "/db/execute", "INSERT INTO t VALUES (1)", evilSite, "cross-site", http.StatusForbidden},
+		{"queued execute", "POST", "/db/execute?queue", `["INSERT INTO t VALUES (1)"]`, evilSite, "cross-site", http.StatusForbidden},
+		{"request", "POST", "/db/request", `["INSERT INTO t VALUES (1)"]`, evilSite, "", http.StatusForbidden},
 		{"fetch metadata only", "POST", "/db/execute", "SELECT 1", "", "cross-site", http.StatusForbidden},
 		{"same site", "POST", "/db/execute", "SELECT 1", "http://app.example.com", "same-site", http.StatusForbidden},
 		{"different port", "POST", "/db/execute", "SELECT 1", "http://db.example.com:8000", "", http.StatusForbidden},
 		{"opaque origin", "POST", "/db/execute", "SELECT 1", "null", "", http.StatusForbidden},
-		{"cluster change", "DELETE", "/remove", `{"id":"n1"}`, other, "cross-site", http.StatusForbidden},
-		{"same origin", "POST", "/db/execute", "SELECT 1", node, "same-origin", http.StatusOK},
-		{"matching host", "POST", "/db/execute", "SELECT 1", node, "", http.StatusOK},
+		{"cluster change", "DELETE", "/remove", `{"id":"n1"}`, evilSite, "cross-site", http.StatusForbidden},
+		{"same origin", "POST", "/db/execute", "SELECT 1", nodeOrigin, "same-origin", http.StatusOK},
+		{"matching host", "POST", "/db/execute", "SELECT 1", nodeOrigin, "", http.StatusOK},
 		{"non-browser", "POST", "/db/execute", "SELECT 1", "", "", http.StatusOK},
-		{"navigation", "GET", "/console/", "", other, "cross-site", http.StatusOK},
-		{"head", "HEAD", "/console/", "", other, "cross-site", http.StatusOK},
-		{"preflight", "OPTIONS", "/db/execute", "", other, "cross-site", http.StatusOK},
+		{"navigation", "GET", "/console/", "", evilSite, "cross-site", http.StatusOK},
+		{"head", "HEAD", "/console/", "", evilSite, "cross-site", http.StatusOK},
+		{"preflight", "OPTIONS", "/db/execute", "", evilSite, "cross-site", http.StatusOK},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			creds := &mockCredentialStore{aaFunc: func(user, password, perm string) bool {
@@ -249,14 +249,14 @@ func Test_CrossOriginProtection(t *testing.T) {
 			}}
 			m := &MockStore{}
 			s := New("", m, nil, proxy.New(m, nil), creds)
-			r := httptest.NewRequest(tc.method, node+tc.path, strings.NewReader(tc.body))
+			r := httptest.NewRequest(tc.method, nodeOrigin+tc.path, strings.NewReader(tc.body))
 			r.SetBasicAuth("operator", "secret")
 			r.Header.Set("Content-Type", "text/plain")
-			if tc.origin != "" {
-				r.Header.Set("Origin", tc.origin)
+			if tc.requestOrigin != "" {
+				r.Header.Set("Origin", tc.requestOrigin)
 			}
-			if tc.fetchSite != "" {
-				r.Header.Set("Sec-Fetch-Site", tc.fetchSite)
+			if tc.fetchSiteValue != "" {
+				r.Header.Set("Sec-Fetch-Site", tc.fetchSiteValue)
 			}
 			w := httptest.NewRecorder()
 			s.ServeHTTP(w, r)
@@ -270,38 +270,41 @@ func Test_CrossOriginProtection(t *testing.T) {
 // Test_CrossOriginTrust verifies that changing or clearing the allowed origin
 // revokes the previous site's access, even when authentication is disabled.
 func Test_CrossOriginTrust(t *testing.T) {
-	const app = "https://app.example.org"
-	const other = "https://other.example.org"
+	const originalSite = "https://app.example.org"
+	const replacementSite = "https://new-app.example.org"
+	const evilSite = "https://evil.example.org"
+
+	// Reuse the service to check that replacing or clearing the origin revokes trust.
 	m := &MockStore{}
 	s := New("", m, nil, proxy.New(m, nil), nil)
 	for _, tc := range []struct {
-		allow, origin, fetchSite string
-		statusExp                int
+		allowedOrigin, requestOrigin, fetchSiteValue string
+		statusExp                                    int
 	}{
-		{"", app, "cross-site", http.StatusForbidden},
-		{app, app, "cross-site", http.StatusOK},
-		{app, other, "cross-site", http.StatusForbidden},
-		{other, app, "cross-site", http.StatusForbidden},
-		{other, other, "", http.StatusOK},
-		{"", other, "", http.StatusForbidden},
-		{"*", app, "cross-site", http.StatusForbidden},
+		{"", originalSite, "cross-site", http.StatusForbidden},
+		{originalSite, originalSite, "cross-site", http.StatusOK},
+		{originalSite, evilSite, "cross-site", http.StatusForbidden},
+		{replacementSite, originalSite, "cross-site", http.StatusForbidden},
+		{replacementSite, replacementSite, "", http.StatusOK},
+		{"", replacementSite, "", http.StatusForbidden},
+		{"*", evilSite, "cross-site", http.StatusForbidden},
 	} {
-		if err := s.SetAllowOrigin(tc.allow); err != nil {
-			t.Fatalf("setting allowed origin %q: %v", tc.allow, err)
+		if err := s.SetAllowOrigin(tc.allowedOrigin); err != nil {
+			t.Fatalf("setting allowed origin %q: %v", tc.allowedOrigin, err)
 		}
 		r := httptest.NewRequest(http.MethodPost, "/db/execute", strings.NewReader(`["SELECT 1"]`))
 		r.Header.Set("Content-Type", "application/json")
-		r.Header.Set("Origin", tc.origin)
-		if tc.fetchSite != "" {
-			r.Header.Set("Sec-Fetch-Site", tc.fetchSite)
+		r.Header.Set("Origin", tc.requestOrigin)
+		if tc.fetchSiteValue != "" {
+			r.Header.Set("Sec-Fetch-Site", tc.fetchSiteValue)
 		}
 		w := httptest.NewRecorder()
 		s.ServeHTTP(w, r)
 		if w.Code != tc.statusExp {
-			t.Errorf("allow %q, origin %q: got %d, want %d", tc.allow, tc.origin, w.Code, tc.statusExp)
+			t.Errorf("allowed origin %q, request origin %q: got %d, want %d", tc.allowedOrigin, tc.requestOrigin, w.Code, tc.statusExp)
 		}
-		if got := w.Header().Get(AllowOriginHeader); got != tc.allow {
-			t.Errorf("got %s %q, want %q", AllowOriginHeader, got, tc.allow)
+		if got := w.Header().Get(AllowOriginHeader); got != tc.allowedOrigin {
+			t.Errorf("got %s %q, want %q", AllowOriginHeader, got, tc.allowedOrigin)
 		}
 	}
 }
