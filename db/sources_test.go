@@ -2,6 +2,8 @@ package db
 
 import (
 	"context"
+	"database/sql/driver"
+	"errors"
 	"fmt"
 	"sync"
 	"testing"
@@ -26,6 +28,91 @@ func Test_Pool_PragmaPolicy(t *testing.T) {
 		if conn.pragmaPolicy != policy {
 			t.Fatal("connection did not inherit the pool's PRAGMA policy")
 		}
+	}
+}
+
+// Test_ReaderPool_ReleaseTransaction verifies that returning a reader with
+// an unfinished transaction allows immediate WAL truncation and lets the
+// next query see newly committed data.
+func Test_ReaderPool_ReleaseTransaction(t *testing.T) {
+	for _, begin := range []string{"BEGIN", "SAVEPOINT s"} {
+		t.Run(begin, func(t *testing.T) {
+			db, _ := mustCreateOnDiskDatabaseWAL(t)
+			defer db.Close()
+			db.SetMaxReadOnlyConns(1)
+			mustExecute(db, "CREATE TABLE foo(v INTEGER); INSERT INTO foo VALUES(1)")
+
+			const query = "SELECT v FROM foo"
+			rows, err := db.Query(&command.Request{Statements: []*command.Statement{
+				{Sql: begin}, {Sql: query},
+			}}, false)
+			if err != nil || len(rows) != 2 || rows[0].Error != "" || asJSON(rows[1].Values) != "[[1]]" {
+				t.Fatalf("initial query returned %v, %v", rows, err)
+			}
+			if got := db.readers.poolStats().Idle; got != 1 {
+				t.Fatalf("expected the reader to be available for reuse, got %d idle", got)
+			}
+
+			mustExecute(db, "UPDATE foo SET v=2")
+			// Try to truncate the WAL while the reader is idle. If the reader
+			// hadn't rolled back its transaction, it would block this checkpoint.
+			if err := db.CheckpointTruncateWithTimeout(0); err != nil {
+				t.Errorf("checkpoint with idle reader: %v", err)
+			}
+			if got := asJSON(mustQuery(db, query)[0].Values); got != "[[2]]" {
+				t.Errorf("next query returned %s, want [[2]]", got)
+			}
+		})
+	}
+}
+
+// Test_ReaderPool_QueryError verifies that a statement error after BEGIN
+// leaves the reader ready to start a new transaction.
+func Test_ReaderPool_QueryError(t *testing.T) {
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
+	defer db.Close()
+	db.SetMaxReadOnlyConns(1)
+	rows, err := db.Query(&command.Request{Statements: []*command.Statement{
+		{Sql: "BEGIN"}, {Sql: "SELECT * FROM missing"},
+	}}, false)
+	if err != nil || len(rows) != 2 || rows[0].Error != "" || rows[1].Error == "" {
+		t.Fatalf("expected only the second statement to fail, got %v, %v", rows, err)
+	}
+	if open, err := db.readers.inTransaction(); err != nil || open {
+		t.Fatalf("reader transaction open after query error: %t, %v", open, err)
+	}
+}
+
+// Test_ReaderPool_RollbackFailure verifies that a reader whose transaction
+// cannot be rolled back is discarded and Close reports the failure.
+func Test_ReaderPool_RollbackFailure(t *testing.T) {
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
+	defer db.Close()
+	reader, err := db.AcquireReader(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	if err := reader.exec(t.Context(), "BEGIN"); err != nil {
+		t.Fatal(err)
+	}
+	// Make SQLite reject the cleanup statement on this connection.
+	if err := reader.conn.Raw(func(raw any) error {
+		raw.(*sqlite3.SQLiteConn).RegisterAuthorizer(func(op int, arg, _, _ string) int {
+			if op == sqlite3.SQLITE_TRANSACTION && arg == "ROLLBACK" {
+				return sqlite3.SQLITE_DENY
+			}
+			return sqlite3.SQLITE_OK
+		})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := reader.Close(); !errors.Is(err, driver.ErrBadConn) {
+		t.Errorf("expected a discarded connection, got %v", err)
+	}
+	if got := db.readers.poolStats().OpenConnections; got != 0 {
+		t.Errorf("expected no remaining readers, got %d", got)
 	}
 }
 

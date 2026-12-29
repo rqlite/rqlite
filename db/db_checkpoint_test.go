@@ -3,6 +3,7 @@ package db
 import (
 	"bytes"
 	"context"
+	"database/sql"
 	"io"
 	"os"
 	"sync"
@@ -395,22 +396,7 @@ func Test_WALDatabaseCheckpoint_RestartTimeout(t *testing.T) {
 		}
 	}
 
-	blockingDB, err := Open(path, false, true)
-	if err != nil {
-		t.Fatalf("failed to open blocking database in WAL mode: %s", err.Error())
-	}
-	defer blockingDB.Close()
-	_, err = blockingDB.QueryStringStmt(`BEGIN TRANSACTION`)
-	if err != nil {
-		t.Fatalf("failed to execute query on single node: %s", err.Error())
-	}
-	rows, err := blockingDB.QueryStringStmt(`SELECT COUNT(*) FROM foo`)
-	if err != nil {
-		t.Fatalf("failed to execute query on single node: %s", err.Error())
-	}
-	if exp, got := `[{"columns":["COUNT(*)"],"types":["integer"],"values":[[50]]}]`, asJSON(rows); exp != got {
-		t.Fatalf("expected %s, got %s", exp, got)
-	}
+	reader := mustHoldReadTransaction(t, db, 50)
 
 	meta, err := db.CheckpointWithTimeout(CheckpointRestart, 250*time.Millisecond)
 	if err != nil {
@@ -441,7 +427,9 @@ func Test_WALDatabaseCheckpoint_RestartTimeout(t *testing.T) {
 		t.Fatalf("wal file header should be unchanged after post-failed-checkpoint write")
 	}
 
-	blockingDB.Close()
+	if err := reader.Rollback(); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := db.CheckpointWithTimeout(CheckpointRestart, 250*time.Millisecond); err != nil {
 		t.Fatalf("failed to checkpoint database: %s", err.Error())
 	}
@@ -470,22 +458,7 @@ func Test_WALDatabaseCheckpoint_TruncateTimeout(t *testing.T) {
 	}
 
 	preWALBytes := mustReadBytes(db.WALPath())
-	blockingDB, err := Open(path, false, true)
-	if err != nil {
-		t.Fatalf("failed to open blocking database in WAL mode: %s", err.Error())
-	}
-	defer blockingDB.Close()
-	_, err = blockingDB.QueryStringStmt(`BEGIN TRANSACTION`)
-	if err != nil {
-		t.Fatalf("failed to execute query on single node: %s", err.Error())
-	}
-	rows, err := blockingDB.QueryStringStmt(`SELECT COUNT(*) FROM foo`)
-	if err != nil {
-		t.Fatalf("failed to execute query on single node: %s", err.Error())
-	}
-	if exp, got := `[{"columns":["COUNT(*)"],"types":["integer"],"values":[[50]]}]`, asJSON(rows); exp != got {
-		t.Fatalf("expected %s, got %s", exp, got)
-	}
+	reader := mustHoldReadTransaction(t, db, 50)
 
 	meta, err := db.CheckpointWithTimeout(CheckpointRestart, 250*time.Millisecond)
 	if err != nil {
@@ -507,7 +480,7 @@ func Test_WALDatabaseCheckpoint_TruncateTimeout(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to execute INSERT on single node: %s", err.Error())
 	}
-	rows, err = db.QueryStringStmt(`SELECT COUNT(*) FROM foo`)
+	rows, err := db.QueryStringStmt(`SELECT COUNT(*) FROM foo`)
 	if err != nil {
 		t.Fatalf("failed to execute query on single node: %s", err.Error())
 	}
@@ -519,7 +492,9 @@ func Test_WALDatabaseCheckpoint_TruncateTimeout(t *testing.T) {
 		t.Fatalf("wal file header should be unchanged after post-failed-TRUNCATE checkpoint write")
 	}
 
-	blockingDB.Close()
+	if err := reader.Rollback(); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := db.CheckpointWithTimeout(CheckpointTruncate, 250*time.Millisecond); err != nil {
 		t.Fatalf("failed to checkpoint database: %s", err.Error())
 	}
@@ -624,6 +599,30 @@ func Test_WALDatabaseCheckpointTruncateFail_Blocked(t *testing.T) {
 	if blockErr != nil {
 		t.Fatalf("expected checkpoint to succeed after blocking read was cancelled, got error: %s", blockErr.Error())
 	}
+}
+
+// mustHoldReadTransaction verifies the row count in foo and keeps the read
+// transaction open until the caller rolls it back.
+//
+// Use database/sql directly to keep the transaction open during the
+// checkpoint. DB.Query returns the read-only connection to the pool
+// after each request, rolling back any open transaction by default.
+func mustHoldReadTransaction(t *testing.T, db *DB, want int) *sql.Tx {
+	t.Helper()
+	tx, err := db.readers.sqlDB.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { tx.Rollback() })
+	// BEGIN alone does not acquire a read lock.
+	var count int
+	if err := tx.QueryRow("SELECT COUNT(*) FROM foo").Scan(&count); err != nil {
+		t.Fatal(err)
+	}
+	if count != want {
+		t.Fatalf("reader saw %d rows, want %d", count, want)
+	}
+	return tx
 }
 
 func mustReadBytes(path string) []byte {
