@@ -1098,16 +1098,20 @@ func (db *DB) Dump(w io.Writer, tableNames ...string) (int, error) {
 	return conn.Dump(w, tableNames...)
 }
 
-// StmtReadOnly returns whether the given SQL statement is read-only.
-// As per https://www.sqlite.org/c3ref/stmt_readonly.html, this function
-// may not return 100% correct results, but should cover most scenarios.
-func (db *DB) StmtReadOnly(sql string) (bool, error) {
+// StmtInfo reports the properties of the first statement on a reader connection.
+func (db *DB) StmtInfo(sql string) (StmtInfo, error) {
 	conn, err := db.AcquireReader(context.Background())
 	if err != nil {
-		return false, err
+		return StmtInfo{}, err
 	}
 	defer conn.Close()
-	return conn.StmtReadOnly(sql)
+	return conn.StmtInfo(sql)
+}
+
+// StmtReadOnly reports SQLite's read-only classification of the statement.
+func (db *DB) StmtReadOnly(sql string) (bool, error) {
+	info, err := db.StmtInfo(sql)
+	return info.ReadOnly, err
 }
 
 func (db *DB) pragmas() (map[string]any, error) {

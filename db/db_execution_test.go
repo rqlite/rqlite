@@ -1480,6 +1480,33 @@ func Test_DB_WriteOnQueryDatabaseShouldFail(t *testing.T) {
 	}
 }
 
+// Test_DB_StmtInfo verifies that SQLite reports result columns independently
+// of write access and identifies EXPLAIN even when it describes a write.
+func Test_DB_StmtInfo(t *testing.T) {
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
+	defer db.Close()
+	mustExecute(db, `CREATE TABLE foo (id INTEGER PRIMARY KEY)`)
+
+	for _, tt := range []struct {
+		sql  string
+		want StmtInfo
+	}{
+		{`SELECT * FROM foo`, StmtInfo{ReadOnly: true, ReturnsRows: true}},
+		{`INSERT INTO foo VALUES (?)`, StmtInfo{}},
+		{`DELETE FROM foo WHERE 0 RETURNING id`, StmtInfo{ReturnsRows: true}},
+		{`EXPLAIN UPDATE foo SET id = ?`, StmtInfo{ReturnsRows: true, Explain: true}},
+		{`EXPLAIN QUERY PLAN SELECT * FROM foo`, StmtInfo{ReadOnly: true, ReturnsRows: true, Explain: true}},
+	} {
+		got, err := db.StmtInfo(tt.sql)
+		if err != nil {
+			t.Fatalf("StmtInfo(%q): %v", tt.sql, err)
+		}
+		if got != tt.want {
+			t.Errorf("StmtInfo(%q) = %+v, want %+v", tt.sql, got, tt.want)
+		}
+	}
+}
+
 func Test_DB_StmtReadOnly(t *testing.T) {
 	db, _ := mustCreateOnDiskDatabaseWAL(t)
 	defer db.Close()

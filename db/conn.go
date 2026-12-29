@@ -766,26 +766,37 @@ func (c *Conn) Dump(w io.Writer, tableNames ...string) (n int, retErr error) {
 	return 0, err
 }
 
-// StmtReadOnly returns whether the given SQL statement is read-only.
-// As per https://www.sqlite.org/c3ref/stmt_readonly.html, this function
-// may not return 100% correct results, but should cover most scenarios.
-func (c *Conn) StmtReadOnly(sql string) (bool, error) {
-	var readOnly bool
-	f := func(driverConn any) error {
-		c := driverConn.(*sqlite3.SQLiteConn)
-		drvStmt, err := c.Prepare(sql)
+// StmtInfo describes the first statement SQLite prepares from a SQL string.
+type StmtInfo struct {
+	ReadOnly    bool // For EXPLAIN, SQLite reports this for the underlying statement.
+	ReturnsRows bool // The statement has result columns, even if it produces zero rows.
+	Explain     bool // EXPLAIN or EXPLAIN QUERY PLAN.
+}
+
+// StmtInfo prepares the statement on this connection and reports its properties
+// without stepping it.
+func (c *Conn) StmtInfo(sql string) (StmtInfo, error) {
+	var info StmtInfo
+	err := c.conn.Raw(func(driverConn any) error {
+		drvStmt, err := driverConn.(*sqlite3.SQLiteConn).Prepare(sql)
 		if err != nil {
 			return err
 		}
-		sqliteStmt := drvStmt.(*sqlite3.SQLiteStmt)
-		readOnly = sqliteStmt.Readonly()
+		stmt := drvStmt.(*sqlite3.SQLiteStmt)
+		info = StmtInfo{
+			ReadOnly:    stmt.Readonly(),
+			ReturnsRows: stmt.ColumnCount() > 0,
+			Explain:     stmt.IsExplain(),
+		}
 		return drvStmt.Close()
-	}
+	})
+	return info, err
+}
 
-	if err := c.conn.Raw(f); err != nil {
-		return false, err
-	}
-	return readOnly, nil
+// StmtReadOnly reports SQLite's read-only classification of the statement.
+func (c *Conn) StmtReadOnly(sql string) (bool, error) {
+	info, err := c.StmtInfo(sql)
+	return info.ReadOnly, err
 }
 
 // schemaObjects returns every index, trigger and view of the database, in

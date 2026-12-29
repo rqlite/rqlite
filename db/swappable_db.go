@@ -161,11 +161,17 @@ func (s *SwappableDB) Serialize() ([]byte, error) {
 	return s.db.Serialize()
 }
 
-// StmtReadOnly calls StmtReadOnly on the underlying database.
-func (s *SwappableDB) StmtReadOnly(sql string) (bool, error) {
+// StmtInfo reports the properties of the first statement on the current database.
+func (s *SwappableDB) StmtInfo(sql string) (StmtInfo, error) {
 	s.dbMu.RLock()
 	defer s.dbMu.RUnlock()
-	return s.db.StmtReadOnly(sql)
+	return s.db.StmtInfo(sql)
+}
+
+// StmtReadOnly reports SQLite's read-only classification of the statement.
+func (s *SwappableDB) StmtReadOnly(sql string) (bool, error) {
+	info, err := s.StmtInfo(sql)
+	return info.ReadOnly, err
 }
 
 // Optimize calls Optimize on the underlying database.
