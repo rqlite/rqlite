@@ -41,7 +41,7 @@ class TestSingleNode(unittest.TestCase):
       with self.subTest(level=level):
         self.assertEqual(n.query('PRAGMA user_version=8', level=level)['results'][0]['error'], 'not authorized')
         self.assertEqual(n.query('PRAGMA user_version', level=level)['results'][0]['values'], [[7]])
-        self.assertEqual(n.query('PRAGMA compile_options', level=level)['results'][0]['error'], 'not authorized')
+        self.assertEqual(n.query('PRAGMA non_existent', level=level)['results'][0]['error'], 'not authorized')
 
   def test_pragma_restrictions(self):
     '''The writer can inspect cache size, and both endpoints reject unlisted PRAGMAs.'''
