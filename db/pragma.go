@@ -21,6 +21,7 @@ var writerPragmas = sqlite3.PragmaPolicy{
 		"collation_list",
 		"compile_options",
 		"count_changes",
+		"database_list",
 		"data_version",
 		"encoding",
 		"freelist_count",
@@ -74,6 +75,8 @@ var writerPragmas = sqlite3.PragmaPolicy{
 var readerPragmas = sqlite3.PragmaPolicy{
 	ReadOnly: []string{
 		"application_id",
+		"compile_options",
+		"database_list",
 		"data_version",
 		"encoding",
 		"foreign_keys",

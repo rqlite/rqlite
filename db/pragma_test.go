@@ -63,8 +63,6 @@ func Test_PragmaPolicy_Reader(t *testing.T) {
 	}
 	defer first.Close()
 	for _, stmt := range []string{
-		"SELECT * FROM pragma_compile_options",
-		"SELECT * FROM pragma_database_list",
 		`SELECT 1; PRAGMA main."CaChE_sIzE" = 5`,
 		"EXPLAIN PRAGMA busy_timeout",
 	} {
