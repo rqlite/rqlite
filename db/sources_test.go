@@ -54,8 +54,8 @@ func Test_ReaderPool_ReleaseTransaction(t *testing.T) {
 			}
 
 			mustExecute(db, "UPDATE foo SET v=2")
-			// Checkpoint before borrowing the reader again to verify that
-			// the transaction ended when the reader returned to the pool.
+			// Try to truncate the WAL while the reader is idle. If the reader
+			// hadn't rolled back its transaction, it would block this checkpoint.
 			if err := db.CheckpointTruncateWithTimeout(0); err != nil {
 				t.Errorf("checkpoint with idle reader: %v", err)
 			}
