@@ -177,7 +177,7 @@ func (c *Conn) Execute(ctx context.Context, req *command.Request, xTime bool) (a
 		if req.RollbackOnError {
 			// Use a background context here since the original context may have been canceled or hit its deadline,
 			// and we want to ensure the rollback goes through.
-			_, rollbackErr := c.executeStmt(context.Background(), &command.Statement{Sql: "ROLLBACK"}, nil, false, false, eqer,
+			_, rollbackErr := c.executeStmt(context.Background(), &command.Statement{Sql: "ROLLBACK"}, false, false, eqer,
 				time.Duration(req.DbTimeout))
 			preserveFatalError(&retErr, rollbackErr)
 			return false
@@ -192,7 +192,7 @@ func (c *Conn) Execute(ctx context.Context, req *command.Request, xTime bool) (a
 			continue
 		}
 
-		result, err := c.executeStmt(ctx, stmt, nil, req.PinTime, xTime, eqer, time.Duration(req.DbTimeout))
+		result, err := c.executeStmt(ctx, stmt, req.PinTime, xTime, eqer, time.Duration(req.DbTimeout))
 		if err != nil {
 			if handleError(result, err) {
 				continue
@@ -225,10 +225,16 @@ func (c *Conn) commit(tx *sql.Tx, lastStmt *command.Statement, pinTime bool) err
 	return tx.Commit()
 }
 
-// executeStmt runs a write, reusing its classification on this connection if
-// supplied. If pinTime is set and the statement carries a timestamp, SQLite
-// sees that timestamp as the current time, to the millisecond.
-func (c *Conn) executeStmt(ctx context.Context, stmt *command.Statement, info *StmtInfo, pinTime, xTime bool, eq execerQueryer, timeout time.Duration) (res *command.ExecuteQueryResponse, retErr error) {
+// executeStmt runs a write that has not yet been classified.
+func (c *Conn) executeStmt(ctx context.Context, stmt *command.Statement, pinTime, xTime bool, eq execerQueryer, timeout time.Duration) (*command.ExecuteQueryResponse, error) {
+	return c.executeStmtWithInfo(ctx, stmt, nil, pinTime, xTime, eq, timeout)
+}
+
+// executeStmtWithInfo runs a write using its classification on this connection.
+// If info is nil, it inspects the statement only when needed to detect RETURNING.
+// If pinTime is set and the statement carries a timestamp, SQLite sees that
+// timestamp as the current time, to the millisecond.
+func (c *Conn) executeStmtWithInfo(ctx context.Context, stmt *command.Statement, info *StmtInfo, pinTime, xTime bool, eq execerQueryer, timeout time.Duration) (res *command.ExecuteQueryResponse, retErr error) {
 	if ns := stmt.GetTimestamp().GetUnixNano(); pinTime && ns != 0 && c.clock != nil {
 		c.clock.Pin(time.Unix(0, ns))
 		defer c.clock.Unpin()
@@ -662,7 +668,7 @@ func (c *Conn) Request(ctx context.Context, req *command.Request, xTime bool) (e
 				break
 			}
 		} else {
-			result, opErr := c.executeStmt(ctx, stmt, &info, req.PinTime, xTime, eq, time.Duration(req.DbTimeout))
+			result, opErr := c.executeStmtWithInfo(ctx, stmt, &info, req.PinTime, xTime, eq, time.Duration(req.DbTimeout))
 			eqResponse = append(eqResponse, result)
 			if abortOnError(opErr) {
 				break
