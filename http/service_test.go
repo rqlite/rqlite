@@ -722,10 +722,8 @@ func Test_ReapOK(t *testing.T) {
 	}
 }
 
-// Test_WritesPinTime tests that statements sent to /db/execute and
-// /db/request reach the Store unmodified, each carrying the time it was
-// received, in a request which asks for that time to be pinned unless told
-// otherwise.
+// Test_WritesPinTime verifies that /db/execute and /db/request forward
+// timestamped SQL without classifying it. Time is pinned by default.
 func Test_WritesPinTime(t *testing.T) {
 	var req *command.Request
 	m := &MockStore{leaderAddr: "foo:1234"}
@@ -747,8 +745,8 @@ func Test_WritesPinTime(t *testing.T) {
 	host := fmt.Sprintf("http://%s", s.Addr().String())
 
 	sqls := []string{
-		`INSERT INTO foo VALUES(datetime('now'))`,
-		`INSERT INTO foo VALUES(datetime(?))`,
+		`INSERT INTO foo VALUES(datetime('now')) RETURNING *`,
+		`EXPLAIN INSERT INTO foo VALUES(datetime(?))`,
 	}
 	jsonBody := fmt.Sprintf(`[%q, [%q, "now"]]`, sqls[0], sqls[1])
 	textBody := sqls[0]
@@ -803,6 +801,9 @@ func Test_WritesPinTime(t *testing.T) {
 			for i, stmt := range req.Statements {
 				if stmt.Sql != expSQLs[i] {
 					t.Fatalf("statement %d was changed, exp %s, got %s", i, expSQLs[i], stmt.Sql)
+				}
+				if stmt.ForceQuery || stmt.SqlExplain {
+					t.Fatalf("HTTP classified statement %d: %v", i, stmt)
 				}
 				// Each statement is stamped in turn with the time of this node,
 				// whether or not that time is to be pinned.
