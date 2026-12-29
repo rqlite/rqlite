@@ -237,59 +237,6 @@ func Test_ContainsRandom(t *testing.T) {
 	}
 }
 
-func Test_ContainsReturning(t *testing.T) {
-	tests := []struct {
-		name     string
-		stmt     string
-		expected bool
-	}{
-		// Test cases where a RETURNING clause is present
-		{
-			name:     "Contains RETURNING clause - simple case",
-			stmt:     "insert into table (col1) values (1) returning col1",
-			expected: true,
-		},
-		{
-			name:     "Contains RETURNING clause - middle of statement",
-			stmt:     "update table set col1 = 2 returning col1, col2",
-			expected: true,
-		},
-		{
-			name:     "Contains RETURNING clause - at the end",
-			stmt:     "delete from table returning *",
-			expected: true,
-		},
-
-		// Test cases where no RETURNING clause is present
-		{
-			name:     "No RETURNING clause - unrelated statement",
-			stmt:     "select * from table",
-			expected: false,
-		},
-		{
-			name:     "No RETURNING clause - empty statement",
-			stmt:     "",
-			expected: false,
-		},
-
-		// Test cases where input may be unexpected
-		{
-			name:     "Edge case - case sensitivity",
-			stmt:     "insert into table Returning Col1",
-			expected: false, // Function assumes lower-case input
-		},
-	}
-
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			result := ContainsReturning(tt.stmt)
-			if result != tt.expected {
-				t.Errorf("ContainsReturning(%q) = %v; want %v", tt.stmt, result, tt.expected)
-			}
-		})
-	}
-}
-
 func Test_RANDOM_NoRewrites(t *testing.T) {
 	for _, str := range []string{
 		`INSERT INTO "names" VALUES (1, 'bob', '123-45-678')`,
@@ -436,106 +383,18 @@ func Test_Time_Rewrites(t *testing.T) {
 	}
 }
 
-func Test_RETURNING_None(t *testing.T) {
-	for _, str := range []string{
-		`INSERT INTO "names" VALUES (1, 'bob', '123-45-678')`,
-		`INSERT INTO "names" VALUES (RANDOM(), 'bob', '123-45-678')`,
-		`SELECT title FROM albums ORDER BY RANDOM()`,
-		`INSERT INTO foo(name, age) VALUES(?, ?)`,
-	} {
-
-		stmts := []*proto.Statement{
-			{
-				Sql: str,
-			},
-		}
-		if err := Process(stmts, false, false); err != nil {
-			t.Fatalf("failed to not rewrite: %s", err)
-		}
-		if stmts[0].ForceQuery {
-			t.Fatalf("ForceQuery is set")
-		}
-	}
-}
-
-func Test_RETURNING_Some(t *testing.T) {
-	for sql, b := range map[string]bool{
-		`INSERT INTO "names" VALUES (1, 'bob', '123-45-678') RETURNING *`: true,
-		`UPDATE t SET d = 'd1' WHERE d = '' RETURNING *`:                  true,
-		`INSERT INTO "names" VALUES (1, 'bob', 'RETURNING')`:              false,
-		`INSERT INTO "names" VALUES (RANDOM(), 'bob', '123-45-678')`:      false,
-		`SELECT title FROM albums ORDER BY RANDOM()`:                      false,
-		`INSERT INTO foo(name, age) VALUES(?, ?)`:                         false,
-	} {
-
-		stmts := []*proto.Statement{
-			{
-				Sql: sql,
-			},
-		}
-		if err := Process(stmts, false, false); err != nil {
-			t.Fatalf("failed to not rewrite: %s", err)
-		}
-		if exp, got := b, stmts[0].ForceQuery; exp != got {
-			t.Fatalf(`expected %v for SQL "%s", but got %v`, exp, sql, got)
-		}
-	}
-}
-
-func Test_RETURNING_SomeMulti(t *testing.T) {
-	stmts := []*proto.Statement{
-		{
-			Sql: `INSERT INTO "names" VALUES (1, 'bob', '123-45-678') RETURNING *`,
-		},
-		{
-			Sql: `INSERT INTO "names" VALUES (1, 'bob', 'RETURNING')`,
-		},
-	}
-	if err := Process(stmts, false, false); err != nil {
-		t.Fatalf("failed to not rewrite: %s", err)
-	}
-
-	if exp, got := true, stmts[0].ForceQuery; exp != got {
-		t.Fatalf(`expected %v for SQL "%s", but got %v`, exp, stmts[0].Sql, got)
-	}
-	if exp, got := false, stmts[1].ForceQuery; exp != got {
-		t.Fatalf(`expected %v for SQL "%s", but got %v`, exp, stmts[1].Sql, got)
-	}
-}
-
-func Test_RETURNING_KeywordAsIdent(t *testing.T) {
-	for sql, b := range map[string]bool{
-		`UPDATE t SET desc = 'd1' WHERE desc = '' RETURNING *`: true, // SQLite keyword as column name
-	} {
-
-		stmts := []*proto.Statement{
-			{
-				Sql: sql,
-			},
-		}
-		if err := Process(stmts, false, false); err != nil {
-			t.Fatalf("failed to not rewrite: %s", err)
-		}
-		if exp, got := b, stmts[0].ForceQuery; exp != got {
-			t.Fatalf(`expected %v for SQL "%s", but got %v`, exp, sql, got)
-		}
-	}
-}
-
-func Test_Both(t *testing.T) {
-	stmt := &proto.Statement{
-		Sql: `INSERT INTO "names" VALUES (RANDOM(), 'bob', '123-45-678') RETURNING *`,
-	}
-
+// Test_ProcessReturning verifies that rewriting a random expression preserves
+// the RETURNING clause and leaves statement classification to SQLite.
+func Test_ProcessReturning(t *testing.T) {
+	stmt := &proto.Statement{Sql: `INSERT INTO foo VALUES (RANDOM()) RETURNING *`}
 	if err := Process([]*proto.Statement{stmt}, true, false); err != nil {
-		t.Fatalf("failed to not rewrite: %s", err)
+		t.Fatal(err)
 	}
-	match := regexp.MustCompile(`INSERT INTO "names" VALUES \(-?[0-9]+, 'bob', '123-45-678'\)`)
-	if !match.MatchString(stmt.Sql) {
-		t.Fatalf("SQL is not rewritten: %s", stmt.Sql)
+	if !regexp.MustCompile(`^INSERT INTO "foo" VALUES \(-?[0-9]+\) RETURNING \*$`).MatchString(stmt.Sql) {
+		t.Fatalf("unexpected rewritten SQL: %s", stmt.Sql)
 	}
-	if !stmt.ForceQuery {
-		t.Fatalf("ForceQuery is not set")
+	if stmt.ForceQuery {
+		t.Fatal("rewriting set ForceQuery")
 	}
 }
 

@@ -79,7 +79,7 @@ func Test_Rewriter_Random(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		s, f, _, err := rw.Do(s)
+		s, f, err := rw.Do(s)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -297,7 +297,7 @@ func Test_Rewriter_Time(t *testing.T) {
 			t.Fatal(err)
 		}
 
-		s, f, _, err := rw.Do(s)
+		s, f, err := rw.Do(s)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -369,7 +369,7 @@ func Test_Rewriter_Timezones(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			got, _, _, err := rw.Do(s)
+			got, _, err := rw.Do(s)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -438,7 +438,7 @@ func Test_Rewriter_SchemaUntouched(t *testing.T) {
 			t.Fatalf("test %d: %s", i, err)
 		}
 
-		s, f, _, err := rw.Do(s)
+		s, f, err := rw.Do(s)
 		if err != nil {
 			t.Fatal(err)
 		}

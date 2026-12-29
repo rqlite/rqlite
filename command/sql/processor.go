@@ -26,16 +26,8 @@ func ResetStats() {
 	stats.Reset()
 }
 
-// Process processes the given SQL statements, rewriting them if necessary. If
-// random-rewriting is enabled, calls to the RANDOM() function are replaced with
-// an actual random value. If time-rewriting is enabled, 'now' arguments to the
-// time functions are replaced with the current Julian day, as are time values
-// which are omitted and so default to the current time, and the keywords
-// CURRENT_TIMESTAMP, CURRENT_DATE and CURRENT_TIME are replaced with the
-// equivalent datetime(), date() and time() calls on that Julian day. If a statement
-// contains a RETURNING clause, the statement is marked as a query, so that the
-// result set can be returned to the client. If a statement is an EXPLAIN, it is
-// marked as such.
+// Process rewrites random and time expressions in place when requested.
+// Statements that cannot be parsed or need no rewriting are left unchanged.
 func Process(stmts []*proto.Statement, rwrand, rwtime bool) (retErr error) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -43,62 +35,50 @@ func Process(stmts []*proto.Statement, rwrand, rwtime bool) (retErr error) {
 			retErr = fmt.Errorf("panic during SQL processing: %v", r)
 		}
 	}()
-	for i := range stmts {
-		lowered := strings.ToLower(stmts[i].Sql)
-		if (!rwtime || !ContainsTime(lowered)) &&
-			(!rwrand || !ContainsRandom(lowered)) &&
-			!ContainsReturning(lowered) &&
-			!ContainsExplain(lowered) {
+	for _, stmt := range stmts {
+		lowered := strings.ToLower(stmt.Sql)
+		if (!rwtime || !ContainsTime(lowered)) && (!rwrand || !ContainsRandom(lowered)) {
 			continue
 		}
 		// The string may hold more than one statement, separated by semicolons.
-		parsed, err := sql.NewParser(strings.NewReader(stmts[i].Sql)).ParseStatements()
+		parsed, err := sql.NewParser(strings.NewReader(stmt.Sql)).ParseStatements()
 		if err != nil || len(parsed) == 0 {
 			continue
 		}
-		_, stmts[i].SqlExplain = parsed[0].(*sql.ExplainStatement)
-		rwSQL, rewritten, ret, err := RewriteAll(parsed, rwrand, rwtime)
+		rwSQL, rewritten, err := RewriteAll(parsed, rwrand, rwtime)
 		if err != nil {
 			continue
 		}
 
 		if rewritten {
 			numRewrittenStmts.Add(1)
-			stmts[i].Sql = rwSQL
+			stmt.Sql = rwSQL
 		}
-		stmts[i].ForceQuery = ret
 	}
 	return nil
 }
 
-// RewriteAll rewrites each of the given statements, and returns them as a
-// single string, with the statements separated by semicolons. The second
-// return value is true if any statement was rewritten, and the third is true
-// if the first statement contains a RETURNING clause.
+// RewriteAll returns the statements separated by semicolons and reports
+// whether any statement was rewritten.
 //
 // Sending more than one statement in a single string is undefined behaviour
 // in rqlite. Every statement is rewritten so that none is lost, and so that
-// each node executes the same SQL, but nothing more is promised. In
-// particular only the first statement is checked for a RETURNING clause, so
-// the results returned to the client for such a string are unspecified.
-func RewriteAll(parsed []sql.Statement, rwrand, rwtime bool) (string, bool, bool, error) {
-	var rewritten, returning bool
+// each node executes the same SQL, but nothing more is promised.
+func RewriteAll(parsed []sql.Statement, rwrand, rwtime bool) (string, bool, error) {
+	var rewritten bool
 	rwSQLs := make([]string, len(parsed))
 	for i := range parsed {
 		rewriter := NewRewriter()
 		rewriter.RewriteRand = rwrand
 		rewriter.RewriteTime = rwtime
-		rwStmt, rw, ret, err := rewriter.Do(parsed[i])
+		rwStmt, rw, err := rewriter.Do(parsed[i])
 		if err != nil {
-			return "", false, false, err
+			return "", false, err
 		}
 		rwSQLs[i] = rwStmt.String()
 		rewritten = rewritten || rw
-		if i == 0 {
-			returning = ret
-		}
 	}
-	return strings.Join(rwSQLs, "; "), rewritten, returning, nil
+	return strings.Join(rwSQLs, "; "), rewritten, nil
 }
 
 // ContainsTime returns true if the statement may contain a call to a
@@ -148,20 +128,6 @@ func containsCall(stmt, name string) bool {
 	}
 }
 
-// ContainsReturning returns true if the statement might contain a RETURNING clause.
-// The function performs a lower-case comparison so it is up to the caller to
-// ensure the statement is lower-cased.
-func ContainsReturning(stmt string) bool {
-	return strings.Contains(stmt, "returning")
-}
-
-// ContainsExplain returns true if the statement might contain an EXPLAIN clause.
-// The function performs a lower-case comparison so it is up to the caller to
-// ensure the statement is lower-cased.
-func ContainsExplain(stmt string) bool {
-	return strings.Contains(stmt, "explain")
-}
-
 // Rewriter rewrites SQL statements.
 type Rewriter struct {
 	RewriteRand bool
@@ -172,7 +138,6 @@ type Rewriter struct {
 
 	orderedBy bool
 	modified  bool
-	returning bool
 }
 
 // NewRewriter returns a new Rewriter. This object is not thread
@@ -187,16 +152,14 @@ func NewRewriter() *Rewriter {
 	}
 }
 
-// Do rewrites the provided statement. The second return value is true if the
-// statement was rewritten, and the third is true if it contains a RETURNING
-// clause.
-func (rw *Rewriter) Do(stmt sql.Statement) (sql.Statement, bool, bool, error) {
+// Do rewrites the statement and reports whether it changed.
+func (rw *Rewriter) Do(stmt sql.Statement) (sql.Statement, bool, error) {
 	rw.modified = false
 	node, err := sql.Walk(rw, stmt)
 	if err != nil {
-		return nil, false, false, err
+		return nil, false, err
 	}
-	return node.(sql.Statement), rw.modified, rw.returning, nil
+	return node.(sql.Statement), rw.modified, nil
 }
 
 // Visit implements sql.Visitor. It is called for each node in the statement
@@ -219,8 +182,6 @@ func (rw *Rewriter) Visit(node sql.Node) (w sql.Visitor, n sql.Node, err error) 
 	}
 
 	switch n := retNode.(type) {
-	case *sql.ReturningClause:
-		rw.returning = true
 	case *sql.OrderingTerm:
 		// NO random() rewriting past this point.
 		rw.orderedBy = true

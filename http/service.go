@@ -765,7 +765,7 @@ func (s *Service) handleSQLAnalyze(w http.ResponseWriter, r *http.Request, qp Qu
 			return res, nil
 		}
 
-		rwSQL, _, _, err := sql.RewriteAll(parsed, rwRand, rwTime)
+		rwSQL, _, err := sql.RewriteAll(parsed, rwRand, rwTime)
 		if err != nil {
 			res.Error = err.Error()
 			return res, nil
