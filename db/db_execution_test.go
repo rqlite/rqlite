@@ -995,6 +995,40 @@ func Test_DB_ExecuteMutationReturning(t *testing.T) {
 	}
 }
 
+// Test_DB_RequestStatementResults verifies that a transaction can return rows
+// from a write to a newly created table and explain a write without applying it.
+func Test_DB_RequestStatementResults(t *testing.T) {
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
+	defer db.Close()
+	results, err := db.Request(&command.Request{
+		Transaction: true,
+		Statements: []*command.Statement{
+			{Sql: `CREATE TABLE foo (id INTEGER PRIMARY KEY)`},
+			{Sql: `INSERT INTO foo VALUES (1) RETURNING id`},
+			{Sql: `EXPLAIN QUERY PLAN DELETE FROM foo WHERE id = 1`},
+			{Sql: `SELECT id FROM foo`},
+			{Sql: `PRAGMA journal_mode`},
+		},
+	}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(results) != 5 {
+		t.Fatalf("unexpected results: %s", asJSON(results))
+	}
+	if !results[1].Mutated || results[2].Mutated || len(results[2].GetQ().GetColumns()) == 0 {
+		t.Fatalf("expected a write followed by a read-only query plan: %s", asJSON(results))
+	}
+	for _, i := range []int{1, 3} {
+		if got, want := asJSON(results[i:i+1]), `[{"columns":["id"],"types":["integer"],"values":[[1]]}]`; got != want {
+			t.Errorf("result %d = %s, want %s", i, got, want)
+		}
+	}
+	if got := asJSON(results[4:]); got != `[{}]` {
+		t.Errorf("unexpected PRAGMA result: %s", got)
+	}
+}
+
 func Test_DB_RequestMutation(t *testing.T) {
 	tests := []struct {
 		name    string
