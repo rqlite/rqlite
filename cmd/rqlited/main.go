@@ -566,7 +566,9 @@ func startHTTPService(cfg *Config, str *store.Store, cltr *cluster.Client, credS
 		"compiler_command":   cmd.CompilerCommand,
 		"build_time":         cmd.Buildtime,
 	}
-	s.SetAllowOrigin(cfg.HTTPAllowOrigin)
+	if err := s.SetAllowOrigin(cfg.HTTPAllowOrigin); err != nil {
+		return nil, fmt.Errorf("-http-allow-origin: %w", err)
+	}
 	s.SetQueueMaxRetry(int64(cfg.WriteQueueRetry))
 	return s, s.Start()
 }

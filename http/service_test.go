@@ -143,6 +143,8 @@ func Test_HasVersionHeader(t *testing.T) {
 	}
 }
 
+// Test_HasAllowOriginHeader verifies that the service sends an allow-origin
+// header only after an origin is configured.
 func Test_HasAllowOriginHeader(t *testing.T) {
 	m := &MockStore{}
 	c := &mockClusterService{}
@@ -162,13 +164,54 @@ func Test_HasAllowOriginHeader(t *testing.T) {
 		t.Fatalf("incorrect allow-origin present in HTTP response header")
 	}
 
-	s.SetAllowOrigin("https://www.philipotoole.com")
+	if err := s.SetAllowOrigin("https://www.philipotoole.com"); err != nil {
+		t.Fatal(err)
+	}
 	resp, err = client.Get(url)
 	if err != nil {
 		t.Fatalf("failed to make request")
 	}
 	if resp.Header.Get("Access-Control-Allow-Origin") != "https://www.philipotoole.com" {
 		t.Fatalf("incorrect allow-origin in HTTP response header")
+	}
+}
+
+// Test_SetAllowOriginInvalid verifies that an invalid origin returns an error
+// and leaves the previous origin trusted.
+func Test_SetAllowOriginInvalid(t *testing.T) {
+	const app = "https://app.example.org"
+	for _, tc := range []struct {
+		name, origin string
+	}{
+		{"opaque origin", "null"},
+		{"missing scheme", "example.org"},
+		{"missing host", "https://"},
+		{"path", "https://example.org/path"},
+		{"query", "https://example.org?q=1"},
+		{"fragment", "https://example.org#section"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := &MockStore{}
+			s := New("", m, nil, proxy.New(m, nil), nil)
+			if err := s.SetAllowOrigin(app); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.SetAllowOrigin(tc.origin); err == nil {
+				t.Fatalf("expected an error for origin %q", tc.origin)
+			}
+			if got := s.AllowOrigin(); got != app {
+				t.Fatalf("allowed origin is %q, want %q", got, app)
+			}
+
+			r := httptest.NewRequest(http.MethodPost, "/db/execute", strings.NewReader(`["SELECT 1"]`))
+			r.Header.Set("Origin", app)
+			r.Header.Set("Sec-Fetch-Site", "cross-site")
+			w := httptest.NewRecorder()
+			s.ServeHTTP(w, r)
+			if w.Code != http.StatusOK {
+				t.Fatalf("previously trusted origin got %d, want 200", w.Code)
+			}
+		})
 	}
 }
 
@@ -242,9 +285,10 @@ func Test_CrossOriginTrust(t *testing.T) {
 		{other, other, "", http.StatusOK},
 		{"", other, "", http.StatusForbidden},
 		{"*", app, "cross-site", http.StatusForbidden},
-		{"null", "null", "cross-site", http.StatusForbidden},
 	} {
-		s.SetAllowOrigin(tc.allow)
+		if err := s.SetAllowOrigin(tc.allow); err != nil {
+			t.Fatalf("setting allowed origin %q: %v", tc.allow, err)
+		}
 		r := httptest.NewRequest(http.MethodPost, "/db/execute", strings.NewReader(`["SELECT 1"]`))
 		r.Header.Set("Content-Type", "application/json")
 		r.Header.Set("Origin", tc.origin)

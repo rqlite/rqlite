@@ -326,7 +326,7 @@ func New(addr string, store Store, cluster Cluster, pxy *proxy.Proxy, credential
 		credentialStore:     credentials,
 		logger:              log.New(os.Stderr, "[http] ", log.LstdFlags),
 	}
-	s.SetAllowOrigin("")
+	s.origins.Store(&originPolicy{})
 	s.queueRetry.Store(defaultQueueRetry)
 	s.uiHandler = http.StripPrefix("/console/", http.FileServerFS(console.Assets))
 	return s
@@ -432,16 +432,17 @@ func (s *Service) HTTPS() bool {
 }
 
 // SetAllowOrigin sets the Access-Control-Allow-Origin header and replaces
-// the trusted origin for browser requests. Empty, wildcard and invalid
-// values clear any previously trusted origin.
-func (s *Service) SetAllowOrigin(origin string) {
+// the trusted origin for browser requests. An empty string or "*" clears
+// trust. An invalid origin returns an error and leaves the policy unchanged.
+func (s *Service) SetAllowOrigin(origin string) error {
 	policy := &originPolicy{allowOrigin: origin}
 	if origin != "" && origin != "*" {
 		if err := policy.csrf.AddTrustedOrigin(origin); err != nil {
-			s.logger.Printf("cannot trust HTTP origin for cross-origin requests: %s", err)
+			return err
 		}
 	}
 	s.origins.Store(policy)
+	return nil
 }
 
 // AllowOrigin returns the value for the Access-Control-Allow-Origin header.
