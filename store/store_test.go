@@ -3224,6 +3224,12 @@ func Test_RWROCount(t *testing.T) {
 			expRW: 1,
 		},
 		{
+			name:  "EXPLAIN with existing table",
+			stmts: []string{"EXPLAIN DELETE FROM foo"},
+			expRW: 0,
+			expRO: 1,
+		},
+		{
 			name:  "EXPLAIN with missing table",
 			stmts: []string{"EXPLAIN DELETE FROM nonexistent"},
 			// The missing table prevents SQLite from preparing the statement,
