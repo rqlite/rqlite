@@ -27,7 +27,6 @@ import (
 	clstrPB "github.com/rqlite/rqlite/v10/cluster/proto"
 	"github.com/rqlite/rqlite/v10/command/encoding"
 	"github.com/rqlite/rqlite/v10/command/proto"
-	"github.com/rqlite/rqlite/v10/command/sql"
 	"github.com/rqlite/rqlite/v10/db"
 	"github.com/rqlite/rqlite/v10/http/console"
 	"github.com/rqlite/rqlite/v10/http/licenses"
@@ -37,7 +36,6 @@ import (
 	"github.com/rqlite/rqlite/v10/proxy"
 	"github.com/rqlite/rqlite/v10/queue"
 	"github.com/rqlite/rqlite/v10/store"
-	rsql "github.com/rqlite/sql"
 )
 
 const kubernetesServiceHostEnv = "KUBERNETES_SERVICE_HOST"
@@ -503,9 +501,6 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == "/db/optimize":
 		numOptimizes.Add(1)
 		s.handleOptimize(w, r, params)
-	case strings.HasPrefix(r.URL.Path, "/db/sql"):
-		numSQLAnalyze.Add(1)
-		s.handleSQLAnalyze(w, r, params)
 	case r.URL.Path == "/boot":
 		numBoot.Add(1)
 		s.handleBoot(w, r)
@@ -735,75 +730,6 @@ func nodeIDFromBody(w http.ResponseWriter, r *http.Request) (string, bool) {
 		return "", false
 	}
 	return id, true
-}
-
-// handleSQLAnalyze handles requests to analyze and show SQL rewriting.
-func (s *Service) handleSQLAnalyze(w http.ResponseWriter, r *http.Request, qp QueryParams) {
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	startT := time.Now()
-
-	if !s.CheckRequestPerm(r, auth.PermQuery) {
-		w.WriteHeader(http.StatusUnauthorized)
-		return
-	}
-
-	if r.Method != "GET" && r.Method != "POST" {
-		w.WriteHeader(http.StatusMethodNotAllowed)
-		return
-	}
-
-	var stmts []*proto.Statement
-	if r.Method == "GET" {
-		q := qp.Query()
-		if q == "" {
-			http.Error(w, "query not specified", http.StatusBadRequest)
-			return
-		}
-		stmts = []*proto.Statement{{Sql: q}}
-	} else {
-		var err error
-		stmts, err = ParseRequest(r.Body)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-	}
-
-	analyzeStmt := func(sqlStr string, rwRand, rwTime bool) (res sqlAnalyzeStmtResult, retErr error) {
-		defer func() {
-			if r := recover(); r != nil {
-				retErr = fmt.Errorf("panic during SQL analysis: %v", r)
-			}
-		}()
-		res.Original = sqlStr
-
-		parsed, err := rsql.NewParser(strings.NewReader(sqlStr)).ParseStatements()
-		if err != nil {
-			res.Error = err.Error()
-			return res, nil
-		}
-
-		rwSQL, _, err := sql.RewriteAll(parsed, rwRand, rwTime)
-		if err != nil {
-			res.Error = err.Error()
-			return res, nil
-		}
-
-		res.Rewritten = rwSQL
-		return res, nil
-	}
-
-	results := make([]sqlAnalyzeStmtResult, len(stmts))
-	for i, stmt := range stmts {
-		r, err := analyzeStmt(stmt.Sql, !qp.NoRewriteRandom(), !qp.NoRewriteTime())
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		results[i] = r
-	}
-	resp := &sqlAnalyzeResponse{Results: results, start: startT}
-	s.writeResponse(w, qp, resp)
 }
 
 // handleBackup returns the consistent database snapshot.
@@ -1679,14 +1605,6 @@ func (s *Service) handleQuery(w http.ResponseWriter, r *http.Request, qp QueryPa
 		}
 	}
 	numQueryStmtsRx.Add(int64(len(queries)))
-
-	rwRand, rwTime := !qp.NoRewriteRandom(), !qp.NoRewriteTime()
-	if qp.Level() == proto.ConsistencyLevel_STRONG && !qp.NoParse() && (rwRand || rwTime) {
-		if err := sql.Process(queries, rwRand, rwTime); err != nil {
-			http.Error(w, fmt.Sprintf("SQL rewrite: %s", err.Error()), http.StatusInternalServerError)
-			return
-		}
-	}
 
 	resp := NewResponse()
 	resp.Results.AssociativeJSON = qp.Associative()

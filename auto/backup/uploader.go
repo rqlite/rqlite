@@ -35,7 +35,7 @@ type StorageClient interface {
 // given writer.
 type DataProvider interface {
 	// LastIndex returns the cluster-wide index the data managed by the DataProvider was
-	// last modified by.
+	// last modified at.
 	LastIndex() (uint64, error)
 
 	// Provide writes the data-for-upload to the writer. A failed call may
@@ -73,7 +73,8 @@ type Uploader struct {
 	lastUploadTime     time.Time
 	lastUploadDuration time.Duration
 
-	lastIndex uint64 // The last index of the data most-recently uploaded.
+	// The index of the data most-recently uploaded by this system, not necessarily this specific node.
+	lastUploadIndex uint64
 }
 
 // NewUploader creates a new Uploader service.
@@ -125,19 +126,40 @@ func (u *Uploader) Stats() (map[string]any, error) {
 		"upload_interval":      u.interval.String(),
 		"last_upload_time":     u.lastUploadTime.Format(time.RFC3339),
 		"last_upload_duration": u.lastUploadDuration.String(),
-		"last_index":           strconv.FormatUint(u.lastIndex, 10),
+		"last_index":           strconv.FormatUint(u.lastUploadIndex, 10),
 	}
 	return status, nil
 }
 
 func (u *Uploader) upload(ctx context.Context) error {
-	li, err := u.dataProvider.LastIndex()
+	// At what index was the data on this node last modified?
+	lastDPIndex, err := u.dataProvider.LastIndex()
 	if err != nil {
 		return err
 	}
-	if li <= u.lastIndex {
+
+	// Did we already handle this modification?
+	if u.lastUploadIndex >= lastDPIndex {
 		numUploadsSkipped.Add(1)
 		return nil
+	}
+
+	if u.lastUploadIndex == 0 {
+		// No last index, so this must be the first upload attempt since this
+		// uploader started. Double-check that we really need to upload, as it
+		// the current data may have been uploaded by an earlier node.
+		currID, err := u.storageClient.CurrentID(ctx)
+		if err != nil {
+			numSumGetFail.Add(1)
+			u.logger.Printf("failed to get current ID from %s: %v (will retry)", u.storageClient, err)
+		} else if currID == strconv.FormatUint(lastDPIndex, 10) {
+			numUploadsSkippedID.Add(1)
+
+			// Since we've confirmed that the latest data on this system is actually present
+			// in the storage client, mark it as uploaded.
+			u.lastUploadIndex = lastDPIndex
+			return nil
+		}
 	}
 
 	// Write the data to be uploaded to a temporary file. Each attempt gets
@@ -167,32 +189,19 @@ func (u *Uploader) upload(ctx context.Context) error {
 	defer fsutil.Remove(fd.Name())
 	defer fd.Close()
 
-	if u.lastIndex == 0 {
-		// No last index, so this must be the first upload since this
-		// uploader started. Double-check that we really need to upload.
-		currID, err := u.storageClient.CurrentID(ctx)
-		if err != nil {
-			numSumGetFail.Add(1)
-			u.logger.Printf("failed to get current ID from %s: %v", u.storageClient, err)
-		} else if currID == strconv.FormatUint(li, 10) {
-			numUploadsSkippedID.Add(1)
-			return nil
-		}
-	}
-
 	if _, err := fd.Seek(0, io.SeekStart); err != nil {
 		return err
 	}
 	cr := progress.NewCountingReader(fd)
 	startTime := time.Now()
-	err = u.storageClient.Upload(ctx, cr, strconv.FormatUint(li, 10))
+	err = u.storageClient.Upload(ctx, cr, strconv.FormatUint(lastDPIndex, 10))
 	if err != nil {
 		numUploadsFail.Add(1)
 		return err
 	}
 
 	// Successful upload!
-	u.lastIndex = li
+	u.lastUploadIndex = lastDPIndex
 	numUploadsOK.Add(1)
 	totalUploadBytes.Add(cr.Count())
 	lastUploadBytes.Set(cr.Count())
