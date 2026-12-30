@@ -27,7 +27,6 @@ import (
 	clstrPB "github.com/rqlite/rqlite/v10/cluster/proto"
 	"github.com/rqlite/rqlite/v10/command/encoding"
 	"github.com/rqlite/rqlite/v10/command/proto"
-	"github.com/rqlite/rqlite/v10/command/sql"
 	"github.com/rqlite/rqlite/v10/db"
 	"github.com/rqlite/rqlite/v10/http/console"
 	"github.com/rqlite/rqlite/v10/http/licenses"
@@ -37,7 +36,6 @@ import (
 	"github.com/rqlite/rqlite/v10/proxy"
 	"github.com/rqlite/rqlite/v10/queue"
 	"github.com/rqlite/rqlite/v10/store"
-	rsql "github.com/rqlite/sql"
 )
 
 const kubernetesServiceHostEnv = "KUBERNETES_SERVICE_HOST"
@@ -739,71 +737,7 @@ func nodeIDFromBody(w http.ResponseWriter, r *http.Request) (string, bool) {
 
 // handleSQLAnalyze handles requests to analyze and show SQL rewriting.
 func (s *Service) handleSQLAnalyze(w http.ResponseWriter, r *http.Request, qp QueryParams) {
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	startT := time.Now()
-
-	if !s.CheckRequestPerm(r, auth.PermQuery) {
-		w.WriteHeader(http.StatusUnauthorized)
-		return
-	}
-
-	if r.Method != "GET" && r.Method != "POST" {
-		w.WriteHeader(http.StatusMethodNotAllowed)
-		return
-	}
-
-	var stmts []*proto.Statement
-	if r.Method == "GET" {
-		q := qp.Query()
-		if q == "" {
-			http.Error(w, "query not specified", http.StatusBadRequest)
-			return
-		}
-		stmts = []*proto.Statement{{Sql: q}}
-	} else {
-		var err error
-		stmts, err = ParseRequest(r.Body)
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusBadRequest)
-			return
-		}
-	}
-
-	analyzeStmt := func(sqlStr string, rwRand, rwTime bool) (res sqlAnalyzeStmtResult, retErr error) {
-		defer func() {
-			if r := recover(); r != nil {
-				retErr = fmt.Errorf("panic during SQL analysis: %v", r)
-			}
-		}()
-		res.Original = sqlStr
-
-		parsed, err := rsql.NewParser(strings.NewReader(sqlStr)).ParseStatements()
-		if err != nil {
-			res.Error = err.Error()
-			return res, nil
-		}
-
-		rwSQL, _, err := sql.RewriteAll(parsed, rwRand, rwTime)
-		if err != nil {
-			res.Error = err.Error()
-			return res, nil
-		}
-
-		res.Rewritten = rwSQL
-		return res, nil
-	}
-
-	results := make([]sqlAnalyzeStmtResult, len(stmts))
-	for i, stmt := range stmts {
-		r, err := analyzeStmt(stmt.Sql, !qp.NoRewriteRandom(), !qp.NoRewriteTime())
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		results[i] = r
-	}
-	resp := &sqlAnalyzeResponse{Results: results, start: startT}
-	s.writeResponse(w, qp, resp)
+	http.Error(w, "/db/sql has been removed", http.StatusNotFound)
 }
 
 // handleBackup returns the consistent database snapshot.
