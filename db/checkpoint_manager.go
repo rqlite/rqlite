@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"fmt"
 	"io"
-	"log"
 	"os"
 	"time"
 
@@ -62,25 +61,20 @@ var (
 // writes to the database.
 type CheckpointManager struct {
 	db      *DB
-	dbPath  string
 	walPath string
 
 	// resetWatch carries forward state from a partial-checkpoint (all pages
 	// moved but WAL not truncated) so the next attempt can detect whether
 	// SQLite reset the WAL in the meantime and decide where to resume.
 	resetWatch *WALResetWatch
-
-	logger *log.Logger
 }
 
 // NewCheckpointManager returns a new CheckpointManager for the given database.
 func NewCheckpointManager(db *DB) (*CheckpointManager, error) {
 	return &CheckpointManager{
 		db:         db,
-		dbPath:     db.Path(),
 		resetWatch: &WALResetWatch{},
 		walPath:    db.WALPath(),
-		logger:     log.New(log.Writer(), "[db-checkpoint] ", log.LstdFlags),
 	}, nil
 }
 

@@ -1500,36 +1500,31 @@ func (f dumpWriterFunc) Write(p []byte) (int, error) {
 	return f(p)
 }
 
-// Test_SchemaObjects_Filter checks which schema objects a dump of selected tables
-// carries, without a database connection.
+// Test_SchemaObjects_Filter verifies that a filtered dump keeps every view
+// and only the indexes and triggers of the selected tables.
 func Test_SchemaObjects_Filter(t *testing.T) {
-	objs := schemaObjects{
-		{name: "idx_t1_name", typ: "index", tblName: "t1"},
-		{name: "idx_t2_v", typ: "index", tblName: "t2"},
-		{name: "trg_t1", typ: "trigger", tblName: "t1"},
-		{name: "v_t1_t2", typ: "view"},
-	}
-	all := []string{"idx_t1_name", "idx_t2_v", "trg_t1", "v_t1_t2"}
+	idx1 := schemaObject{typ: "index", tblName: "t1"}
+	idx2 := schemaObject{typ: "index", tblName: "t2"}
+	trigger := schemaObject{typ: "trigger", tblName: "t1"}
+	view := schemaObject{typ: "view"}
+	all := schemaObjects{idx1, idx2, trigger, view}
 
 	tests := []struct {
 		name   string
 		tables []string
-		want   []string
+		want   schemaObjects
 	}{
 		{"no tables keeps every object", nil, all},
 		{"empty table list keeps every object", []string{}, all},
-		{"one table keeps its index and trigger, and every view", []string{"t1"}, []string{"idx_t1_name", "trg_t1", "v_t1_t2"}},
+		{"one table keeps its index and trigger, and every view", []string{"t1"}, schemaObjects{idx1, trigger, view}},
 		{"two tables keep both", []string{"t2", "t1"}, all},
-		{"table names are case insensitive", []string{"T1"}, []string{"idx_t1_name", "trg_t1", "v_t1_t2"}},
-		{"a table with no objects keeps the views only", []string{"t3"}, []string{"v_t1_t2"}},
+		{"table names are case insensitive", []string{"T1"}, schemaObjects{idx1, trigger, view}},
+		{"a table with no objects keeps the views only", []string{"t3"}, schemaObjects{view}},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			var got []string
-			for _, o := range objs.Filter(tc.tables) {
-				got = append(got, o.name)
-			}
+			got := all.Filter(tc.tables)
 			if !slices.Equal(got, tc.want) {
 				t.Fatalf("got %v, want %v", got, tc.want)
 			}

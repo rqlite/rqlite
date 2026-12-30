@@ -100,15 +100,14 @@ var (
 	// ErrBackupCASFailed is returned when we cannot acquire the backup CAS lock.
 	ErrBackupCASFailed = errors.New("failed to acquire backup CAS lock")
 
-	// ErrInvalidVacuum is returned when the requested backup format is not
-	// compatible with vacuum.
+	// ErrInvalidVacuum is retained for compatibility. Backup returns
+	// ErrInvalidBackupFormat for formats that do not support vacuum.
 	ErrInvalidVacuum = errors.New("invalid vacuum")
 
 	// ErrInvalidAnalyzeLimit is returned when SQLite cannot use the requested analysis limit.
 	ErrInvalidAnalyzeLimit = errors.New("invalid analysis limit")
 
-	// ErrLoadInProgress is returned when a load is already in progress and the
-	// requested operation cannot be performed.
+	// ErrLoadInProgress is retained for compatibility with older Store versions.
 	ErrLoadInProgress = errors.New("load in progress")
 
 	// ErrNothingNewToSnapshot is returned when a snapshot is requested but there
@@ -282,9 +281,7 @@ type Store struct {
 	dbConf  *DBConfig // SQLite database config.
 	dbPath  string    // Path to underlying SQLite file.
 	walPath string    // Path to WAL file.
-	dbDir   string    // Path to directory containing SQLite file.
 
-	dbCfg        *sql.Config      // How the SQLite database is opened.
 	db           *sql.SwappableDB // The underlying SQLite store.
 	checkpointer Checkpointer
 
@@ -330,12 +327,9 @@ type Store struct {
 	dbModifiedTime *rsync.AtomicTime // Last time the database file was modified.
 
 	// Latest log entry index which actually changed the database.
-	dbAppliedIdx  atomic.Uint64
-	appliedTarget *rsync.ReadyTarget[uint64]
+	dbAppliedIdx atomic.Uint64
 
 	reqMarshaller *command.RequestMarshaler // Request marshaler for writing to log.
-	raftLog       raft.LogStore             // Persistent log store.
-	raftStable    raft.StableStore          // Persistent k-v store.
 	boltStore     *rlog.Log                 // Physical store.
 	snapshotStore SnapshotStore             // Snapshot store.
 
@@ -348,7 +342,6 @@ type Store struct {
 	observer          *raft.Observer
 
 	firstLogAppliedT time.Time // Time first log is applied
-	openT            time.Time // Timestamp when Store opens.
 
 	// Throttler for controlling the rate of incoming requests that modify the database.
 	// This is used to avoid overwhelming the system when it's under heavy load. It's
@@ -392,8 +385,6 @@ type Store struct {
 	// For whitebox testing
 	numLRUpgraded            atomic.Uint64
 	numFullSnapshots         int
-	numFullSnapshotsMetaFail atomic.Uint64
-	numIncSnapshots          atomic.Uint64
 	numIncSnapshotsRetryable atomic.Uint64
 	numIgnoredJoins          int
 	numNoops                 atomic.Uint64
@@ -425,7 +416,6 @@ func New(c *Config, ly Layer) *Store {
 		dbConf:            c.DBConf,
 		dbPath:            dbPath,
 		walPath:           sql.WALPath(dbPath),
-		dbDir:             filepath.Dir(dbPath),
 		cdcConf:           c.CDC,
 		cdcOutCh:          make(chan *proto.CDCIndexedEventGroup, cdcChanLen),
 		readyChans:        rsync.NewReadyChannels(),
@@ -441,7 +431,6 @@ func New(c *Config, ly Layer) *Store {
 		fsmUpdateTime:     rsync.NewAtomicTime(),
 		appendedAtTime:    rsync.NewAtomicTime(),
 		dbModifiedTime:    rsync.NewAtomicTime(),
-		appliedTarget:     rsync.NewReadyTarget[uint64](),
 	}
 }
 
@@ -486,11 +475,9 @@ func (s *Store) Open() (retErr error) {
 	s.appendedAtTime.Store(time.Time{})
 	s.strongReadTerm.Store(0)
 	s.dbAppliedIdx.Store(0)
-	s.appliedTarget.Reset()
 	s.numLRUpgraded.Store(0)
 	s.numNoops.Store(0)
 	s.numSnapshots.Store(0)
-	s.openT = time.Now()
 	s.logger.Printf("opening store with node ID %s, listening on %s", s.raftID, s.ly.Addr().String())
 
 	// Clean up a never-used file from previous releases.
@@ -509,22 +496,12 @@ func (s *Store) Open() (retErr error) {
 	if err := writeRecoveryREADME(peersDir); err != nil {
 		s.logger.Printf("failed to write README to %s: %s", peersDir, err.Error())
 	}
-	decMgmr, err := chunking.NewDechunkerManager(filepath.Dir(s.dbPath))
+	decMgmr, err := chunking.NewDechunkerManager(s.raftDir)
 	if err != nil {
 		return err
 	}
 	s.dechunkManager = decMgmr
 	s.cmdProc = NewCommandProcessor(s.logger, s.dechunkManager)
-
-	// Create the database directory, if it doesn't already exist.
-	parentDBDir := filepath.Dir(s.dbPath)
-	if !fsutil.DirExists(parentDBDir) {
-		s.logger.Printf("creating directory for database at %s", parentDBDir)
-		err := os.MkdirAll(parentDBDir, 0755)
-		if err != nil {
-			return err
-		}
-	}
 
 	// Create Raft-compatible network layer.
 	nt := raft.NewNetworkTransport(NewTransport(s.ly), connectionPoolCount, connectionTimeout, nil)
@@ -718,8 +695,7 @@ func (s *Store) Open() (retErr error) {
 			return fmt.Errorf("failed to retrieve last log entry at index %d: %s", li, err)
 		}
 	}
-	s.raftStable = s.boltStore
-	s.raftLog, err = raft.NewLogCache(raftLogCacheSize, s.boltStore)
+	raftLog, err := raft.NewLogCache(raftLogCacheSize, s.boltStore)
 	if err != nil {
 		return fmt.Errorf("new cached store: %s", err)
 	}
@@ -736,7 +712,7 @@ func (s *Store) Open() (retErr error) {
 		if err := s.discardSnapshotBaseline(); err != nil {
 			return fmt.Errorf("failed to discard snapshot baseline during RecoverNode: %w", err)
 		}
-		if err = RecoverNode(s.raftDir, s.dbConf, s.logger, s.raftLog,
+		if err = RecoverNode(s.raftDir, s.dbConf, s.logger, raftLog,
 			s.boltStore, s.snapshotStore, s.raftTn, config); err != nil {
 			return fmt.Errorf("failed to recover node: %s", err.Error())
 		}
@@ -751,31 +727,28 @@ func (s *Store) Open() (retErr error) {
 	// CDC hooks apply to the writer only, since only it changes the database.
 	// The configuration is kept by the database, so it is applied again to
 	// every connection opened after the database is swapped.
-	s.dbCfg = sql.NewConfig(sql.ConnConfig{
+	dbCfg := sql.NewConfig(sql.ConnConfig{
 		Extensions:  s.dbConf.Extensions,
 		ForeignKeys: s.dbConf.FKConstraints,
 		QueryLogger: s.dbConf.QueryLogger,
 	}, true)
-	s.dbCfg.MaxReaders = s.MaxReadOnlyConns
+	dbCfg.MaxReaders = s.MaxReadOnlyConns
 	if s.cdcConf != nil {
 		s.cdcCollator = sql.NewCDCCollator()
-		s.dbCfg.Writer.PreUpdateHook = s.cdcCollator.PreupdateHook
-		s.dbCfg.Writer.PreUpdateTableRe = s.cdcConf.TableRe
-		s.dbCfg.Writer.PreUpdateRowIDsOnly = s.cdcConf.RowIDsOnly
-		s.dbCfg.Writer.CommitHook = s.cdcCollator.CommitHook
-		s.dbCfg.Writer.RollbackHook = s.cdcCollator.RollbackHook
+		dbCfg.Writer.PreUpdateHook = s.cdcCollator.PreupdateHook
+		dbCfg.Writer.PreUpdateTableRe = s.cdcConf.TableRe
+		dbCfg.Writer.PreUpdateRowIDsOnly = s.cdcConf.RowIDsOnly
+		dbCfg.Writer.CommitHook = s.cdcCollator.CommitHook
+		dbCfg.Writer.RollbackHook = s.cdcCollator.RollbackHook
 	}
 
-	s.db, err = createDBOnDisk(s.dbPath, s.dbCfg, removeDBFiles)
+	s.db, err = createDBOnDisk(s.dbPath, dbCfg, removeDBFiles)
 	if err != nil {
 		return fmt.Errorf("failed to create on-disk database: %s", err)
 	}
 	s.checkpointer = s.db
 
-	// Clean up any files from aborted operations. This tries to catch the case where scratch files
-	// were created in the Raft directory, not cleaned up, and then the node was restarted with an
-	// explicit SQLite path set. The only way a Staging Directory should be present is if a snapshot
-	// operation was in progress and the node crashed.
+	// Remove staging and scratch files left by interrupted operations.
 	if err := fsutil.RemoveAll(s.walStagingDir); err != nil {
 		return fmt.Errorf("failed to remove pre-existing WAL staging directory: %s", err.Error())
 	}
@@ -783,15 +756,13 @@ func (s *Store) Open() (retErr error) {
 		restoreScratchPattern,
 		bootScratchPattern,
 		backupScratchPattern} {
-		for _, dir := range []string{s.raftDir, s.dbDir} {
-			files, err := filepath.Glob(filepath.Join(dir, pattern))
-			if err != nil {
-				return fmt.Errorf("failed to locate temporary files for pattern %s: %s", pattern, err.Error())
-			}
-			for _, f := range files {
-				if err := fsutil.Remove(f); err != nil {
-					return fmt.Errorf("failed to remove temporary file %s: %s", f, err.Error())
-				}
+		files, err := filepath.Glob(filepath.Join(s.raftDir, pattern))
+		if err != nil {
+			return fmt.Errorf("failed to locate temporary files for pattern %s: %s", pattern, err.Error())
+		}
+		for _, f := range files {
+			if err := fsutil.Remove(f); err != nil {
+				return fmt.Errorf("failed to remove temporary file %s: %s", f, err.Error())
 			}
 		}
 	}
@@ -809,7 +780,7 @@ func (s *Store) Open() (retErr error) {
 	}
 
 	// Instantiate the Raft system.
-	ra, err := raft.NewRaft(raftConfig, NewFSM(s), s.raftLog, s.raftStable, s.snapshotStore, s.raftTn)
+	ra, err := raft.NewRaft(raftConfig, NewFSM(s), raftLog, s.boltStore, s.snapshotStore, s.raftTn)
 	if err != nil {
 		return fmt.Errorf("creating the raft system failed: %s", err)
 	}
@@ -1842,7 +1813,7 @@ func (s *Store) Backup(ctx context.Context, br *proto.BackupRequest, dst io.Writ
 				}
 			}
 
-			srcFD, err = createTemp(s.dbDir, backupScratchPattern)
+			srcFD, err = createTemp(s.raftDir, backupScratchPattern)
 			if err != nil {
 				return 0, err
 			}
@@ -1921,7 +1892,7 @@ func (s *Store) Backup(ctx context.Context, br *proto.BackupRequest, dst io.Writ
 		return 0, err
 	case proto.BackupRequest_BACKUP_REQUEST_FORMAT_DELETE:
 		// Create a temporary database file in DELETE mode
-		tmpFD, err := createTemp(s.dbDir, backupScratchPattern)
+		tmpFD, err := createTemp(s.raftDir, backupScratchPattern)
 		if err != nil {
 			return 0, err
 		}
@@ -2039,7 +2010,7 @@ func (s *Store) ReadFrom(r io.Reader) (int64, error) {
 	}
 
 	// Write the data to a temporary file.
-	f, err := createTemp(s.dbDir, bootScratchPattern)
+	f, err := createTemp(s.raftDir, bootScratchPattern)
 	if err != nil {
 		return 0, err
 	}
@@ -2614,7 +2585,6 @@ func (s *Store) fsmApply(l *raft.Log) (e any) {
 
 	if mutated {
 		s.dbAppliedIdx.Store(l.Index)
-		s.appliedTarget.Signal(l.Index)
 	}
 	switch cmd.Type {
 	case proto.Command_COMMAND_TYPE_NOOP:
@@ -2725,7 +2695,6 @@ func (s *Store) fsmSnapshot() (fSnap raft.FSMSnapshot, retErr error) {
 		if meta, _, err := s.checkpointer.Checkpoint(nil, truncateTimeout); err != nil {
 			return nil, fmt.Errorf("checkpoint failed during full snapshot: %w", err)
 		} else if !meta.Success() {
-			s.numFullSnapshotsMetaFail.Add(1)
 			return nil, fmt.Errorf("checkpoint did not succeed during full snapshot")
 		}
 		streamer, err := snapshot.NewSnapshotStreamer(s.db.Path())
@@ -2786,7 +2755,6 @@ func (s *Store) fsmSnapshot() (fSnap raft.FSMSnapshot, retErr error) {
 			s.numIncSnapshotsRetryable.Add(1)
 			return nil, err
 		}
-		s.numIncSnapshots.Add(1)
 
 		// Now that the database has been truncated successfully, the WAL file in the Staging directory
 		// should be marked valid. If we crash here, on restart we delete the Staging directory, but since
@@ -2870,7 +2838,7 @@ func (s *Store) fsmRestore(rc io.ReadCloser) (retErr error) {
 
 	// Create a scratch file path, then extract the database from the
 	// protobuf-framed snapshot stream into it.
-	tmpFile, err := createTemp(s.dbDir, restoreScratchPattern)
+	tmpFile, err := createTemp(s.raftDir, restoreScratchPattern)
 	if err != nil {
 		return fmt.Errorf("error creating temporary file for restore operation: %v", err)
 	}
@@ -2936,7 +2904,6 @@ func (s *Store) fsmRestore(rc io.ReadCloser) (retErr error) {
 	s.fsmTarget.Signal(li)
 	s.fsmTerm.Store(tm)
 	s.dbAppliedIdx.Store(li)
-	s.appliedTarget.Signal(li)
 	s.dbModifiedTime.Store(time.Now())
 
 	numRestores.Add(1)
@@ -3100,9 +3067,7 @@ func (s *Store) Snapshot(n uint64) (retError error) {
 		}
 	}
 	if err := s.raft.Snapshot().Error(); err != nil {
-		if strings.Contains(err.Error(), ErrLoadInProgress.Error()) {
-			return ErrLoadInProgress
-		} else if strings.Contains(err.Error(), ErrNoWALToSnapshot.Error()) {
+		if strings.Contains(err.Error(), ErrNoWALToSnapshot.Error()) {
 			return ErrNoWALToSnapshot
 		} else if err == raft.ErrNothingNewToSnapshot {
 			return ErrNothingNewToSnapshot

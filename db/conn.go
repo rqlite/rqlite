@@ -550,16 +550,11 @@ func (c *Conn) queryStmt(ctx context.Context, stmt *command.Statement, xTime boo
 			Parameters: params,
 		})
 
-		// Check for slow query, blocked query, etc. testing. This field
-		// should never be set by production code and is only for fault-injection
-		// testing purposes.
+		// Fault-injection tests stall the first row until the query is canceled.
 		if forceStall {
-			select {
-			case <-make(chan struct{}):
-			case <-ctx.Done():
-				c.logger.Printf("forced stall on query cancelled: %s", ctx.Err().Error())
-				forceStall = false
-			}
+			<-ctx.Done()
+			c.logger.Printf("forced stall on query cancelled: %s", ctx.Err().Error())
+			forceStall = false
 		}
 
 		// One-time population of any empty types, using the values in the
@@ -867,7 +862,7 @@ func (c *Conn) schemaObjects(ctx context.Context) (schemaObjects, error) {
 	req := &command.Request{
 		Statements: []*command.Statement{
 			{
-				Sql: `SELECT "name", "type", "tbl_name", "sql" FROM "sqlite_master"
+				Sql: `SELECT "type", "tbl_name", "sql" FROM "sqlite_master"
 					  WHERE "sql" NOT NULL AND "type" IN ('index', 'trigger', 'view')
 					  ORDER BY "rowid"`,
 			},
@@ -888,10 +883,9 @@ func (c *Conn) schemaObjects(ctx context.Context) (schemaObjects, error) {
 	objs := make(schemaObjects, 0, len(rows[0].Values))
 	for _, v := range rows[0].Values {
 		objs = append(objs, schemaObject{
-			name:    v.Parameters[0].GetS(),
-			typ:     v.Parameters[1].GetS(),
-			tblName: v.Parameters[2].GetS(),
-			sql:     v.Parameters[3].GetS(),
+			typ:     v.Parameters[0].GetS(),
+			tblName: v.Parameters[1].GetS(),
+			sql:     v.Parameters[2].GetS(),
 		})
 	}
 	return objs, nil

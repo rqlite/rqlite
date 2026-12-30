@@ -332,9 +332,8 @@ func Test_BackupFlagsNoLeaderOK(t *testing.T) {
 	}
 }
 
-// Test_BackupFlagsInvalid tests that an invalid combination of backup
-// options, in this case vacuum with the SQL format, causes the Store's
-// ErrInvalidVacuum to be surfaced to the client as a 400 Bad Request.
+// Test_BackupFlagsInvalid verifies that requesting vacuum with a SQL backup
+// returns HTTP 400 and the Store's invalid backup format error.
 func Test_BackupFlagsInvalid(t *testing.T) {
 	m := &MockStore{}
 	c := &mockClusterService{
@@ -350,7 +349,7 @@ func Test_BackupFlagsInvalid(t *testing.T) {
 
 	m.backupFn = func(br *command.BackupRequest, dst io.Writer) (int, error) {
 		if br.Vacuum && br.Format == command.BackupRequest_BACKUP_REQUEST_FORMAT_SQL {
-			return 0, store.ErrInvalidVacuum
+			return 0, store.ErrInvalidBackupFormat
 		}
 		return 0, nil
 	}
@@ -361,8 +360,16 @@ func Test_BackupFlagsInvalid(t *testing.T) {
 	if err != nil {
 		t.Fatalf("failed to make backup request")
 	}
+	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusBadRequest {
 		t.Fatalf("failed to get expected StatusBadRequest for backup, got %d", resp.StatusCode)
+	}
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(bytes.TrimSpace(body), []byte(store.ErrInvalidBackupFormat.Error())) {
+		t.Fatalf("unexpected backup error: %q", body)
 	}
 }
 

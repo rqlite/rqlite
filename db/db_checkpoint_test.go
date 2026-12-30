@@ -435,9 +435,8 @@ func Test_WALDatabaseCheckpoint_RestartTimeout(t *testing.T) {
 	}
 }
 
-// Test_WALDatabaseCheckpoint_TruncateTimeout tests that a truncate checkpoint
-// does time out as expected if there is a long-running read. It also confirms
-// that the WAL file is not modified as a result of this failure.
+// Test_WALDatabaseCheckpoint_TruncateTimeout verifies that a TRUNCATE checkpoint
+// blocked by a reader leaves the WAL unchanged and succeeds once the reader exits.
 func Test_WALDatabaseCheckpoint_TruncateTimeout(t *testing.T) {
 	path := mustTempFile(t)
 	db, err := Open(path, false, true)
@@ -460,9 +459,9 @@ func Test_WALDatabaseCheckpoint_TruncateTimeout(t *testing.T) {
 	preWALBytes := mustReadBytes(db.WALPath())
 	reader := mustHoldReadTransaction(t, db, 50)
 
-	meta, err := db.CheckpointWithTimeout(CheckpointRestart, 250*time.Millisecond)
+	meta, err := db.CheckpointWithTimeout(CheckpointTruncate, 250*time.Millisecond)
 	if err != nil {
-		t.Fatal("expected no error due to failure to checkpoint due to COMMIT")
+		t.Fatalf("expected a busy TRUNCATE checkpoint, got error: %v", err)
 	}
 	if meta.Success() {
 		t.Fatal("expected checkpoint to be unsuccessful")
