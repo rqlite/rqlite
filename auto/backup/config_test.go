@@ -377,6 +377,23 @@ func Test_NewStorageClient(t *testing.T) {
 			expectedErr: auto.ErrInvalidInterval,
 		},
 		{
+			name: "MissingInterval",
+			input: []byte(`
+			{
+				"version": 1,
+				"type": "s3",
+				"sub": {
+					"access_key_id": "test_id",
+					"secret_access_key": "test_secret",
+					"region": "us-west-2",
+					"bucket": "test_bucket",
+					"path": "test/path"
+				}
+			}`),
+			expectedCfg: nil,
+			expectedErr: auto.ErrInvalidInterval,
+		},
+		{
 			name: "UnsupportedType",
 			input: []byte(`
 			{
