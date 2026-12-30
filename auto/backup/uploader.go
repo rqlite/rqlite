@@ -73,7 +73,7 @@ type Uploader struct {
 	lastUploadTime     time.Time
 	lastUploadDuration time.Duration
 
-	lastIndex uint64 // The last index of the data most-recently uploaded.
+	lastIndex uint64 // The latest index known to be backed up.
 }
 
 // NewUploader creates a new Uploader service.
@@ -175,6 +175,7 @@ func (u *Uploader) upload(ctx context.Context) error {
 			numSumGetFail.Add(1)
 			u.logger.Printf("failed to get current ID from %s: %v", u.storageClient, err)
 		} else if currID == strconv.FormatUint(li, 10) {
+			u.lastIndex = li
 			numUploadsSkippedID.Add(1)
 			return nil
 		}

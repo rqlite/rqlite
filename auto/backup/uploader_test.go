@@ -64,34 +64,36 @@ func Test_UploaderSingleUpload(t *testing.T) {
 	}
 }
 
-// Test_UploaderSingleUpload_ID ensures that when the ID in the
-// storage service is the same as the ID of the data being uploaded, the
-// upload is skipped.
+// Test_UploaderSingleUpload_ID verifies that a matching stored ID skips
+// the upload and prevents repeated preparation while the index is unchanged.
 func Test_UploaderSingleUpload_ID(t *testing.T) {
 	ResetStats()
-	var wg sync.WaitGroup
-	wg.Add(1)
-	nCalled := 0
+	lookups, preparations := 0, 0
 	sc := &mockStorageClient{
 		currentIDFn: func(ctx context.Context) (string, error) {
-			nCalled++
-			if nCalled == 1 {
-				defer wg.Done()
-			}
+			lookups++
 			return "1234", nil
 		},
 	}
-	dp := &mockDataProvider{data: "my upload data"}
-	dp.lastIndexFn = func() (uint64, error) { return 1234, nil }
-	uploader := NewUploader(sc, dp, 100*time.Millisecond)
-	ctx, cancel := context.WithCancel(context.Background())
-
-	done := uploader.Start(ctx, nil)
-	wg.Wait()
-	cancel()
-	<-done
-	if numUploadsSkippedID.Value() == 0 {
-		t.Errorf("expected numUploadsSkippedID to be > 0")
+	dp := &mockDataProvider{
+		lastIndexFn: func() (uint64, error) { return 1234, nil },
+		provideFn: func(w io.Writer) error {
+			preparations++
+			_, err := io.WriteString(w, "my upload data")
+			return err
+		},
+	}
+	uploader := NewUploader(sc, dp, time.Second)
+	for i := 0; i < 2; i++ {
+		if err := uploader.upload(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if preparations != 1 || lookups != 1 {
+		t.Fatalf("expected 1 preparation and 1 ID lookup, got %d and %d", preparations, lookups)
+	}
+	if numUploadsSkippedID.Value() != 1 || numUploadsSkipped.Value() != 1 || numUploadsOK.Value() != 0 {
+		t.Fatal("expected one ID skip, one index skip, and no uploads")
 	}
 }
 
