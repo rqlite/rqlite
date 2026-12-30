@@ -7,6 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -69,30 +70,45 @@ func Test_UploaderSingleUpload(t *testing.T) {
 // upload is skipped.
 func Test_UploaderSingleUpload_ID(t *testing.T) {
 	ResetStats()
-	var wg sync.WaitGroup
-	wg.Add(1)
-	nCalled := 0
-	sc := &mockStorageClient{
-		currentIDFn: func(ctx context.Context) (string, error) {
-			nCalled++
-			if nCalled == 1 {
-				defer wg.Done()
-			}
-			return "1234", nil
-		},
-	}
-	dp := &mockDataProvider{data: "my upload data"}
-	dp.lastIndexFn = func() (uint64, error) { return 1234, nil }
-	uploader := NewUploader(sc, dp, 100*time.Millisecond)
-	ctx, cancel := context.WithCancel(context.Background())
 
-	done := uploader.Start(ctx, nil)
-	wg.Wait()
-	cancel()
-	<-done
-	if numUploadsSkippedID.Value() == 0 {
-		t.Errorf("expected numUploadsSkippedID to be > 0")
-	}
+	clientCalled := 0
+	dataLICalled := 0
+	synctest.Test(t, func(t *testing.T) {
+		sc := &mockStorageClient{
+			currentIDFn: func(ctx context.Context) (string, error) {
+				clientCalled++
+				return "1234", nil
+			},
+		}
+
+		dp := &mockDataProvider{data: "my upload data"}
+		dp.lastIndexFn = func() (uint64, error) {
+			dataLICalled++
+			return 1234, nil
+		}
+		dp.provideFn = func(w io.Writer) error {
+			t.Fatal("data provider provide should never be called")
+			return nil
+		}
+
+		uploader := NewUploader(sc, dp, 100*time.Millisecond)
+		ctx, cancel := context.WithCancel(context.Background())
+
+		done := uploader.Start(ctx, nil)
+		time.Sleep(time.Second) // Fakes time passing, enough for multiple upload attempts.
+		cancel()
+		<-done
+
+		if exp, got := 1, clientCalled; exp != got {
+			t.Fatalf("expected storage client to be called called %d time(s), got %d calls", exp, got)
+		}
+		if dataLICalled < 1 {
+			t.Fatalf("expected data provider last-index to be called multiple times, got %d", dataLICalled)
+		}
+		if numUploadsSkippedID.Value() == 0 {
+			t.Errorf("expected numUploadsSkippedID to be > 0")
+		}
+	})
 }
 
 func Test_UploaderDoubleUpload(t *testing.T) {

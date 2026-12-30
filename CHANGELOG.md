@@ -17,6 +17,7 @@
 - [PR #3235](https://github.com/rqlite/rqlite/pull/3235): Remove unused `store` and `db` state, redundant Raft apply notifications, and duplicate startup directory scans.
 - [PR #3240](https://github.com/rqlite/rqlite/pull/3240): Reject auto backup configs without a positive interval. Fixes issue [#3239](https://github.com/rqlite/rqlite/issues/3239). Thanks @meichenqian0804
 - [PR #3241](https://github.com/rqlite/rqlite/pull/3241): Remove support for rewriting queries using _Strong_ read consistency.
+- [PR #3242](https://github.com/rqlite/rqlite/pull/3242): Skip redundant preparation of auto-backup-data. Thanks @Pika-Gopher
 
 ## v10.11.1 (December 26th 2026)
 This release addresses a _moderate_ severity security vulnerability. A user with [query-only permissions](https://rqlite.io/docs/guides/security/) could craft a query that would allow them to create temporary views. The main database would not be affected, but query results for all users could be. If you use rqlite _Permissions_ you should upgrade.
