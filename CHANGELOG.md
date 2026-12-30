@@ -4,7 +4,7 @@
 - [PR #3224](https://github.com/rqlite/rqlite/pull/3224): Dump virtual tables without `PRAGMA writable_schema`.
 - [PR #3219](https://github.com/rqlite/rqlite/pull/3219): Centralize SQLite connection pool initialization.
 - [PR #3216](https://github.com/rqlite/rqlite/pull/3216): Upgrade dependencies via `go get`.
-- [PR #3230](https://github.com/rqlite/rqlite/pull/3230): Upgrade SQLite driver to v1.66.0.
+- [PR #3243](https://github.com/rqlite/rqlite/pull/3243): Upgrade SQLite driver to v1.67.0.
 - [PR #3231](https://github.com/rqlite/rqlite/pull/3231): Use SQLite statement metadata to detect `RETURNING` and `EXPLAIN` on write paths.
 - [PR #3220](https://github.com/rqlite/rqlite/pull/3220): Centralize internal SQLite maintenance PRAGMAs.
 - [PR #3223](https://github.com/rqlite/rqlite/pull/3223): Decouple SQLite test setup from client PRAGMA permissions.
