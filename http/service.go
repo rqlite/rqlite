@@ -1680,14 +1680,6 @@ func (s *Service) handleQuery(w http.ResponseWriter, r *http.Request, qp QueryPa
 	}
 	numQueryStmtsRx.Add(int64(len(queries)))
 
-	rwRand, rwTime := !qp.NoRewriteRandom(), !qp.NoRewriteTime()
-	if qp.Level() == proto.ConsistencyLevel_STRONG && !qp.NoParse() && (rwRand || rwTime) {
-		if err := sql.Process(queries, rwRand, rwTime); err != nil {
-			http.Error(w, fmt.Sprintf("SQL rewrite: %s", err.Error()), http.StatusInternalServerError)
-			return
-		}
-	}
-
 	resp := NewResponse()
 	resp.Results.AssociativeJSON = qp.Associative()
 	resp.Results.BlobsAsArrays = qp.BlobArray()
