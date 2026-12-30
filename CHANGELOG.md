@@ -15,7 +15,7 @@
 - [PR #3234](https://github.com/rqlite/rqlite/pull/3234): Roll back any open transactions before returning read-only connections to the pool. Thanks @carfeii
 - [PR #3232](https://github.com/rqlite/rqlite/pull/3232): Check the origin of browser requests to the HTTP API. Thanks @NotACop38
 - [PR #3235](https://github.com/rqlite/rqlite/pull/3235): Remove unused `store` and `db` state, redundant Raft apply notifications, and duplicate startup directory scans.
-- [PR #3240](https://github.com/rqlite/rqlite/pull/3240): Set cluster client connection timeout to 30 secs. Fixes issue [#3239](https://github.com/rqlite/rqlite/issues/3239). Thanks @meichenqian0804
+- [PR #3240](https://github.com/rqlite/rqlite/pull/3240): Reject auto backup configs without a positive interval. Fixes issue [#3239](https://github.com/rqlite/rqlite/issues/3239). Thanks @meichenqian0804
 
 ## v10.11.1 (December 26th 2026)
 This release addresses a _moderate_ severity security vulnerability. A user with [query-only permissions](https://rqlite.io/docs/guides/security/) could craft a query that would allow them to create temporary views. The main database would not be affected, but query results for all users could be. If you use rqlite _Permissions_ you should upgrade.
