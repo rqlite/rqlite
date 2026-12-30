@@ -1173,7 +1173,6 @@ func (db *DB) memStats() (map[string]int64, error) {
 
 // schemaObject is an index, a trigger or a view held by the database schema.
 type schemaObject struct {
-	name    string
 	typ     string
 	tblName string
 	sql     string

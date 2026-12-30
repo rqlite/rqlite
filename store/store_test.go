@@ -374,6 +374,8 @@ func Test_SingleNode_WaitForCommitIndex(t *testing.T) {
 	}
 }
 
+// Test_SingleNodeTempFileCleanup verifies that opening the Store removes
+// scratch files left by interrupted restores, backups and boots.
 func Test_SingleNodeTempFileCleanup(t *testing.T) {
 	s, ln := mustNewStore(t)
 	defer ln.Close()
@@ -384,7 +386,7 @@ func Test_SingleNodeTempFileCleanup(t *testing.T) {
 		backupScratchPattern,
 		bootScratchPattern,
 	} {
-		f, err := createTemp(s.dbDir, pattern)
+		f, err := createTemp(s.raftDir, pattern)
 		if err != nil {
 			t.Fatalf("failed to create temporary file: %s", err.Error())
 		}
@@ -403,7 +405,7 @@ func Test_SingleNodeTempFileCleanup(t *testing.T) {
 		backupScratchPattern,
 		bootScratchPattern,
 	} {
-		matches, err := filepath.Glob(filepath.Join(s.dbDir, pattern))
+		matches, err := filepath.Glob(filepath.Join(s.raftDir, pattern))
 		if err != nil {
 			t.Fatalf("failed to glob temporary files: %s", err.Error())
 		}
