@@ -1,4 +1,4 @@
-## v10.11.2 (unreleased)
+## v10.11.2 (December 30th 2026)
 ### Implementation changes and bug fixes
 - [PR #3227](https://github.com/rqlite/rqlite/pull/3227): Add optional max idle timeout to TCP connection pool.
 - [PR #3224](https://github.com/rqlite/rqlite/pull/3224): Dump virtual tables without `PRAGMA writable_schema`.
