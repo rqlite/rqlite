@@ -33,6 +33,9 @@ func NewStorageClient(data []byte) (*Config, StorageClient, error) {
 	if cfg.Version > auto.Version {
 		return nil, nil, auto.ErrInvalidVersion
 	}
+	if cfg.Interval <= 0 {
+		return nil, nil, auto.ErrInvalidInterval
+	}
 
 	var sc StorageClient
 	switch cfg.Type {
