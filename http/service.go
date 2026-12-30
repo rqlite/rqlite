@@ -501,9 +501,6 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case r.URL.Path == "/db/optimize":
 		numOptimizes.Add(1)
 		s.handleOptimize(w, r, params)
-	case strings.HasPrefix(r.URL.Path, "/db/sql"):
-		numSQLAnalyze.Add(1)
-		s.handleSQLAnalyze(w, r, params)
 	case r.URL.Path == "/boot":
 		numBoot.Add(1)
 		s.handleBoot(w, r)
@@ -733,11 +730,6 @@ func nodeIDFromBody(w http.ResponseWriter, r *http.Request) (string, bool) {
 		return "", false
 	}
 	return id, true
-}
-
-// handleSQLAnalyze handles requests to analyze and show SQL rewriting.
-func (s *Service) handleSQLAnalyze(w http.ResponseWriter, r *http.Request, qp QueryParams) {
-	http.Error(w, "/db/sql has been removed", http.StatusNotFound)
 }
 
 // handleBackup returns the consistent database snapshot.
