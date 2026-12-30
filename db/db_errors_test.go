@@ -36,10 +36,40 @@ func Test_DBErrors_Wrapping(t *testing.T) {
 	}
 }
 
-// Test_DBErrors_FullStopsBatch verifies that SQLITE_FULL returns a FatalError
-// and stops Execute and Request before later statements run. It checks that
-// earlier writes persist only outside a transaction, with and without WAL and
-// RETURNING. max_page_count triggers the failure without exhausting the host disk.
+// Test_DBErrors_FullAutoincrement verifies that Execute and Request report
+// AUTOINCREMENT exhaustion as a statement error and continue a nontransactional batch.
+func Test_DBErrors_FullAutoincrement(t *testing.T) {
+	for _, request := range []bool{false, true} {
+		t.Run(fmt.Sprintf("request=%t", request), func(t *testing.T) {
+			db := newErrorTestDB(t, true)
+			mustExecute(db, "CREATE TABLE data (id INTEGER PRIMARY KEY AUTOINCREMENT)")
+			mustExecute(db, "INSERT INTO data VALUES (9223372036854775807)")
+
+			run := db.Execute
+			if request {
+				run = db.Request
+			}
+			results, err := run(&command.Request{Statements: []*command.Statement{
+				{Sql: "INSERT INTO data DEFAULT VALUES"},
+				{Sql: "INSERT INTO data VALUES (1)"},
+			}}, false)
+			if err != nil || len(results) != 2 {
+				t.Fatalf("expected the batch to continue, got %v, %v", results, err)
+			}
+			codes := results[0].GetE().GetErrorV2().GetSqlite()
+			if codes.GetCode() != int32(sqlite3.ErrFull) || codes.GetExtendedCode() != int32(sqlite3.ErrFullAutoincrement) {
+				t.Fatalf("unexpected AUTOINCREMENT error: %v", results[0])
+			}
+			if results[1].GetE().GetRowsAffected() != 1 {
+				t.Fatalf("expected the explicit ID insert to succeed, got %v", results[1])
+			}
+		})
+	}
+}
+
+// Test_DBErrors_FullStopsBatch verifies that hitting the database page limit
+// returns a FatalError and stops Execute and Request before later statements run.
+// Earlier writes persist only outside a transaction, with and without WAL and RETURNING.
 func Test_DBErrors_FullStopsBatch(t *testing.T) {
 	for _, wal := range []bool{false, true} {
 		for _, transaction := range []bool{false, true} {
