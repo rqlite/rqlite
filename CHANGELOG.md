@@ -19,6 +19,7 @@
 - [PR #3241](https://github.com/rqlite/rqlite/pull/3241): Remove support for rewriting queries using _Strong_ read consistency.
 - [PR #3242](https://github.com/rqlite/rqlite/pull/3242): Skip redundant preparation of auto-backup-data. Thanks @Pika-Gopher
 - [PR #3245](https://github.com/rqlite/rqlite/pull/3245): Treat _AUTOINCREMENT SQLITE_FULL_ as a non-fatal error. Thanks @nagarajulu
+- [PR #3246](https://github.com/rqlite/rqlite/pull/3246): Prevent automatic backups from being skipped when the local backup filename changes. Fixes issue [#3244](https://github.com/rqlite/rqlite/issues/3244). Thanks @Pika-Gopher
 
 ## v10.11.1 (December 26th 2026)
 This release addresses a _moderate_ severity security vulnerability. A user with [query-only permissions](https://rqlite.io/docs/guides/security/) could craft a query that would allow them to create temporary views. The main database would not be affected, but query results for all users could be. If you use rqlite _Permissions_ you should upgrade.
