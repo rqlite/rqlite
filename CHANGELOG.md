@@ -15,6 +15,7 @@
 - [PR #3234](https://github.com/rqlite/rqlite/pull/3234): Roll back any open transactions before returning read-only connections to the pool. Thanks @carfeii
 - [PR #3232](https://github.com/rqlite/rqlite/pull/3232): Check the origin of browser requests to the HTTP API. Thanks @NotACop38
 - [PR #3235](https://github.com/rqlite/rqlite/pull/3235): Remove unused `store` and `db` state, redundant Raft apply notifications, and duplicate startup directory scans.
+- [PR #3236](https://github.com/rqlite/rqlite/pull/3236): Reduce allocations when executing SQL statements, including writes with `RETURNING`.
 - [PR #3240](https://github.com/rqlite/rqlite/pull/3240): Reject auto backup configs without a positive interval. Fixes issue [#3239](https://github.com/rqlite/rqlite/issues/3239). Thanks @meichenqian0804
 - [PR #3241](https://github.com/rqlite/rqlite/pull/3241): Remove support for rewriting queries using _Strong_ read consistency.
 - [PR #3242](https://github.com/rqlite/rqlite/pull/3242): Skip redundant preparation of auto-backup-data. Thanks @Pika-Gopher
