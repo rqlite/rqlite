@@ -14,7 +14,7 @@
 - [PR #3229](https://github.com/rqlite/rqlite/pull/3229): auto/restore: fix race in download byte accounting. Thanks @Pika-Gopher
 - [PR #3234](https://github.com/rqlite/rqlite/pull/3234): Roll back any open transactions before returning read-only connections to the pool. Thanks @carfeii
 - [PR #3232](https://github.com/rqlite/rqlite/pull/3232): Check the origin of browser requests to the HTTP API. Thanks @NotACop38
-- [PR #3235](https://github.com/rqlite/rqlite/pull/3235): Remove unused Store and database state, redundant Raft apply notifications, and duplicate startup directory scans.
+- [PR #3235](https://github.com/rqlite/rqlite/pull/3235): Remove unused `store` and `db` state, redundant Raft apply notifications, and duplicate startup directory scans.
 - [PR #3236](https://github.com/rqlite/rqlite/pull/3236): Reduce allocations when executing SQL statements, including writes with `RETURNING`.
 
 ## v10.11.1 (December 26th 2026)
