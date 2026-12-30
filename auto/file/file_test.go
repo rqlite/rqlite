@@ -33,6 +33,49 @@ func Test_CurrentID_NotExist(t *testing.T) {
 	}
 }
 
+// Test_CurrentID_Filename verifies that a new client reuses the previous
+// backup ID only when the filename matches, including in timestamped mode.
+func Test_CurrentID_Filename(t *testing.T) {
+	timestamped := &Options{Timestamp: true}
+	for _, tc := range []struct {
+		firstName string
+		firstOpts *Options
+		nextName  string
+		nextOpts  *Options
+		idExp     string
+	}{
+		{"daily_backup.db", nil, "daily_backup.db", nil, "1"},
+		{"daily_backup.db", nil, "backup.db", nil, ""},
+		{"daily_backup.db", timestamped, "daily_backup.db", timestamped, "1"},
+		{"daily_backup.db", timestamped, "backup.db", timestamped, ""},
+		{"backup.db", timestamped, "backup.db", nil, ""},
+		{"backup.db", nil, "backup.db", timestamped, ""},
+		{"20261301120000_backup.db", nil, "backup.db", timestamped, ""},
+	} {
+		dir := t.TempDir()
+		first, err := NewClient(dir, tc.firstName, tc.firstOpts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := first.Upload(t.Context(), strings.NewReader("data"), "1"); err != nil {
+			t.Fatal(err)
+		}
+
+		next, err := NewClient(dir, tc.nextName, tc.nextOpts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		id, err := next.CurrentID(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if id != tc.idExp {
+			t.Errorf("CurrentID for %q (timestamp=%t) after %q (timestamp=%t) = %q, want %q",
+				next.name, next.timestamp, first.name, first.timestamp, id, tc.idExp)
+		}
+	}
+}
+
 func Test_Upload_Success(t *testing.T) {
 	dir := t.TempDir()
 	c, _ := NewClient(dir, "data.bin", nil)

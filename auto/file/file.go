@@ -14,8 +14,9 @@ import (
 )
 
 const (
-	metadataFile = "METADATA.json"
-	touchFile    = ".touch"
+	metadataFile    = "METADATA.json"
+	touchFile       = ".touch"
+	timestampLayout = "20060102150405"
 )
 
 // Config represents configuration for the file storage client.
@@ -195,16 +196,30 @@ func (c *Client) Upload(ctx context.Context, reader io.Reader, id string) (retEr
 	return nil
 }
 
-// CurrentID returns the current ID stored in the metadata.
+// CurrentID returns the last backup ID in the directory, or an empty string
+// if there is no metadata or the recorded filename doesn't match this client.
 func (c *Client) CurrentID(ctx context.Context) (string, error) {
 	md, err := c.CurrentMetadata(ctx)
 	if err != nil {
 		return "", err
 	}
-	if md == nil {
+	if md == nil || !c.matchesFilename(filepath.Base(md.Name)) {
 		return "", nil
 	}
 	return md.ID, nil
+}
+
+// matchesFilename reports whether this client could have generated name.
+func (c *Client) matchesFilename(name string) bool {
+	if !c.timestamp {
+		return name == c.name
+	}
+	prefix, base, ok := strings.Cut(name, "_")
+	if !ok || base != c.name || len(prefix) != len(timestampLayout) {
+		return false
+	}
+	_, err := time.Parse(timestampLayout, prefix)
+	return err == nil
 }
 
 // equalFoldAny returns true if s matches any of names under Unicode case-folding.
@@ -221,7 +236,7 @@ func equalFoldAny(s string, names ...string) bool {
 // If path contains /, the timestamp is prepended to the last segment.
 func timestampedPath(path string, t time.Time) string {
 	parts := strings.Split(path, "/")
-	parts[len(parts)-1] = fmt.Sprintf("%s_%s", t.Format("20060102150405"), parts[len(parts)-1])
+	parts[len(parts)-1] = fmt.Sprintf("%s_%s", t.Format(timestampLayout), parts[len(parts)-1])
 	return strings.Join(parts, "/")
 }
 
