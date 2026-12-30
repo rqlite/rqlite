@@ -90,9 +90,9 @@ func Test_ExecuteQueryResponsesMutation_Returning(t *testing.T) {
 	}
 }
 
-// Test_CommandProcessor_FatalError verifies that Execute and ExecuteQuery return
-// SQLITE_FULL as a fatal application error. Successful writes and ordinary
-// constraint violations must return responses without an application error.
+// Test_CommandProcessor_FatalError verifies that Execute and ExecuteQuery
+// treat index corruption as fatal and report AUTOINCREMENT exhaustion and
+// constraint violations as ordinary statement errors.
 func Test_CommandProcessor_FatalError(t *testing.T) {
 	for _, cmdType := range []proto.Command_Type{
 		proto.Command_COMMAND_TYPE_EXECUTE, proto.Command_COMMAND_TYPE_EXECUTE_QUERY,
@@ -114,12 +114,12 @@ func Test_CommandProcessor_FatalError(t *testing.T) {
 				return response.(*fsmExecuteQueryResponse)
 			}
 
-			// Insert the largest SQLite row ID to exhaust AUTOINCREMENT without changing max_page_count.
 			const insertMaxID = "INSERT INTO data VALUES (9223372036854775807)"
-			for _, statement := range []string{
+			setup, check := corruptIndexStatements()
+			for _, statement := range append(setup,
 				"CREATE TABLE data (id INTEGER PRIMARY KEY AUTOINCREMENT)",
 				insertMaxID,
-			} {
+			) {
 				response := process(statement)
 				if response.error != nil || len(response.results) != 1 || response.results[0].GetE().GetError() != "" {
 					t.Fatalf("setup failed: %+v", response)
@@ -130,16 +130,16 @@ func Test_CommandProcessor_FatalError(t *testing.T) {
 				t.Fatalf("expected ordinary constraint error: %+v", response)
 			}
 
-			// DEFAULT VALUES asks SQLite to generate the row ID. AUTOINCREMENT
-			// requires an ID greater than the largest one ever committed. We
-			// already inserted the maximum signed 64-bit integer, so SQLite
-			// returns SQLITE_FULL even though the disk has space.
-			_, _, _, err = processor.Process(mustMarshalWriteCommand(t, cmdType,
-				"INSERT INTO data DEFAULT VALUES"), db)
+			response = process("INSERT INTO data DEFAULT VALUES")
+			if response.error != nil || len(response.results) != 1 ||
+				response.results[0].GetE().GetErrorV2().GetSqlite().GetExtendedCode() != int32(sqlite3.ErrFullAutoincrement) {
+				t.Fatalf("expected ordinary AUTOINCREMENT error: %+v", response)
+			}
+
+			_, _, _, err = processor.Process(mustMarshalWriteCommand(t, cmdType, check), db)
 			var fatal *sql.FatalError
-			var sqliteErr sqlite3.Error
-			if !errors.As(err, &fatal) || !errors.As(err, &sqliteErr) || sqliteErr.Code != sqlite3.ErrFull {
-				t.Fatalf("expected fatal SQLITE_FULL application error, got %T: %v", err, err)
+			if !errors.As(err, &fatal) || !errors.Is(err, sqlite3.ErrCorruptVTab) {
+				t.Fatalf("expected fatal SQLITE_CORRUPT_VTAB application error, got %T: %v", err, err)
 			}
 		})
 	}
@@ -174,11 +174,8 @@ func Test_CommandProcessor_MalformedCommand(t *testing.T) {
 // failure without snapshotting the incomplete state or compacting the log.
 func Test_RecoverNode_FatalCommand(t *testing.T) {
 	logs := raft.NewInmemStore()
-	statements := []string{
-		"CREATE TABLE data (id INTEGER PRIMARY KEY AUTOINCREMENT)",
-		"INSERT INTO data VALUES (9223372036854775807)",
-		"INSERT INTO data DEFAULT VALUES",
-	}
+	setup, check := corruptIndexStatements()
+	statements := append(setup, check)
 	for i, statement := range statements {
 		if err := logs.StoreLog(&raft.Log{Index: uint64(i + 1), Term: 1, Type: raft.LogCommand,
 			Data: mustMarshalWriteCommand(t, proto.Command_COMMAND_TYPE_EXECUTE, statement)}); err != nil {
@@ -192,9 +189,8 @@ func Test_RecoverNode_FatalCommand(t *testing.T) {
 	err := RecoverNode(t.TempDir(), &DBConfig{}, log.New(io.Discard, "", 0), logs, nil, snaps, transport,
 		raft.Configuration{Servers: []raft.Server{{ID: "node1", Address: "127.0.0.1:4002", Suffrage: raft.Voter}}})
 	var fatal *sql.FatalError
-	var sqliteErr sqlite3.Error
-	if !errors.As(err, &fatal) || !errors.As(err, &sqliteErr) || sqliteErr.Code != sqlite3.ErrFull {
-		t.Fatalf("expected fatal SQLITE_FULL during replay, got %v", err)
+	if !errors.As(err, &fatal) || !errors.Is(err, sqlite3.ErrCorruptVTab) {
+		t.Fatalf("expected fatal SQLITE_CORRUPT_VTAB during replay, got %v", err)
 	}
 	if snapshots, err := snaps.List(); err != nil || len(snapshots) != 0 {
 		t.Fatalf("unexpected recovery snapshot: %v, %v", snapshots, err)
@@ -202,6 +198,16 @@ func Test_RecoverNode_FatalCommand(t *testing.T) {
 	if last, err := logs.LastIndex(); err != nil || last != uint64(len(statements)) {
 		t.Fatalf("log was changed after failed recovery: last=%d, error=%v", last, err)
 	}
+}
+
+// corruptIndexStatements returns SQL that removes a required FTS5 document
+// size record and a check that detects the damage as SQLITE_CORRUPT_VTAB.
+func corruptIndexStatements() (setup []string, check string) {
+	return []string{
+		"CREATE VIRTUAL TABLE ft USING fts5(body)",
+		"INSERT INTO ft VALUES ('hello')",
+		"DELETE FROM ft_docsize",
+	}, "INSERT INTO ft(ft) VALUES ('integrity-check')"
 }
 
 func mustMarshalWriteCommand(t *testing.T, cmdType proto.Command_Type, statement string) []byte {

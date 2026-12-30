@@ -88,8 +88,8 @@ func (e *FatalError) Error() string { return e.err.Error() }
 // Unwrap returns the original error, including any SQLite error details.
 func (e *FatalError) Unwrap() error { return e.err }
 
-// nodeLocalErrorCodes identifies errors that cannot safely be treated as
-// deterministic SQL failures. Primary codes include all their extended variants.
+// nodeLocalErrorCodes lists primary codes treated as fatal unless classifyError
+// recognizes a deterministic failure by its extended code.
 // Busy and locked errors are fatal on write paths once they escape SQLite's
 // busy handling. The read-only Query API retains ordinary error handling.
 // Interrupts and context cancellation retain their existing, separate policy.
@@ -117,6 +117,10 @@ func classifyError(err error) error {
 	}
 	var sqliteErr sqlite3.Error
 	if errors.As(err, &sqliteErr) {
+		// AUTOINCREMENT exhaustion depends only on the replicated table state.
+		if sqliteErr.Code == sqlite3.ErrFull && sqliteErr.ExtendedCode == sqlite3.ErrFullAutoincrement {
+			return err
+		}
 		if _, ok := nodeLocalErrorCodes[sqliteErr.Code]; ok {
 			return &FatalError{err: err}
 		}
