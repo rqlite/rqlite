@@ -115,21 +115,21 @@ func Test_UploaderDoubleUpload(t *testing.T) {
 	ResetStats()
 
 	uploadInterval := 100 * time.Millisecond
-	clientCICalled := 0
-	dataLICalled := 0
+	var clientCICalled atomic.Int64
+	var dataLICalled atomic.Int64
 
 	synctest.Test(t, func(t *testing.T) {
 		sc := &mockStorageClient{
 			currentIDFn: func(ctx context.Context) (string, error) {
-				clientCICalled++
+				clientCICalled.Add(1)
 				return "0", nil
 			},
 		}
 
 		dp := &mockDataProvider{data: "my upload data"}
 		dp.lastIndexFn = func() (uint64, error) {
-			dataLICalled++
-			if dataLICalled == 1 {
+			dataLICalled.Add(1)
+			if dataLICalled.Load() == 1 {
 				return 1234, nil
 			}
 			return 5678, nil
@@ -141,8 +141,7 @@ func Test_UploaderDoubleUpload(t *testing.T) {
 
 		// Ensure an upload attempt.
 		time.Sleep(uploadInterval + time.Millisecond)
-		synctest.Wait()
-		if got, exp := dataLICalled, 1; exp != got {
+		if got, exp := dataLICalled.Load(), int64(1); exp != got {
 			t.Fatalf("data provider last index called %d times, exp %d times", got, exp)
 		}
 		if numUploadsOK.Value() != 1 {
@@ -153,8 +152,7 @@ func Test_UploaderDoubleUpload(t *testing.T) {
 		}
 
 		time.Sleep(uploadInterval + time.Millisecond)
-		synctest.Wait()
-		if got, exp := dataLICalled, 2; exp != got {
+		if got, exp := dataLICalled.Load(), int64(2); exp != got {
 			t.Fatalf("data provider last index called %d times, exp %d times", got, exp)
 		}
 		if numUploadsOK.Value() != 2 {
