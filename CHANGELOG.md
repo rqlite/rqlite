@@ -1,5 +1,5 @@
 ## v10.11.2 (December 30th 2026)
-This release addresses a number of _Moderate_ [severity vulnerabilities](https://github.com/rqlite/rqlite/security/advisories?state=published) as well as addressesing several other minor bugs. In particular this release limits access to a variety of SQLite [PRAGMA operations](https://www.sqlite.org/pragma.html), which could have resulted in undefined behavior. Previously the issues were simply documented, but nothing prevented their execution.
+This release addresses a number of _Moderate_ [severity vulnerabilities](https://github.com/rqlite/rqlite/security/advisories?state=published) as well as addressesing several other minor bugs. In particular this release limits access to a variety of SQLite [PRAGMA operations](https://www.sqlite.org/pragma.html), which could have resulted in undefined behavior. Previously the issues were simply documented, but nothing prevented their execution. It is possible that some previously permitted (though problematic) PRAGMA statements are now explicitly blocked. 
 
 This release also sees the removal of SQL parsing. rqlite no longer needs to parse the SQL statements to enforce its policies.
 
