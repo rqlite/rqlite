@@ -155,7 +155,7 @@ func (u *Uploader) upload(ctx context.Context) error {
 		} else if currID == strconv.FormatUint(lastDPIndex, 10) {
 			numUploadsSkippedID.Add(1)
 
-			// Since we're confirmed that the latest data on this system is actually present
+			// Since we've confirmed that the latest data on this system is actually present
 			// in the storage client, mark it as uploaded.
 			u.lastUploadIndex = lastDPIndex
 			return nil
