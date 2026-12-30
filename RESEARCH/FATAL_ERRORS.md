@@ -114,10 +114,44 @@ The local DB tests reproduced both cases on Execute and Request. All four rank-1
 | Exempt all `ErrCorruptVTab` errors | Reject. Genuine local corruption during a write could be ignored. |
 | Add a code for external-content mismatch | Useful diagnosis. Even a precise mismatch can result from damage on one replica. The code alone cannot justify continuing. |
 | Restrict external comparison on replicated writers | A small driver guard could reject the external-content command with an ordinary SQL error before inspecting the index. Check the decoded command and effective rank at FTS5 dispatch, including parameters and triggers. Keep internal checks and rebuild available. This restricts a documented feature. |
+| Disable external-content FTS by default | Prevent new dependencies on application-maintained indexes. A full ban also requires a policy for existing databases, imports, and historical log entries. See the proposal below. |
 | Provide a separate diagnostic operation | Run comparisons on an isolated backup or database copy outside the replicated write path. Report the source node and snapshot position. Do not redirect arbitrary INSERTs to a reader. |
 | Retain the current policy | Preserves conservative corruption handling. Document the availability risk and how to check a copy until a mitigation is available. |
 
-**Recommendation.** Keep 267 fatal. Offer offline diagnostics and evaluate a narrow restriction if the operational risk warrants it. Any change in execution policy needs a rollout and replay plan. Nodes must agree on the semantics for each log entry, including while a cluster runs mixed versions.
+**Recommendation.** Keep 267 fatal. Evaluate disabling external-content FTS by default if the priority is to reduce the number of supported operations that can stop a healthy cluster. Restricting only the external comparison is a smaller compatibility change if existing deployments rely on this feature.
+
+### Option to disable external-content FTS by default
+
+The narrow guard covers the reported integrity check. A broader policy would remove the need to find every operation that can expose an inconsistent external index. The trade-off is losing a supported SQLite feature that lets applications keep a single copy of their text in a regular table. We have no usage figures. Publish the change and migration instructions before enabling it. Defer a public opt-in flag until users demonstrate a need.
+
+#### Scope and detection
+
+| Table definition | Proposed behavior |
+| --- | --- |
+| `fts5(body)` or `fts5(title, body, author UNINDEXED)` | Allow. SQLite stores the document and maintains the index. |
+| `fts5(body, content='')` | Allow. An empty content option selects contentless storage. |
+| `fts5(body, content='docs', content_rowid='id')` | Reject. A non-empty content option selects external content, even when `content_rowid` is omitted. |
+| `fts4(body, content='docs')` | Reject under the same policy. Preserve ordinary and contentless FTS4 and ordinary FTS3. |
+
+For an inventory, inspect the virtual table definitions in [sqlite_schema](https://www.sqlite.org/schematab.html). Text searches can miss quoted names or unusual whitespace and can match comments or column names. The [SQLite authorizer](https://www.sqlite.org/c3ref/c_alter_table.html) supplies the table and module names for `SQLITE_CREATE_VTABLE` but omits the module arguments. Enforce the policy using the parsed SQLite configuration. Leave rqlite's existing PRAGMA and ATTACH authorizer intact.
+
+#### Driver implementation
+
+1. Add a connection-scoped policy in the bundled driver, disabled by default for other driver users. A proposed `SQLiteConn.SetExternalContentPolicy` could store the mode using the same [SQLite client-data mechanism](https://github.com/rqlite/go-sqlite3/blob/v1.67.0/sqlite3_seeded_random.go#L186) as seeded randomness. Have the bundled C code consult it through a fork-specific hook. Reject unsupported builds at activation if the driver cannot enforce the policy.
+2. In [fts5InitVtab](https://github.com/rqlite/go-sqlite3/blob/v1.67.0/sqlite3-binding.c#L267607), after successful parsing and assignment of the configuration to the virtual table, check `pConfig->eContent == FTS5_CONTENT_EXTERNAL`. For creation only, also require `bCreate`. Set a clear error such as `external-content FTS5 tables are disabled in rqlite` through `pzErr`, set `rc = SQLITE_ERROR`, and use the existing cleanup path before opening the index or storage. Preserve any genuine allocation failure.
+3. [FTS4's content option](https://www.sqlite.org/fts3.html#the_content_option_) is handled in the shared [fts3InitVtab](https://github.com/rqlite/go-sqlite3/blob/v1.67.0/sqlite3-binding.c#L200580). After option parsing, before looking up content columns, check `isFts4 && zContent && zContent[0]`. For creation only, require `isCreate`. Use the module's normal error and cleanup path. FTS3 does not parse this FTS4 option. The observed rank-1 failure was tested in FTS5 only.
+
+#### Rollout and replay
+
+**Start by rejecting new external-content tables.** Existing tables remain usable and subject to the original mismatch risk. This gives operators time to migrate. For example, copy the document IDs and text from the authoritative source into a standard FTS5 table using `INSERT INTO new_ft(rowid, body) SELECT id, body FROM docs`. Update queries and write paths, retire obsolete triggers, verify search results, then drop the old index. Keeping both copies of the text requires maintaining both going forward.
+
+- Add a versioned policy field to the replicated [Request](../command/proto/command.proto#L48). Zero must preserve legacy semantics for old entries. The leader sets the policy before marshaling [Execute](../store/store.go#L1499) and [Request](../store/store.go#L1723), including forwarded, queued and bulk writes. Override any caller-supplied value. Apply the recorded policy on the actual writer connection before preparation and through commit or rollback in [both DB paths](../db/conn.go). Restore the prior state before reuse. Treat failure to enforce a required policy as an apply failure.
+- Use the same policy during normal apply, restart, snapshot catch-up and [offline replay](../store/state.go#L211). A blanket local ban during replay could reject an old CREATE that succeeded on other replicas. An older binary can ignore a new protobuf field. Gate activation on support from every replica, including non-voters, and prevent incompatible joins or downgrades while restricted entries can be replayed.
+- **For a full ban**, require migration of existing external tables before activation. Validate the schema at a coordinated boundary with writes paused. Check incoming database images before accepting loads, bootstraps or restores. Validate snapshot contents against the policy in effect at their index and replay older history under its original rules. A creation guard alone cannot catch tables imported in a database file.
+- A strict mode can reject both `xCreate` and `xConnect` on fresh writer and reader connections. SQLite can reuse a connected virtual table across statements. Reopen connections and discard cached statements at the transition. Rejecting `xConnect` can also prevent dropping or migrating an existing table, which is why migration must precede activation. Preserve an offline migration route.
+- If demand warrants a later `-allow-external-fts` flag, use it to select a coordinated cluster policy for future work. Record transitions durably, include the active policy in snapshots, and ensure a leadership change cannot silently reverse it. Keep genuine corruption fatal in every mode.
+
+Test standard, contentless and external definitions, quoted options, rollback on rejection, pooled connection reuse, existing indexes, imports, mixed versions, leader changes, and replay across the activation boundary. Verify a denied CREATE leaves no shadow tables. A full ban removes this source of application-maintained inconsistencies. Direct damage to shadow tables and unrelated virtual table errors remain possible.
 
 ## 3. Proposed quarantine design
 
@@ -405,7 +439,7 @@ The driver's session support makes this worth considering for restricted workloa
 | 1. Persistent quarantine | Fence, persist and exit. Start in diagnostics on the next launch. Expose status, probes, metrics, a one-shot retry and an updated `raft/README`. | A supervised node enters diagnostics after one failure. Repeated restarts leave its database and Raft state untouched. Repair and retry can restore the original history. |
 | 2. Offline recovery | Read-only assessment first, then prefix reconstruction, then verified single-entry omission. Produce a reviewable single-node candidate and report. | A cluster stopped by a repeatable failure can be reconstructed without changing any source. The recovered node can restart, snapshot and admit fresh replicas. |
 | 3. Operational refinements | Direct live transition, guided replacement, CLI inspection and comparison of incident records. | No successful response, application, snapshot or CDC publication slips past the failure boundary. Operators can distinguish local failure from a shared replay problem. |
-| Independent work | Audit error codes, evaluate FTS5 restrictions and offline diagnostics, and benchmark replication alternatives if warranted. | Every exemption has a positive case and a storage or corruption control. Architecture decisions are backed by workload measurements. |
+| Independent work | Audit error codes, evaluate the [external-content FTS policy](#option-to-disable-external-content-fts-by-default) and offline diagnostics, and benchmark replication alternatives if warranted. | Every exemption has a positive case and a storage or corruption control. Old entries replay identically across upgrades. Architecture decisions are backed by workload measurements. |
 
 ### Tests and documentation required before release
 
