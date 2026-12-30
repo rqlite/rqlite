@@ -2967,6 +2967,8 @@ func Test_MultiNodeExecuteQuery_Linearizable_NoQuorum(t *testing.T) {
 	}
 }
 
+// Test_MultiNodeExecuteQuery_Linearizable_Concurrent verifies that concurrent
+// first reads on the leader share one NOOP.
 func Test_MultiNodeExecuteQuery_Linearizable_Concurrent(t *testing.T) {
 	s0, ln0 := mustNewStore(t)
 	defer ln0.Close()
@@ -3043,8 +3045,8 @@ func Test_MultiNodeExecuteQuery_Linearizable_Concurrent(t *testing.T) {
 		}()
 	}
 	wg.Wait()
-	if s0.numLRUpgraded.Load() <= 0 {
-		t.Fatalf("expected at least one linearizable query to be upgraded")
+	if got := s0.numNoops.Load(); got != 1 {
+		t.Fatalf("expected one NOOP for concurrent reads, got %d", got)
 	}
 }
 

@@ -40,8 +40,8 @@ Each entry point checks readiness, runs the throttler (`s.throttler.Delay(ctx)`)
 
 - **`NONE`** — direct local read, no leader check. Optionally bounded by a `freshness` window: if the leader has not been heard from in too long (or, with `strict`, the local FSM is behind the leader's known commit index), the read fails with `ErrStaleRead`. The freshness check is in `IsStaleRead` (`state.go`), and depends on `appendedAtTime` — the leader-clock time captured from `AppendEntries` RPCs by `NodeTransport`.
 - **`WEAK`** — direct local read, but the node must be the leader. Cheap and the default for most reads. Non-leaders return `ErrNotLeader`.
-- **`LINEARIZABLE`** — guaranteed to reflect everything committed before the request started. Implemented by `waitForLinearizableRead` using the technique from §6.4 of the Raft dissertation: capture the commit index, verify leadership via a quorum heartbeat round-trip, confirm the term has not changed, then wait for the local FSM to reach that commit index. There is one wrinkle: if no Strong read has yet gone through the Raft log in the current term, the linearizable read upgrades itself to a Strong read so the leader can establish that it has actually committed something in this term. Without that upgrade, a freshly-elected leader could return a result based on a stale committed index. The code comment links to the dissertation thread.
-- **`STRONG`** — the read is itself sent through `raft.Apply` as a `COMMAND_TYPE_QUERY` entry. Slowest, but the read is processed by every node's FSM in log order, which makes it trivially linearizable. Mostly used by tests and as the upgrade target for the linearizable path.
+- **`LINEARIZABLE`** — guaranteed to reflect everything committed before the request started. The first linearizable read in a term commits a NOOP unless a strong read has already established the term. Following §6.4 of the Raft dissertation, `waitForLinearizableRead` then captures the commit index, verifies leadership with a quorum, checks that the term is unchanged, and waits for the local FSM to reach that index. The leader runs the read locally.
+- **`STRONG`** — the read is itself sent through `raft.Apply` as a `COMMAND_TYPE_QUERY` entry. Every node's FSM processes the read in log order, which makes it linearizable.
 
 `AUTO` resolves to `WEAK` on voters and `NONE` on non-voters.
 
@@ -129,7 +129,7 @@ A handful of smaller pieces run alongside the main request and snapshot paths:
 
 - **The leader schedules analysis through Raft.** Running `PRAGMA optimize` independently during snapshots can change query plans at different log indexes. A later write that depends on scan order can then store different rows on different nodes. The leader chooses the tables because SQLite's recommendations can also depend on local connection history and database layout.
 
-- **Strong-read upgrade for linearizable.** The first linearizable read in any new term is upgraded to a strong read so the leader can establish that it has committed something in the current term. This costs a Raft round-trip on term changes but is required for correctness — without it, a freshly-elected leader could return a result based on a stale committed index.
+- **NOOP for linearizable reads.** A freshly elected leader can have a stale commit index until it commits an entry in its own term. Concurrent first reads can share a NOOP to establish that commit. This keeps potentially slow read-only SQL out of the Raft log so it cannot stall the FSM on every replica.
 
 - **CDC is not dynamic.** CDC cannot be enabled or disabled on a running Store. In practice CDC is on for the whole life of a node or not at all, and supporting runtime enable/disable forced the Store to register the SQLite hooks lazily in `fsmApply` and track whether they were in place. Fixing CDC at construction lets the Store register the hooks at the moments a database connection comes into being — open and swap — and nowhere else.
 

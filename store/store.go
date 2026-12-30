@@ -73,10 +73,6 @@ var (
 	// requested freshness.
 	ErrStaleRead = errors.New("stale read")
 
-	// ErrStrongReadNeeded is returned if a strong read is required to
-	// guarantee linearizability.
-	ErrStrongReadNeeded = errors.New("strong read required")
-
 	// ErrOpenTimeout is returned when the Store does not apply its initial
 	// logs within the specified time.
 	ErrOpenTimeout = errors.New("timeout waiting for initial logs application")
@@ -322,7 +318,8 @@ type Store struct {
 	// The Leader that actually appended the log entry is not necessarily the current Leader.
 	appendedAtTime *rsync.AtomicTime
 
-	strongReadTerm atomic.Uint64 // Term of most recent Strong Read
+	readNoopMu     sync.Mutex
+	strongReadTerm atomic.Uint64 // Term established by a strong read or a linearizable read NOOP.
 
 	dbModifiedTime *rsync.AtomicTime // Last time the database file was modified.
 
@@ -383,7 +380,6 @@ type Store struct {
 	numTrailingLogs uint64
 
 	// For whitebox testing
-	numLRUpgraded            atomic.Uint64
 	numFullSnapshots         int
 	numIncSnapshotsRetryable atomic.Uint64
 	numIgnoredJoins          int
@@ -475,7 +471,6 @@ func (s *Store) Open() (retErr error) {
 	s.appendedAtTime.Store(time.Time{})
 	s.strongReadTerm.Store(0)
 	s.dbAppliedIdx.Store(0)
-	s.numLRUpgraded.Store(0)
 	s.numNoops.Store(0)
 	s.numSnapshots.Store(0)
 	s.logger.Printf("opening store with node ID %s, listening on %s", s.raftID, s.ly.Addr().String())
@@ -1525,9 +1520,7 @@ func (s *Store) execute(ex *proto.ExecuteRequest) ([]*proto.ExecuteQueryResponse
 }
 
 // Query executes queries that return rows, and do not modify the database.
-// If the request read consistency level is LINEARIZABLE, that level may be
-// upgraded to STRONG if the Store determines that is necessary to guarantee
-// a linearizable read.
+// Linearizable queries run locally on the leader and return a zero Raft index.
 func (s *Store) Query(ctx context.Context, qr *proto.QueryRequest) (rows []*proto.QueryRows, level proto.ConsistencyLevel, raftIndex uint64, retErr error) {
 	p := (*PragmaCheckRequest)(qr.Request)
 	if err := p.Check(); err != nil {
@@ -1550,14 +1543,8 @@ func (s *Store) Query(ctx context.Context, qr *proto.QueryRequest) (rows []*prot
 
 	readTerm := s.raft.CurrentTerm()
 	if level == proto.ConsistencyLevel_LINEARIZABLE {
-		err := s.waitForLinearizableRead(readTerm, qr.LinearizableTimeout)
-		if err != nil {
-			if err == ErrStrongReadNeeded {
-				level = proto.ConsistencyLevel_STRONG
-				s.numLRUpgraded.Add(1)
-			} else {
-				return nil, 0, 0, err
-			}
+		if err := s.waitForLinearizableRead(readTerm, qr.LinearizableTimeout); err != nil {
+			return nil, 0, 0, err
 		}
 	}
 
@@ -1660,17 +1647,10 @@ func (s *Store) Request(ctx context.Context, eqr *proto.ExecuteQueryRequest) ([]
 		return nil, 0, 0, err
 	}
 
-	// See the Query() code for a full explanation of this.
 	readTerm := s.raft.CurrentTerm()
 	if level == proto.ConsistencyLevel_LINEARIZABLE {
-		err := s.waitForLinearizableRead(readTerm, eqr.LinearizableTimeout)
-		if err != nil {
-			if err == ErrStrongReadNeeded {
-				level = proto.ConsistencyLevel_STRONG
-				s.numLRUpgraded.Add(1)
-			} else {
-				return nil, 0, 0, err
-			}
+		if err := s.waitForLinearizableRead(readTerm, eqr.LinearizableTimeout); err != nil {
+			return nil, 0, 0, err
 		}
 	}
 
@@ -2468,30 +2448,24 @@ func (s *Store) raftConfig() *raft.Config {
 	return config
 }
 
-// waitForLinearizableRead performs the preprocessing needed for a
-// linearizable read, or times out. Once this function returns without
-// error subsequent reads on the Leader will be linearizable.
+// waitForLinearizableRead verifies leadership and waits for the local FSM
+// to apply all entries committed before the read began.
 func (s *Store) waitForLinearizableRead(currReadTerm uint64, linearizableTimeoutParam int64) error {
-	// If linearizable consistency is requested, we will need to check the
-	// term when heartbeat processing completes to ensure the Leader didn't
-	// change during the processing of a Linearizable read. We also need to
-	// be sure that this node -- if Leader -- has actually committed a log
-	// in *this* term. Currently the Raft library doesn't help us do this,
-	// so we have to do it ourselves, by checking if at least one Strong
-	// Read has gone through the Raft log in this term. If it hasn't then
-	// we return an error indicating that a Strong Read is needed.
-	//
-	// See https://groups.google.com/g/raft-dev/c/4QlyV0aptEQ/m/1JxcmSgRAwAJ
-	// for an extensive discussion of this logic.
-	if currReadTerm != s.strongReadTerm.Load() {
-		return ErrStrongReadNeeded
-	}
-
 	if s.raft.State() != raft.Leader {
 		return ErrNotLeader
 	}
 	if !s.Ready() {
 		return ErrNotReady
+	}
+
+	// A new leader may have a stale commit index until it commits an entry
+	// in its own term. If a strong read hasn't established the term, commit
+	// a NOOP so that slow SQL cannot block the FSM on every replica.
+	// See https://groups.google.com/g/raft-dev/c/4QlyV0aptEQ/m/1JxcmSgRAwAJ
+	if currReadTerm != s.strongReadTerm.Load() {
+		if err := s.commitReadNoop(currReadTerm); err != nil {
+			return err
+		}
 	}
 
 	// Implement the technique from the Raft dissertation, section
@@ -2516,6 +2490,33 @@ func (s *Store) waitForLinearizableRead(currReadTerm uint64, linearizableTimeout
 	case <-time.After(lt):
 		return fmt.Errorf("index %d: %w", readIndex, ErrWaitForFSMTimeout)
 	}
+}
+
+// commitReadNoop commits a NOOP unless another read has already established
+// the term. Concurrent readers share the commit and verify leadership independently.
+func (s *Store) commitReadNoop(term uint64) error {
+	s.readNoopMu.Lock()
+	defer s.readNoopMu.Unlock()
+
+	if s.strongReadTerm.Load() == term {
+		return nil
+	}
+	if s.raft.CurrentTerm() != term {
+		return ErrStaleRead
+	}
+	af, err := s.Noop("linearizable")
+	if err != nil {
+		return err
+	}
+	if err := af.Error(); err != nil {
+		if err == raft.ErrNotLeader || err == raft.ErrLeadershipLost {
+			return ErrNotLeader
+		}
+		return err
+	}
+	// A later term cannot be credited with this commit.
+	s.strongReadTerm.Store(term)
+	return nil
 }
 
 func (s *Store) isStaleRead(freshness int64, strict bool) bool {
