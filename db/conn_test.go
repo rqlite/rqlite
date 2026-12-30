@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/rqlite/go-sqlite3"
 	command "github.com/rqlite/rqlite/v10/command/proto"
 )
 
@@ -116,6 +117,8 @@ func Test_Conn_QueryTimeout(t *testing.T) {
 	}
 }
 
+// Test_Conn_TimeoutStopsLaterWrites verifies that a statement cannot commit
+// after an earlier statement has exhausted the request's time budget.
 func Test_Conn_TimeoutStopsLaterWrites(t *testing.T) {
 	for _, api := range []string{"execute", "request"} {
 		t.Run(api, func(t *testing.T) {
@@ -155,6 +158,119 @@ func Test_Conn_TimeoutStopsLaterWrites(t *testing.T) {
 			rows := mustQuery(db, "SELECT COUNT(*) FROM foo")
 			if got := rows[0].Values[0].Parameters[0].GetI(); got != 0 {
 				t.Fatalf("write committed after request timeout: row count %d", got)
+			}
+		})
+	}
+}
+
+// Test_Conn_RollbackAfterCancellation verifies that RollbackOnError ends an
+// explicit transaction even when the caller has canceled the request.
+func Test_Conn_RollbackAfterCancellation(t *testing.T) {
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
+	defer db.Close()
+	conn, err := db.AcquireWriter(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if err := conn.exec(t.Context(), "BEGIN"); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	results, err := conn.Execute(ctx, &command.Request{
+		DbTimeout:       int64(time.Second),
+		RollbackOnError: true,
+		Statements:      []*command.Statement{{Sql: "CREATE TABLE foo (id INTEGER)"}},
+	}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(results) != 1 || results[0].GetE().GetError() != context.Canceled.Error() {
+		t.Fatalf("expected a canceled statement, got %v", results)
+	}
+	if open, err := conn.InTransaction(); err != nil || open {
+		t.Fatalf("expected transaction to be rolled back, open=%t, err=%v", open, err)
+	}
+}
+
+// Test_Conn_ReturningParameters verifies that RETURNING binds named parameters
+// and reports a duplicate key as a write error on both execution paths.
+func Test_Conn_ReturningParameters(t *testing.T) {
+	for _, api := range []string{"execute", "request"} {
+		for _, force := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s/force=%t", api, force), func(t *testing.T) {
+				db, _ := mustCreateOnDiskDatabaseWAL(t)
+				defer db.Close()
+				mustExecute(db, "CREATE TABLE foo (id INTEGER PRIMARY KEY, name TEXT)")
+				run := db.Execute
+				if api == "request" {
+					run = db.Request
+				}
+				stmt := &command.Statement{
+					Sql:        "INSERT INTO foo VALUES (:id, :name) RETURNING name",
+					ForceQuery: force,
+					Parameters: []*command.Parameter{
+						{Name: "name", Value: &command.Parameter_S{S: "fiona"}},
+						{Name: "id", Value: &command.Parameter_I{I: 42}},
+					},
+				}
+				results, err := run(&command.Request{Statements: []*command.Statement{stmt, stmt}}, false)
+				if err != nil || len(results) != 2 {
+					t.Fatalf("expected two results, got %v, err=%v", results, err)
+				}
+				rows := results[0].GetQ().GetValues()
+				if !results[0].GetMutated() || len(rows) != 1 || len(rows[0].Parameters) != 1 || rows[0].Parameters[0].GetS() != "fiona" {
+					t.Fatalf("unexpected RETURNING result: %v", results[0])
+				}
+				failure := results[1].GetE()
+				if results[1].GetMutated() || failure.GetError() == "" || failure.GetError() != failure.GetErrorV2().GetMessage() ||
+					failure.GetErrorV2().GetSqlite().GetExtendedCode() != int32(sqlite3.ErrConstraintPrimaryKey) {
+					t.Fatalf("expected a structured primary key violation, got %v", results[1])
+				}
+			})
+		}
+	}
+}
+
+// BenchmarkConnExecute measures a parameterized write with a request timeout.
+func BenchmarkConnExecute(b *testing.B) {
+	for _, tc := range []struct {
+		name   string
+		sql    string
+		errExp bool
+	}{
+		{"update", "UPDATE foo SET value = ? WHERE id = ?", false},
+		{"returning", "UPDATE foo SET value = ? WHERE id = ? RETURNING value", false},
+		{"constraint", "UPDATE foo SET id = ? WHERE id = ?", true},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			db, _ := mustCreateOnDiskDatabaseWAL(b)
+			defer db.Close()
+			mustExecute(db, "CREATE TABLE foo (id INTEGER PRIMARY KEY, value INTEGER)")
+			mustExecute(db, "INSERT INTO foo VALUES (1, 0), (2, 0)")
+			conn, err := db.AcquireWriter(b.Context())
+			if err != nil {
+				b.Fatal(err)
+			}
+			defer conn.Close()
+			req := &command.Request{
+				DbTimeout: int64(time.Second),
+				Statements: []*command.Statement{{
+					Sql: tc.sql,
+					Parameters: []*command.Parameter{
+						{Value: &command.Parameter_I{I: 2}},
+						{Value: &command.Parameter_I{I: 1}},
+					},
+				}},
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				results, err := conn.Execute(b.Context(), req, false)
+				if err != nil || len(results) != 1 || (results[0].GetE().GetError() != "") != tc.errExp {
+					b.Fatalf("unexpected result: %v, err=%v", results, err)
+				}
 			}
 		})
 	}

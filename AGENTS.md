@@ -38,6 +38,10 @@ RQLITED_PATH=$(go env GOPATH)/bin/rqlited python3 system_test/e2e/single_node.py
 RQLITED_PATH=$(go env GOPATH)/bin/rqlited python3 system_test/e2e/multi_node.py
 ```
 
+## Pull Requests
+
+Immediately before creating a pull request, run `python3 tools/get_gh_latest.py` from the repository root. Use the predicted PR number in the `CHANGELOG.md` entry. After creating the PR, verify the assigned number and correct the entry if it differs.
+
 ## Architecture Overview
 
 rqlite is a distributed relational database built on SQLite with Raft consensus. Key design principle: single binary with no external dependencies.

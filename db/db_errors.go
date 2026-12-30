@@ -54,25 +54,21 @@ func newErrorProto(err error) *command.Error {
 // newExecuteResultError returns an ExecuteResult describing err, carrying
 // both the legacy error message and the structured error.
 func newExecuteResultError(err error) *command.ExecuteResult {
+	e := newErrorProto(err)
 	return &command.ExecuteResult{
-		Error:   err.Error(),
-		ErrorV2: newErrorProto(err),
+		Error:   e.Message,
+		ErrorV2: e,
 	}
 }
 
 // newQueryRowsError returns a QueryRows describing err, carrying both the
 // legacy error message and the structured error.
 func newQueryRowsError(err error) *command.QueryRows {
-	rows := &command.QueryRows{}
-	setQueryRowsError(rows, err)
-	return rows
-}
-
-// setQueryRowsError records err on an existing QueryRows, carrying both the
-// legacy error message and the structured error.
-func setQueryRowsError(rows *command.QueryRows, err error) {
-	rows.Error = err.Error()
-	rows.ErrorV2 = newErrorProto(err)
+	e := newErrorProto(err)
+	return &command.QueryRows{
+		Error:   e.Message,
+		ErrorV2: e,
+	}
 }
 
 // FatalError indicates that a database operation failed for a reason which may

@@ -177,52 +177,32 @@ func (c *Conn) Execute(ctx context.Context, req *command.Request, xTime bool) (a
 		eqer = tx
 	}
 
-	// handleError sets the error field on the given result. It returns
-	// whether the caller should continue processing or break.
-	handleError := func(result *command.ExecuteQueryResponse, err error) bool {
-		err = classifyError(err)
-		if isFatalError(err) {
-			retErr = err
-		}
-		numExecutionErrors.Add(1)
-		if result == nil {
-			result = &command.ExecuteQueryResponse{}
-		}
-		result.Result = &command.ExecuteQueryResponse_E{
-			E: newExecuteResultError(err),
-		}
-		allResults = append(allResults, result)
-		if tx != nil {
-			preserveFatalError(&retErr, tx.Rollback())
-			tx = nil
-			return false
-		}
-		if req.RollbackOnError {
-			// Use a background context here since the original context may have been canceled or hit its deadline,
-			// and we want to ensure the rollback goes through.
-			_, rollbackErr := c.executeStmt(context.Background(), &command.Statement{Sql: "ROLLBACK"}, false, false, eqer,
-				time.Duration(req.DbTimeout))
-			preserveFatalError(&retErr, rollbackErr)
-			return false
-		}
-		return retErr == nil
-	}
-
-	// Execute each statement.
 	for _, stmt := range stmts {
-		ss := stmt.Sql
-		if ss == "" {
+		if stmt.Sql == "" {
 			continue
 		}
 
-		result, err := c.executeStmt(ctx, stmt, req.PinTime, xTime, eqer, time.Duration(req.DbTimeout))
-		if err != nil {
-			if handleError(result, err) {
-				continue
-			}
+		result, err := c.executeStmt(ctx, stmt, req.PinTime, xTime, eqer)
+		allResults = append(allResults, result)
+		if err == nil {
+			continue
+		}
+		numExecutionErrors.Add(1)
+		if isFatalError(err) {
+			retErr = err
+		}
+		if tx != nil {
+			preserveFatalError(&retErr, tx.Rollback())
+			tx = nil
 			break
 		}
-		allResults = append(allResults, result)
+		if req.RollbackOnError {
+			preserveFatalError(&retErr, c.rollback(time.Duration(req.DbTimeout)))
+			break
+		}
+		if retErr != nil {
+			break
+		}
 	}
 
 	if tx != nil {
@@ -238,6 +218,18 @@ func trimTrailingEmptyStatements(stmts []*command.Statement) []*command.Statemen
 	return stmts
 }
 
+// rollback ends an explicit transaction even if the request was canceled.
+// A positive timeout gives the rollback its own deadline.
+func (c *Conn) rollback(timeout time.Duration) error {
+	ctx := context.Background()
+	if timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, timeout)
+		defer cancel()
+	}
+	return c.exec(ctx, "ROLLBACK")
+}
+
 // commit pins the last statement's time because SQLite can still write rows
 // during commit, for example when FTS5 flushes its index and fires a trigger.
 func (c *Conn) commit(tx *sql.Tx, lastStmt *command.Statement, pinTime bool) error {
@@ -249,47 +241,38 @@ func (c *Conn) commit(tx *sql.Tx, lastStmt *command.Statement, pinTime bool) err
 }
 
 // executeStmt runs a write that has not yet been classified.
-func (c *Conn) executeStmt(ctx context.Context, stmt *command.Statement, pinTime, xTime bool, eq execerQueryer, timeout time.Duration) (*command.ExecuteQueryResponse, error) {
-	return c.executeStmtWithInfo(ctx, stmt, nil, pinTime, xTime, eq, timeout)
+func (c *Conn) executeStmt(ctx context.Context, stmt *command.Statement, pinTime, xTime bool, eq execerQueryer) (*command.ExecuteQueryResponse, error) {
+	return c.executeStmtWithInfo(ctx, stmt, nil, pinTime, xTime, eq)
 }
 
 // executeStmtWithInfo runs a write using its classification on this connection.
 // If info is nil, it inspects the statement only when needed to detect RETURNING.
 // If pinTime is set and the statement carries a timestamp, SQLite sees that
 // timestamp as the current time, to the millisecond.
-func (c *Conn) executeStmtWithInfo(ctx context.Context, stmt *command.Statement, info *StmtInfo, pinTime, xTime bool, eq execerQueryer, timeout time.Duration) (res *command.ExecuteQueryResponse, retErr error) {
+func (c *Conn) executeStmtWithInfo(ctx context.Context, stmt *command.Statement, info *StmtInfo, pinTime, xTime bool, eq execerQueryer) (response *command.ExecuteQueryResponse, retErr error) {
 	if ns := stmt.GetTimestamp().GetUnixNano(); pinTime && ns != 0 && c.clock != nil {
 		c.clock.Pin(time.Unix(0, ns))
 		defer c.clock.Unpin()
 	}
+	response = &command.ExecuteQueryResponse{}
 	defer func() {
 		if retErr != nil {
 			retErr = classifyError(rewriteContextTimeout(retErr, ErrExecuteTimeout))
-			if res != nil {
-				res.Result = &command.ExecuteQueryResponse_E{
-					E: newExecuteResultError(retErr),
-				}
-			}
-		} else if res != nil && res.GetE().GetError() == "" && res.GetQ().GetError() == "" {
-			res.Mutated = true
+			response.Result = &command.ExecuteQueryResponse_E{E: newExecuteResultError(retErr)}
+		} else {
+			response.Mutated = true
 		}
 	}()
-	response := &command.ExecuteQueryResponse{}
-	start := time.Now()
 
+	var start time.Time
+	if xTime {
+		start = time.Now()
+	}
 	parameters, err := parametersToValues(stmt.Parameters)
 	if err != nil {
-		response.Result = &command.ExecuteQueryResponse_E{
-			E: newExecuteResultError(err),
-		}
 		return response, err
 	}
 
-	if timeout > 0 {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, timeout)
-		defer cancel()
-	}
 	// Reject an expired request before passing a later statement to SQLite,
 	// which may finish a fast write before observing context cancellation.
 	if err := ctx.Err(); err != nil {
@@ -308,81 +291,62 @@ func (c *Conn) executeStmtWithInfo(ctx context.Context, stmt *command.Statement,
 	}
 	if query {
 		numExecutionsForceQueries.Add(1)
-		rows, err := c.queryStmt(ctx, stmt, xTime, eq)
+		rows, err := c.queryStmtWithParams(ctx, stmt, parameters, start, eq)
 		if err != nil {
-			response.Result = &command.ExecuteQueryResponse_Q{
-				Q: newQueryRowsError(err),
-			}
 			return response, err
 		}
-		response.Result = &command.ExecuteQueryResponse_Q{
-			Q: rows,
-		}
-	} else {
-		changesBefore, err := c.totalChanges()
-		if err != nil {
-			response.Result = &command.ExecuteQueryResponse_E{
-				E: newExecuteResultError(err),
-			}
-			return response, err
-		}
-		result, err := eq.ExecContext(ctx, stmt.Sql, parameters...)
-		if err != nil {
-			response.Result = &command.ExecuteQueryResponse_E{
-				E: newExecuteResultError(err),
-			}
-			return response, err
-		}
-		if ctx.Err() != nil {
-			return response, ctx.Err()
-		}
-		if result == nil {
-			return response, nil
-		}
+		response.Result = &command.ExecuteQueryResponse_Q{Q: rows}
+		return response, nil
+	}
 
-		lid, err := result.LastInsertId()
-		if err != nil {
-			response.Result = &command.ExecuteQueryResponse_E{
-				E: newExecuteResultError(err),
-			}
-			return response, err
-		}
+	changesBefore, err := c.totalChanges()
+	if err != nil {
+		return response, err
+	}
+	result, err := eq.ExecContext(ctx, stmt.Sql, parameters...)
+	if err != nil {
+		return response, err
+	}
+	if err := ctx.Err(); err != nil {
+		return response, err
+	}
+	if result == nil {
+		return response, nil
+	}
 
-		ra, err := result.RowsAffected()
-		if err != nil {
-			response.Result = &command.ExecuteQueryResponse_E{
-				E: newExecuteResultError(err),
-			}
-			return response, err
-		}
+	lid, err := result.LastInsertId()
+	if err != nil {
+		return response, err
+	}
 
-		// SQLite keeps the last insert ID and the rows-affected count on the
-		// connection, and only a statement which changes rows updates them.
-		// After any other statement they still hold the values left by an
-		// earlier statement, which are not part of this statement's result.
-		changesAfter, err := c.totalChanges()
-		if err != nil {
-			response.Result = &command.ExecuteQueryResponse_E{
-				E: newExecuteResultError(err),
-			}
-			return response, err
-		}
-		if changesAfter == changesBefore {
-			lid, ra = 0, 0
-		}
+	ra, err := result.RowsAffected()
+	if err != nil {
+		return response, err
+	}
 
-		tf := float64(0)
-		if xTime {
-			tf = time.Since(start).Seconds()
-		}
+	// SQLite keeps the last insert ID and the rows-affected count on the
+	// connection, and only a statement which changes rows updates them.
+	// After any other statement they still hold the values left by an
+	// earlier statement, which are not part of this statement's result.
+	changesAfter, err := c.totalChanges()
+	if err != nil {
+		return response, err
+	}
+	if changesAfter == changesBefore {
+		lid, ra = 0, 0
+	}
 
-		response.Result = &command.ExecuteQueryResponse_E{
-			E: &command.ExecuteResult{
-				LastInsertId: lid,
-				RowsAffected: ra,
-				Time:         tf,
-			},
-		}
+	tf := float64(0)
+	if xTime {
+		tf = time.Since(start).Seconds()
+	}
+
+	response.Result = &command.ExecuteQueryResponse_E{
+		E: &command.ExecuteResult{
+			LastInsertId: lid,
+			RowsAffected: ra,
+			Time:         tf,
+		},
 	}
 	return response, nil
 }
@@ -463,10 +427,7 @@ func (c *Conn) Query(ctx context.Context, req *command.Request, xTime bool) ([]*
 			continue
 		}
 
-		var rows *command.QueryRows
-		var err error
-
-		rows, err = c.queryStmt(ctx, stmt, xTime, queryer)
+		rows, err := c.queryStmt(ctx, stmt, xTime, queryer)
 		if err != nil {
 			rows = newQueryRowsError(err)
 			// Remap the message if necessary for backwards compatibility
@@ -490,31 +451,32 @@ func (c *Conn) Query(ctx context.Context, req *command.Request, xTime bool) ([]*
 	return allRows, err
 }
 
-func (c *Conn) queryStmt(ctx context.Context, stmt *command.Statement, xTime bool, q queryer) (retRows *command.QueryRows, retErr error) {
-	defer func() {
-		if retErr != nil {
-			retErr = classifyError(rewriteContextTimeout(retErr, ErrQueryTimeout))
-			if retRows != nil {
-				setQueryRowsError(retRows, retErr)
-			}
-		}
-	}()
-	rows := &command.QueryRows{}
-	start := time.Now()
-	forceStall := stmt.ForceStall
-
+func (c *Conn) queryStmt(ctx context.Context, stmt *command.Statement, xTime bool, q queryer) (*command.QueryRows, error) {
+	var start time.Time
+	if xTime {
+		start = time.Now()
+	}
 	parameters, err := parametersToValues(stmt.Parameters)
 	if err != nil {
 		numQueryErrors.Add(1)
-		setQueryRowsError(rows, err)
-		return rows, nil
+		return newQueryRowsError(err), nil
 	}
+	return c.queryStmtWithParams(ctx, stmt, parameters, start, q)
+}
 
+// queryStmtWithParams runs a query with converted driver arguments and reports
+// elapsed time if start is nonzero. The caller chooses the error response type.
+func (c *Conn) queryStmtWithParams(ctx context.Context, stmt *command.Statement, parameters []any, start time.Time, q queryer) (rows *command.QueryRows, retErr error) {
+	defer func() {
+		if retErr != nil {
+			rows = nil
+			retErr = classifyError(rewriteContextTimeout(retErr, ErrQueryTimeout))
+		}
+	}()
 	rs, err := q.QueryContext(ctx, stmt.Sql, parameters...)
 	if err != nil {
 		numQueryErrors.Add(1)
-		setQueryRowsError(rows, err)
-		return rows, err
+		return nil, err
 	}
 	defer func() { preserveFatalError(&retErr, rs.Close()) }()
 
@@ -533,6 +495,8 @@ func (c *Conn) queryStmt(ctx context.Context, stmt *command.Statement, xTime boo
 	}
 	needsQueryTypes := containsEmptyType(xTypes)
 
+	rows = &command.QueryRows{}
+	forceStall := stmt.ForceStall
 	dest := make([]any, len(columns))
 	ptrs := make([]any, len(dest))
 	for rs.Next() && (len(columns) > 0 || forceStall) {
@@ -570,10 +534,10 @@ func (c *Conn) queryStmt(ctx context.Context, stmt *command.Statement, xTime boo
 	// Check for errors from iterating over rows.
 	if err := rs.Err(); err != nil {
 		numQueryErrors.Add(1)
-		return rows, err
+		return nil, err
 	}
 
-	if xTime {
+	if !start.IsZero() {
 		rows.Time = time.Since(start).Seconds()
 	}
 
@@ -686,7 +650,7 @@ func (c *Conn) Request(ctx context.Context, req *command.Request, xTime bool) (e
 				break
 			}
 		} else {
-			result, opErr := c.executeStmtWithInfo(ctx, stmt, &info, req.PinTime, xTime, eq, time.Duration(req.DbTimeout))
+			result, opErr := c.executeStmtWithInfo(ctx, stmt, &info, req.PinTime, xTime, eq)
 			eqResponse = append(eqResponse, result)
 			if abortOnError(opErr) {
 				break
