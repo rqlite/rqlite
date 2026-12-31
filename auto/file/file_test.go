@@ -8,6 +8,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/rqlite/rqlite/v10/internal/fsutil"
 )
 
 func Test_NewClient(t *testing.T) {
@@ -78,7 +80,7 @@ func Test_CurrentID_Filename(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := os.Remove(md.Name); err != nil {
+			if err := fsutil.Remove(md.Name); err != nil {
 				t.Fatal(err)
 			}
 			id, err := next.CurrentID(t.Context())
