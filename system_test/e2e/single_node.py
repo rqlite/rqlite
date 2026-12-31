@@ -33,21 +33,17 @@ class TestSingleNode(unittest.TestCase):
     self.assertEqual(ro_pragmas, d_("{'foreign_keys': '0', 'journal_mode': 'wal', 'synchronous': '0', 'wal_autocheckpoint': '0'}"))
     self.assertEqual(rw_pragmas, d_("{'busy_timeout': '5000', 'foreign_keys': '0', 'journal_mode': 'wal', 'synchronous': '0', 'wal_autocheckpoint': '0'}"))
 
-  def assertPragmaBlocked(self, response, stmt):
-    message = f'{stmt} is blocked because it can cause undefined behavior'
-    result = response['results'][0]
-    self.assertEqual(result['error'], message)
-    self.assertEqual(result['error_v2'], {'message': message, 'sqlite': {'code': 23, 'extended_code': 23}})
-
   def test_pragma_permissions(self):
     '''Readers can inspect application metadata, while only the writer can change it.'''
     n = self.cluster.wait_for_leader()
     self.assertNotIn('error', n.execute('PRAGMA user_version=7')['results'][0])
     for level in ['none', 'weak', 'linearizable', 'strong']:
       with self.subTest(level=level):
-        self.assertPragmaBlocked(n.query('PRAGMA user_version=8', level=level), 'PRAGMA user_version=8')
+        for stmt in ['PRAGMA user_version=8', 'PRAGMA non_existent']:
+          result = n.query(stmt, level=level)['results'][0]
+          self.assertEqual(result['error'], f'{stmt} is blocked because it can cause undefined behavior')
+          self.assertEqual(result['error_v2'], {'message': result['error'], 'sqlite': {'code': 23, 'extended_code': 23}})
         self.assertEqual(n.query('PRAGMA user_version', level=level)['results'][0]['values'], [[7]])
-        self.assertPragmaBlocked(n.query('PRAGMA non_existent', level=level), 'PRAGMA non_existent')
 
   def test_pragma_restrictions(self):
     '''The writer can inspect cache size, and both endpoints reject unlisted PRAGMAs.'''
@@ -55,13 +51,19 @@ class TestSingleNode(unittest.TestCase):
     self.assertNotIn('error', n.execute('PRAGMA cache_size')['results'][0])
     for endpoint in [n.execute, n.query, n.request]:
       with self.subTest(endpoint=endpoint.__name__):
-        self.assertPragmaBlocked(endpoint('PRAGMA cache_size=5'), 'PRAGMA cache_size=5')
-    self.assertPragmaBlocked(n.query('PRAGMA cache_size'), 'PRAGMA cache_size')
+        result = endpoint('PRAGMA cache_size=5')['results'][0]
+        self.assertEqual(result['error'], 'PRAGMA cache_size=5 is blocked because it can cause undefined behavior')
+        self.assertEqual(result['error_v2'], {'message': result['error'], 'sqlite': {'code': 23, 'extended_code': 23}})
+    result = n.query('PRAGMA cache_size')['results'][0]
+    self.assertEqual(result['error'], 'PRAGMA cache_size is blocked because it can cause undefined behavior')
+    self.assertEqual(result['error_v2'], {'message': result['error'], 'sqlite': {'code': 23, 'extended_code': 23}})
     for stmt in ['PRAGMA incremental_vacuum', 'PRAGMA incremental_vacuum(1)',
                  'PRAGMA writable_schema=ON', 'PRAGMA unknown_pragma']:
-      with self.subTest(stmt=stmt):
-        self.assertPragmaBlocked(n.execute(stmt), stmt)
-        self.assertPragmaBlocked(n.query(stmt), stmt)
+      for endpoint in [n.execute, n.query]:
+        with self.subTest(endpoint=endpoint.__name__, stmt=stmt):
+          result = endpoint(stmt)['results'][0]
+          self.assertEqual(result['error'], f'{stmt} is blocked because it can cause undefined behavior')
+          self.assertEqual(result['error_v2'], {'message': result['error'], 'sqlite': {'code': 23, 'extended_code': 23}})
 
   def test_pragma_heap_limits(self):
     '''Only the writer can inspect heap limits, and neither connection can change them.'''
@@ -72,11 +74,15 @@ class TestSingleNode(unittest.TestCase):
       with self.subTest(pragma=name):
         stmt = f'PRAGMA {name}'
         self.assertNotIn('error', n.execute(stmt)['results'][0])
-        self.assertPragmaBlocked(n.query(stmt), stmt)
+        result = n.query(stmt)['results'][0]
+        self.assertEqual(result['error'], f'{stmt} is blocked because it can cause undefined behavior')
+        self.assertEqual(result['error_v2'], {'message': result['error'], 'sqlite': {'code': 23, 'extended_code': 23}})
         for assignment in [f'{stmt}={limit}', f'{stmt}({limit})']:
           for endpoint in [n.execute, n.query, n.request]:
             with self.subTest(endpoint=endpoint.__name__, stmt=assignment):
-              self.assertPragmaBlocked(endpoint(assignment), assignment)
+              result = endpoint(assignment)['results'][0]
+              self.assertEqual(result['error'], f'{assignment} is blocked because it can cause undefined behavior')
+              self.assertEqual(result['error_v2'], {'message': result['error'], 'sqlite': {'code': 23, 'extended_code': 23}})
         self.assertEqual(n.status()['store']['sqlite3']['mem_stats'][name], before[name])
 
   def test_pragma_wal_checkpoint(self):
