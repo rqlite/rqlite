@@ -207,15 +207,11 @@ func (c *Client) CurrentID(ctx context.Context) (string, error) {
 		return "", nil
 	}
 	path := filepath.Join(c.dir, filepath.Base(md.Name))
-	info, err := os.Stat(path)
-	if err != nil {
-		if os.IsNotExist(err) {
-			return "", nil
-		}
-		return "", fmt.Errorf("failed to stat backup file %s: %w", path, err)
-	}
-	if info.IsDir() {
+	if fsutil.DirExists(path) {
 		return "", fmt.Errorf("backup path %s is a directory", path)
+	}
+	if !fsutil.FileExists(path) {
+		return "", nil
 	}
 	return md.ID, nil
 }
