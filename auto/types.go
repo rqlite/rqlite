@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"errors"
-	"strconv"
 	"time"
 )
 
@@ -44,11 +43,7 @@ func (d *Duration) UnmarshalJSON(b []byte) error {
 	}
 	switch value := v.(type) {
 	case json.Number:
-		if _, err := strconv.Atoi(string(value)); err == nil {
-			n, err := value.Int64()
-			if err != nil {
-				return err
-			}
+		if n, err := value.Int64(); err == nil {
 			*d = Duration(n)
 			break
 		}
