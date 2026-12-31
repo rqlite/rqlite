@@ -126,34 +126,51 @@ var breakingPragmasAssignment = []string{
 // would break the database layer. It recognizes both assignment forms, quoted
 // identifiers, and comments, while skipping quoted SQL text.
 func IsBreakingPragma(stmt string) bool {
-	start := true
 	for len(stmt) > 0 {
-		var token string
-		token, stmt = nextPragmaToken(stmt)
-		if token == ";" {
-			start = true
-			continue
-		}
-		// Some PRAGMAs take effect during preparation, including when the
-		// statement is prefixed with EXPLAIN or EXPLAIN QUERY PLAN.
-		if start && strings.EqualFold(token, "EXPLAIN") {
-			token, stmt = nextPragmaToken(stmt)
-			if strings.EqualFold(token, "QUERY") {
-				token, stmt = nextPragmaToken(stmt)
-				if strings.EqualFold(token, "PLAN") {
-					token, stmt = nextPragmaToken(stmt)
-				}
-			}
-		}
-		if start && strings.EqualFold(token, "PRAGMA") && isBreakingPragmaBody(stmt) {
+		keyword, body, rest := nextPragmaStatement(stmt)
+		if strings.EqualFold(keyword, "PRAGMA") && isBreakingPragmaBody(body) {
 			return true
 		}
-		start = false
+		stmt = rest
 	}
 	return false
 }
 
-func isBreakingPragmaBody(stmt string) bool {
+// nextPragmaStatement splits off the next statement for PRAGMA checks.
+// It skips EXPLAIN prefixes because PRAGMAs can take effect during preparation.
+func nextPragmaStatement(sql string) (keyword, body, rest string) {
+	keyword, rest = nextPragmaToken(sql)
+	if keyword == ";" {
+		return "", "", rest
+	}
+	if strings.EqualFold(keyword, "EXPLAIN") {
+		keyword, rest = nextPragmaToken(rest)
+		if strings.EqualFold(keyword, "QUERY") {
+			keyword, rest = nextPragmaToken(rest)
+			if strings.EqualFold(keyword, "PLAN") {
+				keyword, rest = nextPragmaToken(rest)
+			}
+		}
+	}
+
+	// End the body at the last token, excluding trailing comments and the
+	// semicolon. A quoted semicolon is part of a single token.
+	body = rest
+	end := 0
+	for len(rest) > 0 {
+		var token string
+		token, rest = nextPragmaToken(rest)
+		if token == ";" || token == "" {
+			break
+		}
+		end = len(body) - len(rest)
+	}
+	return keyword, body[:end], rest
+}
+
+// pragmaNameAndArg returns the unqualified PRAGMA name and whether it
+// takes an argument, either as name=value or name(value).
+func pragmaNameAndArg(stmt string) (string, bool) {
 	name, rest := nextPragmaToken(stmt)
 	next, rest := nextPragmaToken(rest)
 	if next == "." {
@@ -166,6 +183,11 @@ func isBreakingPragmaBody(stmt string) bool {
 			name = name[1 : len(name)-1]
 		}
 	}
+	return name, next == "=" || next == "("
+}
+
+func isBreakingPragmaBody(stmt string) bool {
+	name, hasArg := pragmaNameAndArg(stmt)
 	for _, p := range breakingPragmasAnyForm {
 		if strings.EqualFold(name, p) {
 			return true
@@ -173,7 +195,7 @@ func isBreakingPragmaBody(stmt string) bool {
 	}
 	for _, p := range breakingPragmasAssignment {
 		if strings.EqualFold(name, p) {
-			return next == "=" || next == "("
+			return hasArg
 		}
 	}
 	return false

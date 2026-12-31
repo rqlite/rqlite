@@ -328,10 +328,7 @@ func (c *Conn) executeStmtWithInfo(ctx context.Context, stmt *command.Statement,
 		}
 		result, err := eq.ExecContext(ctx, stmt.Sql, parameters...)
 		if err != nil {
-			response.Result = &command.ExecuteQueryResponse_E{
-				E: newExecuteResultError(err),
-			}
-			return response, err
+			return response, c.explainPragmaError(stmt.Sql, err)
 		}
 		if ctx.Err() != nil {
 			return response, ctx.Err()
@@ -513,8 +510,7 @@ func (c *Conn) queryStmt(ctx context.Context, stmt *command.Statement, xTime boo
 	rs, err := q.QueryContext(ctx, stmt.Sql, parameters...)
 	if err != nil {
 		numQueryErrors.Add(1)
-		setQueryRowsError(rows, err)
-		return rows, err
+		return rows, c.explainPragmaError(stmt.Sql, err)
 	}
 	defer func() { preserveFatalError(&retErr, rs.Close()) }()
 
@@ -837,7 +833,7 @@ func (c *Conn) StmtInfo(sql string) (StmtInfo, error) {
 	err := c.conn.Raw(func(driverConn any) error {
 		drvStmt, err := driverConn.(*sqlite3.SQLiteConn).Prepare(sql)
 		if err != nil {
-			return err
+			return c.explainPragmaError(sql, err)
 		}
 		stmt := drvStmt.(*sqlite3.SQLiteStmt)
 		info = StmtInfo{

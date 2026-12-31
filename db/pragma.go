@@ -1,7 +1,9 @@
 package db
 
 import (
+	"errors"
 	"slices"
+	"strings"
 
 	"github.com/rqlite/go-sqlite3"
 )
@@ -107,6 +109,41 @@ var readerPragmas = sqlite3.PragmaPolicy{
 		"table_list",
 		"table_xinfo",
 	},
+}
+
+type blockedPragmaError struct {
+	pragma string
+	err    error
+}
+
+func (e *blockedPragmaError) Error() string {
+	return e.pragma + " is blocked by rqlite because it can cause undefined behavior"
+}
+
+func (e *blockedPragmaError) Unwrap() error { return e.err }
+
+// explainPragmaError identifies the denied PRAGMA while preserving SQLite's
+// result codes. SQLite reports SQLITE_AUTH without a statement offset, so
+// skip allowed PRAGMAs and stop at other operations the authorizer can deny.
+func (c *Conn) explainPragmaError(sql string, err error) error {
+	if !errors.Is(err, sqlite3.ErrAuth) || c.pragmaPolicy == nil {
+		return err
+	}
+	for len(sql) > 0 {
+		keyword, body, rest := nextPragmaStatement(sql)
+		switch {
+		case strings.EqualFold(keyword, "ATTACH"), strings.EqualFold(keyword, "VACUUM"):
+			return err
+		case strings.EqualFold(keyword, "PRAGMA"):
+			name, hasArg := pragmaNameAndArg(body)
+			name = strings.ToLower(name)
+			if !slices.Contains(c.pragmaPolicy.FullAccess, name) && (hasArg || !slices.Contains(c.pragmaPolicy.ReadOnly, name)) {
+				return &blockedPragmaError{pragma: "PRAGMA " + strings.TrimSpace(body), err: err}
+			}
+		}
+		sql = rest
+	}
+	return err
 }
 
 // maintenancePolicy returns the smallest extension of the connection's

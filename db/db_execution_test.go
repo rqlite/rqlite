@@ -1329,6 +1329,8 @@ func Test_LoadExtensionDisabled(t *testing.T) {
 	}
 }
 
+// Test_DB_ReadOnlyStatements verifies that readers can query data and
+// report distinct errors for writes and blocked PRAGMAs.
 func Test_DB_ReadOnlyStatements(t *testing.T) {
 	db, _ := mustCreateOnDiskDatabaseWAL(t)
 	defer db.Close()
@@ -1379,7 +1381,7 @@ func Test_DB_ReadOnlyStatements(t *testing.T) {
 		},
 		{
 			query:   "PRAGMA foreign_keys = ON",
-			expResp: `[{"error":"not authorized","error_v2":{"message":"not authorized","sqlite":{"code":23,"extended_code":23}}}]`,
+			expResp: `[{"error":"PRAGMA foreign_keys = ON is blocked by rqlite because it can cause undefined behavior","error_v2":{"message":"PRAGMA foreign_keys = ON is blocked by rqlite because it can cause undefined behavior","sqlite":{"code":23,"extended_code":23}}}]`,
 		},
 	}
 

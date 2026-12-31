@@ -52,6 +52,48 @@ func Test_PragmaPolicy_Custom(t *testing.T) {
 	}
 }
 
+// Test_BlockedPragmaError verifies that the error names only the denied
+// PRAGMA in a batch and preserves SQLite's authorization codes.
+func Test_BlockedPragmaError(t *testing.T) {
+	db, _ := mustCreateOnDiskDatabaseWAL(t)
+	defer db.Close()
+
+	for _, tt := range []struct {
+		sql    string
+		errExp string
+	}{
+		{
+			sql:    "PRAGMA cache_size; PRAGMA cache_size=5; SELECT 1",
+			errExp: "PRAGMA cache_size=5 is blocked by rqlite because it can cause undefined behavior",
+		},
+		{
+			sql:    `SELECT '; PRAGMA ignored'; /* comment */ EXPLAIN QUERY PLAN pragma main."Cache_Size"(-5) -- comment`,
+			errExp: `PRAGMA main."Cache_Size"(-5) is blocked by rqlite because it can cause undefined behavior`,
+		},
+		{
+			sql:    "PRAGMA user_version=7; PRAGMA unknown('a;b'); PRAGMA cache_size=5",
+			errExp: "PRAGMA unknown('a;b') is blocked by rqlite because it can cause undefined behavior",
+		},
+		{
+			sql:    "PRAGMA cache_size; ATTACH 'other.db' AS other; PRAGMA cache_size=5",
+			errExp: "not authorized",
+		},
+	} {
+		results, err := db.ExecuteStringStmt(tt.sql)
+		if err != nil || len(results) != 1 {
+			t.Fatalf("%s: got %v, %v", tt.sql, results, err)
+		}
+		result := results[0].GetE()
+		detail := result.GetErrorV2()
+		if result.GetError() != tt.errExp || detail.GetMessage() != tt.errExp {
+			t.Errorf("%s: expected %q, got %s", tt.sql, tt.errExp, asJSON(results))
+		}
+		if codes := detail.GetSqlite(); codes.GetCode() != int32(sqlite3.ErrAuth) || codes.GetExtendedCode() != int32(sqlite3.ErrAuth) {
+			t.Errorf("%s: expected SQLITE_AUTH, got %v", tt.sql, codes)
+		}
+	}
+}
+
 // Test_PragmaPolicy_Reader verifies that a new reader enforces the policy
 // for table-valued functions and for later statements in the same SQL string.
 func Test_PragmaPolicy_Reader(t *testing.T) {
