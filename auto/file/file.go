@@ -197,7 +197,7 @@ func (c *Client) Upload(ctx context.Context, reader io.Reader, id string) (retEr
 }
 
 // CurrentID returns the last backup ID in the directory, or an empty string
-// if there is no metadata or the recorded filename doesn't match this client.
+// if metadata or the backup file is missing, or the filename does not match.
 func (c *Client) CurrentID(ctx context.Context) (string, error) {
 	md, err := c.CurrentMetadata(ctx)
 	if err != nil {
@@ -205,6 +205,17 @@ func (c *Client) CurrentID(ctx context.Context) (string, error) {
 	}
 	if md == nil || !c.matchesFilename(filepath.Base(md.Name)) {
 		return "", nil
+	}
+	path := filepath.Join(c.dir, filepath.Base(md.Name))
+	info, err := os.Stat(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return "", nil
+		}
+		return "", fmt.Errorf("failed to stat backup file %s: %w", path, err)
+	}
+	if info.IsDir() {
+		return "", fmt.Errorf("backup path %s is a directory", path)
 	}
 	return md.ID, nil
 }

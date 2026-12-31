@@ -34,7 +34,7 @@ func Test_CurrentID_NotExist(t *testing.T) {
 }
 
 // Test_CurrentID_Filename verifies that a new client reuses the previous
-// backup ID only when the filename matches, including in timestamped mode.
+// backup ID only when the filename matches and the backup exists.
 func Test_CurrentID_Filename(t *testing.T) {
 	timestamped := &Options{Timestamp: true}
 	for _, tc := range []struct {
@@ -72,6 +72,25 @@ func Test_CurrentID_Filename(t *testing.T) {
 		if id != tc.idExp {
 			t.Errorf("CurrentID for %q (timestamp=%t) after %q (timestamp=%t) = %q, want %q",
 				next.name, next.timestamp, first.name, first.timestamp, id, tc.idExp)
+		}
+		if tc.idExp == "1" {
+			md, err := first.CurrentMetadata(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Remove(md.Name); err != nil {
+				t.Fatal(err)
+			}
+			id, err := next.CurrentID(t.Context())
+			if err != nil || id != "" {
+				t.Fatalf("missing backup: ID=%q, error=%v", id, err)
+			}
+			if err := os.Mkdir(md.Name, 0755); err != nil {
+				t.Fatal(err)
+			}
+			if id, err := next.CurrentID(t.Context()); err == nil || id != "" {
+				t.Fatalf("backup path is a directory: ID=%q, error=%v", id, err)
+			}
 		}
 	}
 }
