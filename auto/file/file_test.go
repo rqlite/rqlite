@@ -3,11 +3,14 @@ package file
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/rqlite/rqlite/v10/internal/fsutil"
 )
 
 func Test_NewClient(t *testing.T) {
@@ -73,6 +76,33 @@ func Test_CurrentID_Filename(t *testing.T) {
 			t.Errorf("CurrentID for %q (timestamp=%t) after %q (timestamp=%t) = %q, want %q",
 				next.name, next.timestamp, first.name, first.timestamp, id, tc.idExp)
 		}
+	}
+}
+
+// Test_CurrentID_MissingBackup verifies that metadata alone does not retain
+// the backup ID when the payload is missing, including in timestamped mode.
+func Test_CurrentID_MissingBackup(t *testing.T) {
+	for _, timestamp := range []bool{false, true} {
+		t.Run(fmt.Sprintf("timestamp=%t", timestamp), func(t *testing.T) {
+			c, err := NewClient(t.TempDir(), "backup.db", &Options{Timestamp: timestamp})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := c.Upload(t.Context(), strings.NewReader("data"), "1"); err != nil {
+				t.Fatal(err)
+			}
+			md, err := c.CurrentMetadata(t.Context())
+			if err != nil || md == nil {
+				t.Fatalf("metadata = %v, error = %v", md, err)
+			}
+			if err := fsutil.Remove(md.Name); err != nil {
+				t.Fatal(err)
+			}
+			id, err := c.CurrentID(t.Context())
+			if err != nil || id != "" {
+				t.Fatalf("CurrentID = %q, error = %v; want empty ID and no error", id, err)
+			}
+		})
 	}
 }
 
