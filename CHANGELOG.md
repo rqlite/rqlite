@@ -1,6 +1,7 @@
 ## v10.11.3 (unreleased)
 ### Implementation changes and bug fixes
 - [PR #3249](https://github.com/rqlite/rqlite/pull/3249): Check if local backup file exists before returning CurrentID. Thanks @Pika-Gopher
+- [PR #3207](https://github.com/rqlite/rqlite/pull/3207): Preserve integer nanoseconds on 32-bit architectures when working auto/types. Thanks @dhwanit6
 
 ## v10.11.2 (December 30th 2026)
 This release addresses a number of _Moderate_ [severity vulnerabilities](https://github.com/rqlite/rqlite/security/advisories?state=published) as well as fixing several other minor bugs. In particular this release limits access to a variety of SQLite [PRAGMA operations](https://www.sqlite.org/pragma.html), which could have resulted in undefined behavior. Previously the issues were simply documented, but nothing prevented their execution. It is possible that some previously permitted (though problematic) PRAGMA statements are now explicitly blocked. 
