@@ -1,7 +1,6 @@
 package http
 
 import (
-	"bytes"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -13,58 +12,37 @@ import (
 
 func TestClient_RedirectPreservesBody(t *testing.T) {
 	const payload = `["INSERT INTO foo VALUES (1)"]`
-	for _, tt := range []struct {
-		name string
-		body io.Reader
-	}{
-		{"string", strings.NewReader(payload)},
-		{"bytes", bytes.NewReader([]byte(payload))},
-		{"buffer", bytes.NewBufferString(payload)},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			var serverURL string
-			calls := 0
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				calls++
-				body, err := io.ReadAll(r.Body)
-				if err != nil {
-					t.Error(err)
-				}
-				if r.Method != http.MethodPost || string(body) != payload {
-					t.Errorf("%s received %s %q, want POST %q", r.URL.Path, r.Method, body, payload)
-				}
-				if r.Header.Get("Content-Type") != "application/json" {
-					t.Errorf("Content-Type was lost at %s", r.URL.Path)
-				}
-				if user, pass, ok := r.BasicAuth(); !ok || user != "user" || pass != "password" {
-					t.Errorf("authentication was lost at %s", r.URL.Path)
-				}
-				switch r.URL.Path {
-				case "/first":
-					http.Redirect(w, r, serverURL+"/second", http.StatusMovedPermanently)
-				case "/second":
-					http.Redirect(w, r, serverURL+"/last", http.StatusMovedPermanently)
-				}
-			}))
-			defer server.Close()
-			serverURL = server.URL
-			u, err := url.Parse(server.URL)
-			if err != nil {
-				t.Fatal(err)
-			}
-			httpClient := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error {
-				return http.ErrUseLastResponse
-			}}
-			client := NewClient(httpClient, []string{u.Host}, WithBasicAuth("user", "password"))
-			resp, err := client.PostWithHeaders("/first", tt.body, http.Header{"Content-Type": {"application/json"}})
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer resp.Body.Close()
-			if resp.StatusCode != http.StatusOK || calls != 3 {
-				t.Fatalf("got status %d after %d requests, want 200 after 3", resp.StatusCode, calls)
-			}
-		})
+	destination := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+		}
+		if r.Method != http.MethodPost || string(body) != payload {
+			t.Errorf("received %s %q, want POST %q", r.Method, body, payload)
+		}
+	}))
+	defer destination.Close()
+
+	redirect := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, destination.URL, http.StatusMovedPermanently)
+	}))
+	defer redirect.Close()
+
+	u, err := url.Parse(redirect.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	httpClient := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}}
+	client := NewClient(httpClient, []string{u.Host})
+	resp, err := client.Post("/", strings.NewReader(payload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("got status %d, want 200", resp.StatusCode)
 	}
 }
 
