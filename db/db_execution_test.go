@@ -1381,7 +1381,7 @@ func Test_DB_ReadOnlyStatements(t *testing.T) {
 		},
 		{
 			query:   "PRAGMA foreign_keys = ON",
-			expResp: `[{"error":"PRAGMA foreign_keys = ON is blocked by rqlite because it can cause undefined behavior","error_v2":{"message":"PRAGMA foreign_keys = ON is blocked by rqlite because it can cause undefined behavior","sqlite":{"code":23,"extended_code":23}}}]`,
+			expResp: `[{"error":"PRAGMA foreign_keys = ON is blocked because it can cause undefined behavior","error_v2":{"message":"PRAGMA foreign_keys = ON is blocked because it can cause undefined behavior","sqlite":{"code":23,"extended_code":23}}}]`,
 		},
 	}
 

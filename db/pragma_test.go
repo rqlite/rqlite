@@ -64,15 +64,15 @@ func Test_BlockedPragmaError(t *testing.T) {
 	}{
 		{
 			sql:    "PRAGMA cache_size; PRAGMA cache_size=5; SELECT 1",
-			errExp: "PRAGMA cache_size=5 is blocked by rqlite because it can cause undefined behavior",
+			errExp: "PRAGMA cache_size=5 is blocked because it can cause undefined behavior",
 		},
 		{
 			sql:    `SELECT '; PRAGMA ignored'; /* comment */ EXPLAIN QUERY PLAN pragma main."Cache_Size"(-5) -- comment`,
-			errExp: `PRAGMA main."Cache_Size"(-5) is blocked by rqlite because it can cause undefined behavior`,
+			errExp: `PRAGMA main."Cache_Size"(-5) is blocked because it can cause undefined behavior`,
 		},
 		{
 			sql:    "PRAGMA user_version=7; PRAGMA unknown('a;b'); PRAGMA cache_size=5",
-			errExp: "PRAGMA unknown('a;b') is blocked by rqlite because it can cause undefined behavior",
+			errExp: "PRAGMA unknown('a;b') is blocked because it can cause undefined behavior",
 		},
 		{
 			sql:    "PRAGMA cache_size; ATTACH 'other.db' AS other; PRAGMA cache_size=5",

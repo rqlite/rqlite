@@ -34,7 +34,7 @@ class TestSingleNode(unittest.TestCase):
     self.assertEqual(rw_pragmas, d_("{'busy_timeout': '5000', 'foreign_keys': '0', 'journal_mode': 'wal', 'synchronous': '0', 'wal_autocheckpoint': '0'}"))
 
   def assertPragmaBlocked(self, response, stmt):
-    message = f'{stmt} is blocked by rqlite because it can cause undefined behavior'
+    message = f'{stmt} is blocked because it can cause undefined behavior'
     result = response['results'][0]
     self.assertEqual(result['error'], message)
     self.assertEqual(result['error_v2'], {'message': message, 'sqlite': {'code': 23, 'extended_code': 23}})

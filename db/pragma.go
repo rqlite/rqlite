@@ -117,7 +117,7 @@ type blockedPragmaError struct {
 }
 
 func (e *blockedPragmaError) Error() string {
-	return e.pragma + " is blocked by rqlite because it can cause undefined behavior"
+	return e.pragma + " is blocked because it can cause undefined behavior"
 }
 
 func (e *blockedPragmaError) Unwrap() error { return e.err }
