@@ -324,8 +324,7 @@ type Store struct {
 	// The Leader that actually appended the log entry is not necessarily the current Leader.
 	appendedAtTime *rsync.AtomicTime
 
-	linearizableMu sync.Mutex    // Serializes the first no-op of a term.
-	lastNoopTerm   atomic.Uint64 // Term of the last no-op applied by the FSM.
+	linearizableMu sync.Mutex // Serializes no-ops for linearizable reads.
 
 	dbModifiedTime *rsync.AtomicTime // Last time the database file was modified.
 
@@ -481,7 +480,6 @@ func (s *Store) Open() (retErr error) {
 	s.fsmTerm.Store(0)
 	s.fsmUpdateTime.Store(time.Time{})
 	s.appendedAtTime.Store(time.Time{})
-	s.lastNoopTerm.Store(0)
 	s.dbAppliedIdx.Store(0)
 	s.numNoops.Store(0)
 	s.numSnapshots.Store(0)
@@ -2456,11 +2454,11 @@ func (s *Store) waitForLinearizableRead(linearizableTimeoutParam int64) error {
 	}
 
 	// A new leader may not know the full commit index until it commits
-	// an entry in its own term. Applying a no-op establishes that index
-	// and confirms leadership for the read that submitted it.
+	// an entry in its own term. If the FSM has yet to apply one, a no-op
+	// establishes that index and confirms leadership for the submitting read.
 	// See https://groups.google.com/g/raft-dev/c/4QlyV0aptEQ/m/1JxcmSgRAwAJ
 	currTerm := s.raft.CurrentTerm()
-	if currTerm != s.lastNoopTerm.Load() {
+	if currTerm != s.fsmTerm.Load() {
 		applied, err := s.applyLinearizableNoop(currTerm)
 		if err != nil || applied {
 			return err
@@ -2476,29 +2474,47 @@ func (s *Store) waitForLinearizableRead(linearizableTimeoutParam int64) error {
 	if s.raft.CurrentTerm() != currTerm {
 		return ErrStaleRead
 	}
+
+	// Raft can commit configuration changes and barriers without calling
+	// fsmApply. Only wait for commands through the captured commit index.
+	applied := s.fsmIdx.Load()
+	if applied >= readIndex {
+		return nil
+	}
+	target, err := s.boltStore.LastCommandIndex(applied+1, readIndex)
+	if err != nil {
+		// A snapshot may have compacted the range while we checked it.
+		if s.fsmIdx.Load() >= readIndex {
+			return nil
+		}
+		return err
+	}
+	if target == 0 {
+		return nil
+	}
+
 	lt := time.Duration(linearizableTimeoutParam)
 	if lt == 0 {
 		lt = linearizableTimeout
 	}
 
-	// Now, wait for it.
-	ch := s.fsmTarget.Subscribe(readIndex)
+	ch := s.fsmTarget.Subscribe(target)
 	select {
 	case <-ch:
 		return nil
 	case <-time.After(lt):
-		return fmt.Errorf("index %d: %w", readIndex, ErrWaitForFSMTimeout)
+		return fmt.Errorf("index %d: %w", target, ErrWaitForFSMTimeout)
 	}
 }
 
 // applyLinearizableNoop returns true if this caller committed a no-op in
-// the given term. If another caller already did so, the caller still needs
-// to verify leadership for its own read.
+// the given term. If the FSM already applied an entry in that term, the
+// caller must still verify leadership for its own read.
 func (s *Store) applyLinearizableNoop(term uint64) (bool, error) {
 	s.linearizableMu.Lock()
 	defer s.linearizableMu.Unlock()
 
-	if term == s.lastNoopTerm.Load() {
+	if term == s.fsmTerm.Load() {
 		return false, nil
 	}
 	if s.raft.CurrentTerm() != term {
@@ -2593,7 +2609,6 @@ func (s *Store) fsmApply(l *raft.Log) any {
 	}
 	switch cmd.Type {
 	case proto.Command_COMMAND_TYPE_NOOP:
-		s.lastNoopTerm.Store(l.Term)
 		s.numNoops.Add(1)
 	case proto.Command_COMMAND_TYPE_LOAD:
 		// Swapping in a new database invalidates any existing snapshot.

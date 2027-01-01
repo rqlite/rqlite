@@ -2773,27 +2773,30 @@ func Test_MultiNodeExecuteQuery_Linearizable_AllUp(t *testing.T) {
 		`CREATE TABLE foo (id INTEGER NOT NULL PRIMARY KEY, name TEXT)`,
 		`INSERT INTO foo(id, name) VALUES(1, "fiona")`,
 	}, false, false)
-	_, _, err := s0.Execute(context.Background(), er)
+	_, index, err := s0.Execute(context.Background(), er)
 	if err != nil {
 		t.Fatalf("failed to execute on leader: %s", err.Error())
 	}
 
 	assertLinearizableReads(t, s0, s1, s2)
 
-	// The next leader has already applied the previous term's no-op.
-	testPoll(t, func() bool { return s1.numNoops.Load() == 1 }, 10*time.Millisecond, 5*time.Second)
+	if got := s0.numNoops.Load(); got != 0 {
+		t.Fatalf("expected zero no-ops after a write, got %d", got)
+	}
+	// The write only establishes the commit index for the old term.
+	testPoll(t, func() bool { return s1.DBAppliedIndex() >= index }, 10*time.Millisecond, 5*time.Second)
 	if err := s0.Stepdown(true, s1.ID()); err != nil {
 		t.Fatal(err)
 	}
 	testPoll(t, s1.IsLeader, 10*time.Millisecond, 5*time.Second)
 	assertLinearizableReads(t, s1, s0, s2)
-	if got := s1.numNoops.Load(); got != 2 {
-		t.Fatalf("expected one no-op in each of two terms, got %d", got)
+	if got := s1.numNoops.Load(); got != 1 {
+		t.Fatalf("expected one no-op in the new term, got %d", got)
 	}
 }
 
-// Test_MultiNodeExecuteQuery_Linearizable_Quorum verifies that in
-// a cluster with one follower down, only the leader serves linearizable reads.
+// Test_MultiNodeExecuteQuery_Linearizable_Quorum verifies that the leader
+// can serve a read after membership changes while a quorum remains.
 func Test_MultiNodeExecuteQuery_Linearizable_Quorum(t *testing.T) {
 	s0, ln0 := mustNewStore(t)
 	defer ln0.Close()
@@ -2822,6 +2825,16 @@ func Test_MultiNodeExecuteQuery_Linearizable_Quorum(t *testing.T) {
 	}
 	defer s2.Close(true)
 
+	// Leave the membership changes after the last command in the log.
+	er := executeRequestFromStrings([]string{
+		`CREATE TABLE foo (id INTEGER NOT NULL PRIMARY KEY, name TEXT)`,
+		`INSERT INTO foo(id, name) VALUES(1, "fiona")`,
+	}, false, false)
+	_, _, err := s0.Execute(context.Background(), er)
+	if err != nil {
+		t.Fatalf("failed to execute on leader: %s", err.Error())
+	}
+
 	// Join the second node to the first as a voting node.
 	if err := s0.Join(joinRequest(s1.ID(), s1.Addr(), true)); err != nil {
 		t.Fatalf("failed to join to node at %s: %s", s0.Addr(), err.Error())
@@ -2832,22 +2845,15 @@ func Test_MultiNodeExecuteQuery_Linearizable_Quorum(t *testing.T) {
 		t.Fatalf("failed to join to node at %s: %s", s0.Addr(), err.Error())
 	}
 
-	// Execute some data on the leader
-	er := executeRequestFromStrings([]string{
-		`CREATE TABLE foo (id INTEGER NOT NULL PRIMARY KEY, name TEXT)`,
-		`INSERT INTO foo(id, name) VALUES(1, "fiona")`,
-	}, false, false)
-	_, _, err := s0.Execute(context.Background(), er)
-	if err != nil {
-		t.Fatalf("failed to execute on leader: %s", err.Error())
-	}
-
 	// Kill one follower, still quorum
 	if err := s2.Close(true); err != nil {
 		t.Fatalf("failed to close node: %s", err.Error())
 	}
 
 	assertLinearizableReads(t, s0, s1)
+	if got := s0.numNoops.Load(); got != 0 {
+		t.Fatalf("expected zero no-ops after a write and two joins, got %d", got)
+	}
 }
 
 // Test_MultiNodeExecuteQuery_Linearizable_NoQuorum verifies that a leader
@@ -2919,7 +2925,7 @@ func Test_MultiNodeExecuteQuery_Linearizable_NoQuorum(t *testing.T) {
 }
 
 // Test_MultiNodeExecuteQuery_Linearizable_Concurrent verifies that concurrent
-// linearizable queries share a single no-op and see the committed data.
+// linearizable queries before the first write share a single no-op.
 func Test_MultiNodeExecuteQuery_Linearizable_Concurrent(t *testing.T) {
 	s0, ln0 := mustNewStore(t)
 	defer ln0.Close()
@@ -2964,33 +2970,19 @@ func Test_MultiNodeExecuteQuery_Linearizable_Concurrent(t *testing.T) {
 		t.Fatalf("Error waiting for leader: %s", err)
 	}
 
-	// Execute some data on the leader
-	er := executeRequestFromStrings([]string{
-		`CREATE TABLE foo (id INTEGER NOT NULL PRIMARY KEY, name TEXT)`,
-		`INSERT INTO foo(id, name) VALUES(1, "fiona")`,
-	}, false, false)
-	_, _, err := s0.Execute(context.Background(), er)
-	if err != nil {
-		t.Fatalf("failed to execute on leader: %s", err.Error())
-	}
-
-	time.Sleep(time.Second)
-
-	// Perform a bunch of linearizable queries concurrently, to stress test
-	// the system. Must be done on Leader.
 	count := 100
 	var wg sync.WaitGroup
 	wg.Add(count)
 	for range count {
 		go func() {
 			defer wg.Done()
-			qr := queryRequestFromString("SELECT * FROM foo", false, false, false)
+			qr := queryRequestFromString("SELECT 1", false, false, false)
 			qr.Level = proto.ConsistencyLevel_LINEARIZABLE
 			r, _, _, err := s0.Query(context.Background(), qr)
 			if err != nil {
 				t.Errorf("expected query to succeed, but it did not: %s", err.Error())
 			}
-			if exp, got := `[{"columns":["id","name"],"types":["integer","text"],"values":[[1,"fiona"]]}]`, asJSON(r); exp != got {
+			if exp, got := `[{"columns":["1"],"types":["integer"],"values":[[1]]}]`, asJSON(r); exp != got {
 				t.Errorf("unexpected results for query\nexp: %s\ngot: %s", exp, got)
 			}
 		}()
