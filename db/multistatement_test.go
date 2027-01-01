@@ -500,7 +500,7 @@ func Test_MultiStatement_OptimisticConcurrency(t *testing.T) {
 // and removed when the test completes.
 func mustCreateMultiStatementDB(t *testing.T) *DB {
 	t.Helper()
-	db, path := mustCreateOnDiskDatabaseWAL()
+	db, path := mustCreateOnDiskDatabaseWAL(t)
 	t.Cleanup(func() {
 		db.Close()
 		fsutil.Remove(path)
