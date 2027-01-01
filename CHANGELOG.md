@@ -3,8 +3,7 @@ When authentication is enabled, clients requesting `level=strong` on `/db/query`
 
 ### Implementation changes and bug fixes
 - [PR #3253](https://github.com/rqlite/rqlite/pull/3253): Require `execute` permission in addition to `query` for explicit STRONG reads.
-- [PR #3254](https://github.com/rqlite/rqlite/pull/3254): Ensure a `NOOP` has gone through the log when a _Linearizable_ read is requested.
-- [PR #3255](https://github.com/rqlite/rqlite/pull/3255): Skip the `NOOP` for linearizable reads once the leader has applied a command in the current term. Prevent linearizable reads from timing out after a membership change on an idle cluster. Fixes issue [#3073](https://github.com/rqlite/rqlite/issues/3073). Thanks @hcrosse
+- [PR #3254](https://github.com/rqlite/rqlite/pull/3254), [PR #3255](https://github.com/rqlite/rqlite/pull/3255): Ensure at least one entry goes through the log for the term of a Linearizable read. Fixes issue [#3073](https://github.com/rqlite/rqlite/issues/3073)
 - [PR #3251](https://github.com/rqlite/rqlite/pull/3251): Quarantine a node that fails to apply a committed SQLite statement.
 - [PR #3252](https://github.com/rqlite/rqlite/pull/3252): _Store_ can intercept failure to apply Raft Log Entries.
 - [PR #3249](https://github.com/rqlite/rqlite/pull/3249): Check if local backup file exists before returning CurrentID. Thanks @Pika-Gopher
