@@ -2490,6 +2490,8 @@ func (s *Store) waitForLinearizableRead(linearizableTimeoutParam int64) error {
 		return err
 	}
 	if target == 0 {
+		// No commands remain to be applied through readIndex, so the
+		// read can proceed even though the FSM index is behind.
 		return nil
 	}
 
