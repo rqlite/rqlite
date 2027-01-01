@@ -50,6 +50,11 @@ func (c *Checker) RemoveAllDone(path string) (bool, error) {
 	return c.RemoveDone(path)
 }
 
+// MergeWALsDone reports whether the completed WAL is present at dst.
+func (c *Checker) MergeWALsDone(wals []string, dst string) (bool, error) {
+	return pathExists(dst)
+}
+
 // CheckpointDone reports whether every source WAL has been consumed and no
 // half-applied <db>-wal remains -- the state Checkpoint leaves behind once all
 // WALs have been checkpointed into the database.

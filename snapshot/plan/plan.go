@@ -14,6 +14,7 @@ import (
 var (
 	stats = metrics.NewMap("snapshot.plan")
 
+	mergeWALsDuration  = stats.Duration("merge_wals_duration_ms", time.Millisecond, "Duration of the last WAL merge during snapshot plan execution.")
 	checkpointDuration = stats.Duration("checkpoint_duration_ms", time.Millisecond, "Time spent on the last checkpoint during snapshot plan execution.")
 	calcCRC32Duration  = stats.Duration("calc_crc32_duration_ms", time.Millisecond, "Time spent computing the last checksum during snapshot plan execution.")
 )
@@ -35,6 +36,9 @@ const (
 
 	// OpRemoveAll represents a recursive directory removal operation.
 	OpRemoveAll OpType = "remove_all"
+
+	// OpMergeWALs combines an ordered set of WAL files into a single WAL.
+	OpMergeWALs OpType = "merge_wals"
 
 	// OpCheckpoint represents a WAL checkpoint operation.
 	OpCheckpoint OpType = "checkpoint"
@@ -64,10 +68,10 @@ type Operation struct {
 	// Src is the source path for Rename, or the path to remove for Remove and RemoveAll.
 	Src string `json:"src,omitempty"`
 
-	// Dst is the destination path for Rename, or the directory for WriteMeta.
+	// Dst is the destination path for Rename, CopyFile or MergeWALs, or the directory for WriteMeta.
 	Dst string `json:"dst,omitempty"`
 
-	// Fields for Checkpoint
+	// WALs lists the input files for MergeWALs or Checkpoint in replay order.
 	WALs []string `json:"wals,omitempty"`
 	DB   string   `json:"db,omitempty"`
 
@@ -75,9 +79,8 @@ type Operation struct {
 	Data json.RawMessage `json:"data,omitempty"`
 }
 
-// Plan represents an ordered sequence of operations on a snapshot store.
-// It is the unit of crash-safe, idempotent execution for destructive
-// maintenance operations such as reaping.
+// Plan represents an ordered sequence of snapshot store operations that
+// can be saved to disk before execution.
 type Plan struct {
 	Ops           []Operation `json:"ops"`
 	NReaped       int         `json:"n_reaped,omitempty"`
@@ -155,6 +158,15 @@ func (p *Plan) AddRemoveAll(path string) {
 	})
 }
 
+// AddMergeWALs adds an operation that combines wals in order into dst.
+func (p *Plan) AddMergeWALs(wals []string, dst string) {
+	p.Ops = append(p.Ops, Operation{
+		Type: OpMergeWALs,
+		WALs: wals,
+		Dst:  dst,
+	})
+}
+
 // AddCheckpoint adds a checkpoint operation to the plan.
 func (p *Plan) AddCheckpoint(db string, wals []string) {
 	p.Ops = append(p.Ops, Operation{
@@ -215,6 +227,7 @@ type Visitor interface {
 	Rename(src, dst string) error
 	Remove(path string) error
 	RemoveAll(path string) error
+	MergeWALs(wals []string, dst string) error
 	Checkpoint(db string, wals []string) (int, error)
 	WriteMeta(dir string, data []byte) error
 	MkdirAll(path string) error
@@ -233,6 +246,7 @@ type Inspector interface {
 	RenameDone(src, dst string) (bool, error)
 	RemoveDone(path string) (bool, error)
 	RemoveAllDone(path string) (bool, error)
+	MergeWALsDone(wals []string, dst string) (bool, error)
 	CheckpointDone(db string, wals []string) (bool, error)
 	WriteMetaDone(dir string, data []byte) (bool, error)
 	MkdirAllDone(path string) (bool, error)
@@ -253,6 +267,8 @@ func (p *Plan) Execute(v Visitor) error {
 			err = v.Remove(op.Src)
 		case OpRemoveAll:
 			err = v.RemoveAll(op.Src)
+		case OpMergeWALs:
+			err = v.MergeWALs(op.WALs, op.Dst)
 		case OpCheckpoint:
 			_, err = v.Checkpoint(op.DB, op.WALs)
 		case OpWriteMeta:
@@ -298,6 +314,8 @@ func (p *Plan) LastOpDone(c Inspector) (bool, error) {
 		return c.RemoveDone(op.Src)
 	case OpRemoveAll:
 		return c.RemoveAllDone(op.Src)
+	case OpMergeWALs:
+		return c.MergeWALsDone(op.WALs, op.Dst)
 	case OpCheckpoint:
 		return c.CheckpointDone(op.DB, op.WALs)
 	case OpWriteMeta:

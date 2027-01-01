@@ -77,6 +77,11 @@ func (m *MockVisitor) RemoveAll(path string) error {
 	return m.Err
 }
 
+func (m *MockVisitor) MergeWALs(wals []string, dst string) error {
+	m.Calls = append(m.Calls, "merge_wals "+dst)
+	return m.Err
+}
+
 func (m *MockVisitor) Checkpoint(db string, wals []string) (int, error) {
 	m.Calls = append(m.Calls, "checkpoint "+db)
 	return 0, m.Err
@@ -184,6 +189,7 @@ func (f *FailVisitor) check() error {
 func (f *FailVisitor) Rename(src, dst string) error                     { return f.check() }
 func (f *FailVisitor) Remove(path string) error                         { return f.check() }
 func (f *FailVisitor) RemoveAll(path string) error                      { return f.check() }
+func (f *FailVisitor) MergeWALs(wals []string, dst string) error        { return f.check() }
 func (f *FailVisitor) Checkpoint(db string, wals []string) (int, error) { return 0, f.check() }
 func (f *FailVisitor) WriteMeta(dir string, data []byte) error          { return f.check() }
 func (f *FailVisitor) MkdirAll(path string) error                       { return f.check() }
@@ -227,7 +233,8 @@ func TestJSONSerialization(t *testing.T) {
 	p.AddRename("b", "c")
 	p.AddRemove("d")
 	p.AddRemoveAll("e")
-	p.AddCheckpoint("db", []string{"w1", "w2"})
+	p.AddMergeWALs([]string{"w1", "w2"}, "merged.wal")
+	p.AddCheckpoint("db", []string{"merged.wal"})
 	p.AddWriteMeta("snap", []byte(`{"id":"snap-1"}`))
 	p.AddMkdirAll("newdir")
 	p.AddCopyFile("x", "y")

@@ -27,6 +27,10 @@ func (m *MockInspector) RemoveAllDone(path string) (bool, error) {
 	m.Called = "remove_all"
 	return m.Ret, m.Err
 }
+func (m *MockInspector) MergeWALsDone(wals []string, dst string) (bool, error) {
+	m.Called = "merge_wals"
+	return m.Ret, m.Err
+}
 func (m *MockInspector) CheckpointDone(db string, wals []string) (bool, error) {
 	m.Called = "checkpoint"
 	return m.Ret, m.Err
@@ -63,6 +67,7 @@ func Test_Plan_LastOpDone_Dispatch(t *testing.T) {
 		{"rename", func(p *Plan) { p.AddRename("a", "b") }, "rename"},
 		{"remove", func(p *Plan) { p.AddRemove("a") }, "remove"},
 		{"remove_all", func(p *Plan) { p.AddRemoveAll("a") }, "remove_all"},
+		{"merge_wals", func(p *Plan) { p.AddMergeWALs([]string{"a", "b"}, "dst") }, "merge_wals"},
 		{"checkpoint", func(p *Plan) { p.AddCheckpoint("db", []string{"w"}) }, "checkpoint"},
 		{"write_meta", func(p *Plan) { p.AddWriteMeta("d", []byte("{}")) }, "write_meta"},
 		{"mkdir_all", func(p *Plan) { p.AddMkdirAll("d") }, "mkdir_all"},

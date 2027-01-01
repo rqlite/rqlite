@@ -493,7 +493,7 @@ func (s *Store) Close() error {
 // that full snapshot. In that case, the reaping process consolidates those incremental
 // snapshots into the full snapshot, creating a single up-to-date full snapshot.
 //
-// It does this by checkpointing each incremental WAL file into the full snapshot's
+// It merges multiple WAL files in order and checkpoints once into the full snapshot's
 // database file, removing the incremental snapshot directories and any older snapshot
 // directories, writing new metadata reflecting the newest incremental's index and term,
 // and finally renaming the full snapshot directory to a new name with a current timestamp.
@@ -501,11 +501,10 @@ func (s *Store) Close() error {
 // Because this is a critical operation which must run to completion even if interrupted,
 // it uses a plan-then-execute approach. The entire sequence of operations is captured in
 // a Plan, which is serialized to disk at the path REAP_PLAN. The plan is then executed.
-// If the process is interrupted during execution, the plan can be re-read and re-executed
-// on restart, since all operations are idempotent.
+// A reap interrupted after the original WALs are removed cannot yet be replayed.
 //
-// It returns the number of snapshots reaped, and the number of WAL files checkpointed as
-// part of the consolidation.
+// It returns the number of snapshots reaped and the number of original WAL
+// files included in the checkpoint.
 func (s *Store) Reap() (int, int, error) {
 	if err := s.mrsw.BeginWrite("reap"); err != nil {
 		return 0, 0, err
@@ -604,12 +603,19 @@ func (s *Store) reapInternal() (int, int, error) {
 			p.NReaped++
 		}
 	} else if len(walFiles) > 0 {
-		// 1. Checkpoint all WAL files into the full snapshot's DB. We do it this way
-		// because presumably the full snapshot DB is the largest file and it generally
-		// makes sense to move the WAL files to it.
+		// 1. Checkpoint once, regardless of the number of input WALs.
 		dbPath := filepath.Join(full.path, dbfileName)
-		p.AddCheckpoint(dbPath, walFiles)
 		p.NCheckpointed = len(walFiles)
+		if len(walFiles) > 1 {
+			merged := filepath.Join(full.path, "merged.wal")
+			p.AddMergeWALs(walFiles, merged)
+			for _, path := range walFiles {
+				p.AddRemove(path)
+				p.AddRemove(path + crcSuffix)
+			}
+			walFiles = []string{merged}
+		}
+		p.AddCheckpoint(dbPath, walFiles)
 
 		// 2. Recompute CRC32 sidecar for the checkpointed DB file.
 		p.AddCalcCRC32(dbPath, dbPath+crcSuffix)

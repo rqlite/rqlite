@@ -106,6 +106,73 @@ func TestExecutor_RemoveAll(t *testing.T) {
 	}
 }
 
+// Test_MergeWALs verifies that checkpointing the merged WAL produces the
+// same database as checkpointing the original WALs in order.
+func Test_MergeWALs(t *testing.T) {
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "merged.db")
+	expected := filepath.Join(dir, "sequential.db")
+	mustCopyFile("testdata/main.db", dbPath)
+	mustCopyFile("testdata/main.db", expected)
+	wals := []string{filepath.Join(dir, "wal-00"), filepath.Join(dir, "wal-01")}
+	for _, path := range wals {
+		mustCopyFile(filepath.Join("testdata", filepath.Base(path)), path)
+	}
+
+	merged := filepath.Join(dir, "merged.wal")
+	p := New()
+	p.AddMergeWALs(wals, merged)
+	if err := p.Execute(NewExecutor()); err != nil {
+		t.Fatal(err)
+	}
+	if done, err := p.LastOpDone(NewChecker()); err != nil || !done {
+		t.Fatalf("expected a completed merge, got done=%t, err=%v", done, err)
+	}
+
+	e := NewExecutor()
+	if n, err := e.Checkpoint(expected, wals); err != nil || n != len(wals) {
+		t.Fatalf("expected both original WALs to remain usable, checkpointed %d, err=%v", n, err)
+	}
+	if n, err := e.Checkpoint(dbPath, []string{merged}); err != nil || n != 1 {
+		t.Fatalf("expected one merged WAL to be checkpointed, got %d, err=%v", n, err)
+	}
+	if !fsutil.FilesIdentical(dbPath, expected) {
+		t.Fatal("merged and sequential checkpoints produced different database files")
+	}
+}
+
+// Test_MergeWALs_InvalidFrame checks that a damaged WAL stops the plan
+// before it publishes a partial merge or removes any source files.
+func Test_MergeWALs_InvalidFrame(t *testing.T) {
+	dir := t.TempDir()
+	first := filepath.Join(dir, "first.wal")
+	second := filepath.Join(dir, "second.wal")
+	merged := filepath.Join(dir, "merged.wal")
+	mustCopyFile("testdata/wal-00", first)
+	data, err := os.ReadFile("testdata/wal-01")
+	if err != nil {
+		t.Fatal(err)
+	}
+	data[len(data)-1] ^= 1
+	if err := os.WriteFile(second, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+
+	p := New()
+	p.AddMergeWALs([]string{first, second}, merged)
+	p.AddRemove(first)
+	p.AddRemove(second)
+	if err := p.Execute(NewExecutor()); err == nil {
+		t.Fatal("expected a merge error for a damaged frame")
+	}
+	if !fsutil.FileExists(first) || !fsutil.FileExists(second) {
+		t.Fatal("failed merge removed a source WAL")
+	}
+	if fsutil.FileExists(merged) || fsutil.FileExists(merged+".tmp") {
+		t.Fatal("failed merge left a partial WAL")
+	}
+}
+
 func TestExecutor_Checkpoint(t *testing.T) {
 	t.Run("no WALs", func(t *testing.T) {
 		tmpDir := t.TempDir()
