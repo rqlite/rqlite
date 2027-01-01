@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -17,6 +18,7 @@ import (
 	"github.com/rqlite/go-sqlite3"
 	"github.com/rqlite/rqlite/v10/cmd"
 	"github.com/rqlite/rqlite/v10/db"
+	"github.com/rqlite/rqlite/v10/internal/fsutil"
 )
 
 // Test_WriteQuarantine verifies that the marker identifies the failed entry
@@ -108,6 +110,53 @@ func Test_WriteQuarantine_ExistingFile(t *testing.T) {
 	if !bytes.Equal(first, mustReadFile(path)) {
 		t.Fatal("original marker was overwritten")
 	}
+}
+
+// Test_StoreOpenQuarantined verifies that even an incomplete marker prevents
+// startup before Raft storage is created or a pending peers file is consumed.
+func Test_StoreOpenQuarantined(t *testing.T) {
+	for name, marker := range map[string]string{"empty": "", "partial": `{"version":`} {
+		t.Run(name, func(t *testing.T) {
+			s := mustNewQuarantineStore(t)
+			path := QuarantinePath(s.raftDir)
+			if err := os.WriteFile(path, []byte(marker), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(s.peersPath, []byte("[]"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.Open(); !errors.Is(err, ErrQuarantined) || !strings.Contains(err.Error(), path) {
+				t.Fatalf("expected quarantine error with marker path, got %v", err)
+			}
+			if string(mustReadFile(path)) != marker || string(mustReadFile(s.peersPath)) != "[]" ||
+				fsutil.PathExists(s.raftDBPath) {
+				t.Fatal("opening quarantined Store changed recovery files or created Raft storage")
+			}
+		})
+	}
+}
+
+// Test_StoreOpenAfterQuarantineRemoval verifies that a Store can open again
+// once the operator has removed its quarantine marker.
+func Test_StoreOpenAfterQuarantineRemoval(t *testing.T) {
+	s, ln := mustNewStore(t)
+	defer ln.Close()
+	if err := os.MkdirAll(filepath.Dir(s.peersPath), 0755); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteQuarantine(s, errors.New("failed command"), &raft.Log{Index: 5}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Open(); !errors.Is(err, ErrQuarantined) {
+		t.Fatalf("expected quarantine error, got %v", err)
+	}
+	if err := fsutil.Remove(QuarantinePath(s.raftDir)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Open(); err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close(true)
 }
 
 func mustNewQuarantineStore(t *testing.T) *Store {

@@ -311,26 +311,29 @@ func RecoverNode(dataDir string, dbConf *DBConfig, logger *log.Logger, logs raft
 	return nil
 }
 
-// recoveryREADMEName is the name of the file written to the directory which
-// holds the peers file, explaining to operators why the directory exists.
+// recoveryREADMEName names the instructions in the recovery directory.
 const recoveryREADMEName = "README"
 
 const recoveryREADME = `
-This directory is used to recover a cluster that has lost quorum.
+This directory contains files used for node and cluster recovery.
 
-At startup rqlite checks this directory for a file named peers.json and, if
-present, uses it to force a new cluster configuration. After a successful
-recovery the file is renamed to peers.info. Unless you are recovering a
-cluster this directory will be otherwise empty, and can be ignored.
+If a node cannot safely apply a Raft command, it writes quarantine.json
+and exits. While that file exists, even if empty, rqlite refuses to start
+or process peers.json. Preserve a copy of the entire data directory and
+investigate the failure before removing the marker. Removing it allows
+rqlite to retry the same command and does not repair the cause.
 
-For the full recovery procedure see:
+To recover a cluster that has lost quorum, an operator can supply peers.json
+to force a new cluster configuration at startup. After successful recovery
+rqlite renames the file to peers.info.
+
+For the full cluster recovery procedure see
 https://rqlite.io/docs/clustering/general-guidelines/#dealing-with-failure
 
 `
 
-// writeRecoveryREADME writes a README to dir, the directory in which the peers
-// file is placed during cluster recovery. If the README already exists it is
-// left untouched.
+// writeRecoveryREADME writes recovery instructions to dir and leaves an
+// existing README untouched.
 func writeRecoveryREADME(dir string) error {
 	f, err := os.OpenFile(filepath.Join(dir, recoveryREADMEName), os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0644)
 	if err != nil {

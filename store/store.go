@@ -46,6 +46,9 @@ var (
 	// ErrOpen is returned when a Store is already open.
 	ErrOpen = errors.New("store already open")
 
+	// ErrQuarantined is returned when a quarantine marker prevents startup.
+	ErrQuarantined = errors.New("store is quarantined")
+
 	// ErrNotReady is returned when a Store is not ready to accept requests.
 	ErrNotReady = errors.New("store not ready")
 
@@ -137,8 +140,8 @@ const (
 	restoreScratchPattern  = "rqlite-restore-*"
 	bootScratchPattern     = "rqlite-boot-*"
 	backupScratchPattern   = "rqlite-backup-*"
-	raftDBPath             = "raft.db"         // Changing this will break backwards compatibility.
-	peersPath              = "raft/peers.json" // The "raft" directory exists only to hold the peers file during cluster recovery.
+	raftDBPath             = "raft.db" // Changing this will break backwards compatibility.
+	peersPath              = "raft/peers.json"
 	peersInfoPath          = "raft/peers.info"
 	applyTimeout           = 10 * time.Second
 	sqliteFile             = "db.sqlite"
@@ -456,7 +459,8 @@ func (s *Store) SetRestorePath(path string) error {
 	return nil
 }
 
-// Open opens the Store.
+// Open opens the Store. If a quarantine marker exists, it returns
+// ErrQuarantined before changing the data directory or starting Raft.
 func (s *Store) Open() (retErr error) {
 	defer func() {
 		if retErr == nil {
@@ -466,6 +470,13 @@ func (s *Store) Open() (retErr error) {
 
 	if s.open.Is() {
 		return ErrOpen
+	}
+	// A failed write can leave an empty or incomplete marker.
+	path := QuarantinePath(s.raftDir)
+	if _, err := os.Lstat(path); err == nil {
+		return fmt.Errorf("%w: see %s", ErrQuarantined, path)
+	} else if !os.IsNotExist(err) {
+		return fmt.Errorf("failed to check quarantine marker: %w", err)
 	}
 
 	s.fsmIdx.Store(0)
@@ -483,8 +494,7 @@ func (s *Store) Open() (retErr error) {
 	// Clean up a never-used file from previous releases.
 	fsutil.Remove(filepath.Join(s.raftDir, "applied_index"))
 
-	// Create the data directory, and the directory in which an operator places
-	// the peers file when recovering a cluster.
+	// Create the data and recovery directories.
 	s.logger.Printf("ensuring data directory exists at %s", s.raftDir)
 	if err := os.MkdirAll(s.raftDir, 0755); err != nil {
 		return err
