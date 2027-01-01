@@ -920,8 +920,8 @@ func Test_SingleNodeRequest_WriteIgnoresDBTimeout(t *testing.T) {
 	}
 }
 
-// Test_SingleNodeExecuteQuery_Linearizable verifies that successive
-// linearizable queries in the same term need only one no-op.
+// Test_SingleNodeExecuteQuery_Linearizable verifies that
+// linearizable queries after a write in the same term skip the no-op.
 func Test_SingleNodeExecuteQuery_Linearizable(t *testing.T) {
 	s, ln := mustNewStore(t)
 	defer ln.Close()
@@ -958,8 +958,8 @@ func Test_SingleNodeExecuteQuery_Linearizable(t *testing.T) {
 	if exp, got := `[[1,"fiona"]]`, asJSON(r[0].Values); exp != got {
 		t.Fatalf("unexpected results for query\nexp: %s\ngot: %s", exp, got)
 	}
-	if got := s.numNoops.Load(); got != 1 {
-		t.Fatalf("expected one applied no-op, got %d", got)
+	if got := s.numNoops.Load(); got != 0 {
+		t.Fatalf("expected zero no-ops after a write, got %d", got)
 	}
 
 	r, _, _, err = s.Query(context.Background(), qr)
@@ -972,8 +972,8 @@ func Test_SingleNodeExecuteQuery_Linearizable(t *testing.T) {
 	if exp, got := `[[1,"fiona"]]`, asJSON(r[0].Values); exp != got {
 		t.Fatalf("unexpected results for query\nexp: %s\ngot: %s", exp, got)
 	}
-	if got := s.numNoops.Load(); got != 1 {
-		t.Fatalf("expected one applied no-op, got %d", got)
+	if got := s.numNoops.Load(); got != 0 {
+		t.Fatalf("expected zero no-ops after a write, got %d", got)
 	}
 }
 
@@ -1258,8 +1258,8 @@ func Test_SingleNodeErrorCodes(t *testing.T) {
 	}
 }
 
-// Test_SingleNodeRequest_Linearizable verifies that successive
-// linearizable read-only requests in the same term need only one no-op.
+// Test_SingleNodeRequest_Linearizable verifies that
+// linearizable read-only requests after a write in the same term skip the no-op.
 func Test_SingleNodeRequest_Linearizable(t *testing.T) {
 	s, ln := mustNewStore(t)
 	defer ln.Close()
@@ -1306,8 +1306,8 @@ func Test_SingleNodeRequest_Linearizable(t *testing.T) {
 	if exp, got := `[[1,"fiona"]]`, asJSON(r[0].GetQ().Values); exp != got {
 		t.Fatalf("unexpected results for request\nexp: %s\ngot: %s", exp, got)
 	}
-	if got := s.numNoops.Load(); got != 1 {
-		t.Fatalf("expected one applied no-op, got %d", got)
+	if got := s.numNoops.Load(); got != 0 {
+		t.Fatalf("expected zero no-ops after a write, got %d", got)
 	}
 
 	r, _, _, err = s.Request(context.Background(), eqr)
@@ -1323,8 +1323,8 @@ func Test_SingleNodeRequest_Linearizable(t *testing.T) {
 	if exp, got := `[[1,"fiona"]]`, asJSON(r[0].GetQ().Values); exp != got {
 		t.Fatalf("unexpected results for request\nexp: %s\ngot: %s", exp, got)
 	}
-	if got := s.numNoops.Load(); got != 1 {
-		t.Fatalf("expected one applied no-op, got %d", got)
+	if got := s.numNoops.Load(); got != 0 {
+		t.Fatalf("expected zero no-ops after a write, got %d", got)
 	}
 }
 
