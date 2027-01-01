@@ -1,5 +1,6 @@
 ## v10.11.3 (unreleased)
 ### Implementation changes and bug fixes
+- [PR #3251](https://github.com/rqlite/rqlite/pull/3251): Quarantine a node that fails to apply a committed SQLite statement.
 - [PR #3252](https://github.com/rqlite/rqlite/pull/3252): _Store_ can intercept failure to apply Raft Log Entries.
 - [PR #3249](https://github.com/rqlite/rqlite/pull/3249): Check if local backup file exists before returning CurrentID. Thanks @Pika-Gopher
 - [PR #3207](https://github.com/rqlite/rqlite/pull/3207): Preserve integer nanoseconds on 32-bit architectures when working auto/types. Thanks @dhwanit6

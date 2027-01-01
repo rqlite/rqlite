@@ -46,6 +46,9 @@ var (
 	// ErrOpen is returned when a Store is already open.
 	ErrOpen = errors.New("store already open")
 
+	// ErrQuarantined is returned when a quarantine marker prevents startup.
+	ErrQuarantined = errors.New("store is quarantined")
+
 	// ErrNotReady is returned when a Store is not ready to accept requests.
 	ErrNotReady = errors.New("store not ready")
 
@@ -137,9 +140,10 @@ const (
 	restoreScratchPattern  = "rqlite-restore-*"
 	bootScratchPattern     = "rqlite-boot-*"
 	backupScratchPattern   = "rqlite-backup-*"
-	raftDBPath             = "raft.db"         // Changing this will break backwards compatibility.
-	peersPath              = "raft/peers.json" // The "raft" directory exists only to hold the peers file during cluster recovery.
+	raftDBPath             = "raft.db" // Changing this will break backwards compatibility.
+	peersPath              = "raft/peers.json"
 	peersInfoPath          = "raft/peers.info"
+	quarantinePath         = "raft/quarantine.json"
 	applyTimeout           = 10 * time.Second
 	sqliteFile             = "db.sqlite"
 	linearizableTimeout    = 1 * time.Second
@@ -260,13 +264,14 @@ const (
 
 // Store is a SQLite database, where all changes are made via Raft consensus.
 type Store struct {
-	open          *rsync.AtomicBool
-	raftDir       string
-	raftDBPath    string
-	snapshotDir   string
-	walStagingDir string
-	peersPath     string
-	peersInfoPath string
+	open           *rsync.AtomicBool
+	raftDir        string
+	raftDBPath     string
+	snapshotDir    string
+	walStagingDir  string
+	peersPath      string
+	peersInfoPath  string
+	quarantinePath string
 
 	cleanSnapshotPath string
 	crcBadHandler     func(fpCRC32, actualCRC32 uint32) // For test purposes.
@@ -411,6 +416,7 @@ func New(c *Config, ly Layer) *Store {
 		walStagingDir:     filepath.Join(c.Dir, walStagingDirName),
 		peersPath:         filepath.Join(c.Dir, peersPath),
 		peersInfoPath:     filepath.Join(c.Dir, peersInfoPath),
+		quarantinePath:    filepath.Join(c.Dir, quarantinePath),
 		cleanSnapshotPath: filepath.Join(c.Dir, cleanSnapshotName),
 		restoreDoneCh:     make(chan struct{}),
 		raftID:            c.ID,
@@ -457,7 +463,8 @@ func (s *Store) SetRestorePath(path string) error {
 	return nil
 }
 
-// Open opens the Store.
+// Open opens the Store. If a quarantine marker exists, it returns
+// ErrQuarantined before changing the data directory or starting Raft.
 func (s *Store) Open() (retErr error) {
 	defer func() {
 		if retErr == nil {
@@ -467,6 +474,10 @@ func (s *Store) Open() (retErr error) {
 
 	if s.open.Is() {
 		return ErrOpen
+	}
+	// A failed write can leave an empty or incomplete marker.
+	if fsutil.PathExists(s.quarantinePath) {
+		return fmt.Errorf("%w: see %s", ErrQuarantined, s.quarantinePath)
 	}
 
 	s.fsmIdx.Store(0)
@@ -484,8 +495,7 @@ func (s *Store) Open() (retErr error) {
 	// Clean up a never-used file from previous releases.
 	fsutil.Remove(filepath.Join(s.raftDir, "applied_index"))
 
-	// Create the data directory, and the directory in which an operator places
-	// the peers file when recovering a cluster.
+	// Create the data and recovery directories.
 	s.logger.Printf("ensuring data directory exists at %s", s.raftDir)
 	if err := os.MkdirAll(s.raftDir, 0755); err != nil {
 		return err
@@ -2561,6 +2571,12 @@ func (s *Store) fsmApply(l *raft.Log) any {
 	}
 	cmd, mutated, r, err := s.cmdProc.Process(l.Data, s.db)
 	if err != nil {
+		// Quarantine before publishing CDC events or advancing the FSM index.
+		if writeErr := WriteQuarantine(s, err, l); writeErr != nil {
+			s.logger.Printf("failed to write quarantine marker: %s", writeErr)
+		} else {
+			s.logger.Printf("node quarantined, see %s", s.quarantinePath)
+		}
 		if s.applyFatalFn != nil {
 			s.applyFatalFn(l.Index, err)
 			// Execute and Request expect a typed response even on failure.
