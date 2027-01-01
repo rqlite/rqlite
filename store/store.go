@@ -143,6 +143,7 @@ const (
 	raftDBPath             = "raft.db" // Changing this will break backwards compatibility.
 	peersPath              = "raft/peers.json"
 	peersInfoPath          = "raft/peers.info"
+	quarantinePath         = "raft/quarantine.json"
 	applyTimeout           = 10 * time.Second
 	sqliteFile             = "db.sqlite"
 	linearizableTimeout    = 1 * time.Second
@@ -263,13 +264,14 @@ const (
 
 // Store is a SQLite database, where all changes are made via Raft consensus.
 type Store struct {
-	open          *rsync.AtomicBool
-	raftDir       string
-	raftDBPath    string
-	snapshotDir   string
-	walStagingDir string
-	peersPath     string
-	peersInfoPath string
+	open           *rsync.AtomicBool
+	raftDir        string
+	raftDBPath     string
+	snapshotDir    string
+	walStagingDir  string
+	peersPath      string
+	peersInfoPath  string
+	quarantinePath string
 
 	cleanSnapshotPath string
 	crcBadHandler     func(fpCRC32, actualCRC32 uint32) // For test purposes.
@@ -414,6 +416,7 @@ func New(c *Config, ly Layer) *Store {
 		walStagingDir:     filepath.Join(c.Dir, walStagingDirName),
 		peersPath:         filepath.Join(c.Dir, peersPath),
 		peersInfoPath:     filepath.Join(c.Dir, peersInfoPath),
+		quarantinePath:    filepath.Join(c.Dir, quarantinePath),
 		cleanSnapshotPath: filepath.Join(c.Dir, cleanSnapshotName),
 		restoreDoneCh:     make(chan struct{}),
 		raftID:            c.ID,
@@ -473,11 +476,8 @@ func (s *Store) Open() (retErr error) {
 		return ErrOpen
 	}
 	// A failed write can leave an empty or incomplete marker.
-	path := QuarantinePath(s.raftDir)
-	if _, err := os.Lstat(path); err == nil {
-		return fmt.Errorf("%w: see %s", ErrQuarantined, path)
-	} else if !os.IsNotExist(err) {
-		return fmt.Errorf("failed to check quarantine marker: %w", err)
+	if fsutil.PathExists(s.quarantinePath) {
+		return fmt.Errorf("%w: see %s", ErrQuarantined, s.quarantinePath)
 	}
 
 	s.fsmIdx.Store(0)
@@ -2575,7 +2575,7 @@ func (s *Store) fsmApply(l *raft.Log) any {
 		if writeErr := WriteQuarantine(s, err, l); writeErr != nil {
 			s.logger.Printf("failed to write quarantine marker: %s", writeErr)
 		} else {
-			s.logger.Printf("node quarantined, see %s", QuarantinePath(s.raftDir))
+			s.logger.Printf("node quarantined, see %s", s.quarantinePath)
 		}
 		if s.applyFatalFn != nil {
 			s.applyFatalFn(l.Index, err)

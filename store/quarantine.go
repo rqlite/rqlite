@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"time"
 
 	"github.com/hashicorp/raft"
@@ -46,18 +45,12 @@ type QuarantineRaft struct {
 	EntryFingerprint    string `json:"entry_fingerprint"`
 }
 
-// QuarantinePath returns the quarantine marker path for a node's data directory.
-func QuarantinePath(dir string) string {
-	return filepath.Join(dir, "raft", "quarantine.json")
-}
-
 // WriteQuarantine records the failure to apply l without replacing an existing
 // marker. Even a partial file is retained so an interrupted write signals quarantine.
-func WriteQuarantine(s *Store, err error, l *raft.Log) error {
-	path := QuarantinePath(s.raftDir)
-	f, openErr := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
-	if openErr != nil {
-		return openErr
+func WriteQuarantine(s *Store, applyErr error, l *raft.Log) error {
+	f, err := os.OpenFile(s.quarantinePath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		return err
 	}
 
 	// Fingerprint the one-byte Raft log type followed by the exact stored bytes.
@@ -78,7 +71,7 @@ func WriteQuarantine(s *Store, err error, l *raft.Log) error {
 			EntryFingerprint:    fmt.Sprintf("sha256:%x", h.Sum(nil)),
 		},
 	}
-	if se := db.NewSQLiteErrorFromError(err); se != nil {
+	if se := db.NewSQLiteErrorFromError(applyErr); se != nil {
 		// The driver message can include application data.
 		q.Error = sqlite3.ErrNo(se.Code).Error()
 		q.SQLiteError = &QuarantineError{
@@ -87,7 +80,7 @@ func WriteQuarantine(s *Store, err error, l *raft.Log) error {
 			SystemErrno:  se.SystemErrno,
 		}
 	} else {
-		q.Error = err.Error()
+		q.Error = applyErr.Error()
 	}
 	// Raft may invoke the FSM before Open has published the Raft instance.
 	if s.open.Is() {
@@ -98,5 +91,5 @@ func WriteQuarantine(s *Store, err error, l *raft.Log) error {
 	enc := json.NewEncoder(f)
 	enc.SetIndent("", "  ")
 	// Sync the marker and its directory even if writing the full record failed.
-	return errors.Join(enc.Encode(q), f.Sync(), f.Close(), fsutil.SyncDirParentMaybe(path))
+	return errors.Join(enc.Encode(q), f.Sync(), f.Close(), fsutil.SyncDirParentMaybe(s.quarantinePath))
 }

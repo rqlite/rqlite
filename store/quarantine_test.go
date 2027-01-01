@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -19,10 +18,8 @@ import (
 	"github.com/hashicorp/raft"
 	"github.com/rqlite/go-sqlite3"
 	"github.com/rqlite/rqlite/v10/cmd"
-	"github.com/rqlite/rqlite/v10/command/proto"
 	"github.com/rqlite/rqlite/v10/db"
 	"github.com/rqlite/rqlite/v10/internal/fsutil"
-	rlog "github.com/rqlite/rqlite/v10/store/log"
 )
 
 // Test_WriteQuarantine verifies that the marker identifies the failed entry
@@ -83,7 +80,7 @@ func Test_WriteQuarantine_NonSQLiteError(t *testing.T) {
 	if err := WriteQuarantine(s, cause, &raft.Log{Index: 5, Term: 2}); err != nil {
 		t.Fatal(err)
 	}
-	data := mustReadFile(QuarantinePath(s.raftDir))
+	data := mustReadFile(s.quarantinePath)
 	// Check the field names an offline recovery tool will see.
 	var record struct {
 		Error string         `json:"error"`
@@ -103,7 +100,7 @@ func Test_WriteQuarantine_NonSQLiteError(t *testing.T) {
 // overwrite the record of the first one.
 func Test_WriteQuarantine_ExistingFile(t *testing.T) {
 	s := mustNewQuarantineStore(t)
-	path := QuarantinePath(s.raftDir)
+	path := s.quarantinePath
 	if err := WriteQuarantine(s, errors.New("first"), &raft.Log{Index: 5}); err != nil {
 		t.Fatal(err)
 	}
@@ -122,7 +119,7 @@ func Test_StoreOpenQuarantined(t *testing.T) {
 	for name, marker := range map[string]string{"empty": "", "partial": `{"version":`} {
 		t.Run(name, func(t *testing.T) {
 			s := mustNewQuarantineStore(t)
-			path := QuarantinePath(s.raftDir)
+			path := s.quarantinePath
 			if err := os.WriteFile(path, []byte(marker), 0600); err != nil {
 				t.Fatal(err)
 			}
@@ -145,7 +142,7 @@ func Test_StoreOpenQuarantined(t *testing.T) {
 func Test_StoreOpenAfterQuarantineRemoval(t *testing.T) {
 	s, ln := mustNewStore(t)
 	defer ln.Close()
-	if err := os.MkdirAll(filepath.Dir(s.peersPath), 0755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(s.quarantinePath), 0755); err != nil {
 		t.Fatal(err)
 	}
 	if err := WriteQuarantine(s, errors.New("failed command"), &raft.Log{Index: 5}); err != nil {
@@ -154,7 +151,7 @@ func Test_StoreOpenAfterQuarantineRemoval(t *testing.T) {
 	if err := s.Open(); !errors.Is(err, ErrQuarantined) {
 		t.Fatalf("expected quarantine error, got %v", err)
 	}
-	if err := fsutil.Remove(QuarantinePath(s.raftDir)); err != nil {
+	if err := fsutil.Remove(s.quarantinePath); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Open(); err != nil {
@@ -164,111 +161,105 @@ func Test_StoreOpenAfterQuarantineRemoval(t *testing.T) {
 }
 
 // Test_StoreQuarantineFatalApply verifies that a fatal SQLite error records
-// the failed Raft entry before exit and prevents restart. An unwritable
-// marker must still leave the node stopped.
+// the failed entry before calling the handler, suppresses CDC events from
+// the failed batch, and prevents restart.
 func Test_StoreQuarantineFatalApply(t *testing.T) {
-	if dir := os.Getenv("RQLITE_TEST_QUARANTINE_DIR"); dir != "" {
-		mustTriggerFatalApply(t, dir)
-		t.Fatal("fatal command returned without terminating the node")
-	}
-
-	for _, name := range []string{"record", "write-failure"} {
-		t.Run(name, func(t *testing.T) {
-			dir := t.TempDir()
-			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-			defer cancel()
-			child := exec.CommandContext(ctx, os.Args[0], "-test.run=^Test_StoreQuarantineFatalApply$")
-			child.Env = append(os.Environ(), "RQLITE_TEST_QUARANTINE_DIR="+dir, "RQLITE_TEST_QUARANTINE_CASE="+name)
-			out, err := child.CombinedOutput()
-			var exit *exec.ExitError
-			if !errors.As(err, &exit) || exit.ExitCode() != 1 || !bytes.Contains(out, []byte("fatal error applying command at index")) {
-				t.Fatalf("expected fatal apply exit, got %v\n%s", err, out)
-			}
-			if name == "write-failure" {
-				if !bytes.Contains(out, []byte("failed to write quarantine marker")) {
-					t.Fatalf("missing marker failure in log\n%s", out)
-				}
-				return
-			}
-
-			var q Quarantine
-			if err := json.Unmarshal(mustReadFile(QuarantinePath(dir)), &q); err != nil {
-				t.Fatal(err)
-			}
-			if q.SQLiteError == nil || q.SQLiteError.Code != int32(sqlite3.ErrCorrupt) ||
-				q.SQLiteError.ExtendedCode != int32(sqlite3.ErrCorruptVTab) {
-				t.Fatalf("unexpected SQLite error: %+v", q.SQLiteError)
-			}
-			// The only command after setup was the failed batch.
-			logs, err := rlog.New(filepath.Join(dir, raftDBPath), false)
-			if err != nil {
-				t.Fatal(err)
-			}
-			last, err := logs.LastIndex()
-			if err != nil {
-				t.Fatal(err)
-			}
-			var entry raft.Log
-			if err := logs.GetLog(last, &entry); err != nil {
-				t.Fatal(err)
-			}
-			if err := logs.Close(); err != nil {
-				t.Fatal(err)
-			}
-			if q.Raft.FailedIndex != last || q.Raft.FailedTerm != entry.Term || q.Raft.LastSuccessfulApply != last-1 ||
-				q.Raft.CommitIndex != last || q.Raft.LastLogIndex != last {
-				t.Fatalf("expected failure at index %d term %d, got %+v", last, entry.Term, q.Raft)
-			}
-			s, ln := mustNewStoreAtPathsLn("node1", dir, false)
-			defer ln.Close()
-			if err := s.Open(); !errors.Is(err, ErrQuarantined) {
-				t.Fatalf("expected quarantine on restart, got %v", err)
-			}
-		})
-	}
-}
-
-func mustTriggerFatalApply(t *testing.T, dir string) {
-	t.Helper()
-	s, ln := mustNewStoreAtPathsLn("node1", dir, false)
+	s, ln := mustNewStoreCDC(t)
 	defer ln.Close()
-	// Fill the CDC channel with the setup batch. Publishing a partial batch
-	// before quarantine would block the FSM indefinitely.
-	s.cdcConf = &CDCConfig{}
-	s.cdcOutCh = make(chan *proto.CDCIndexedEventGroup, 1)
+	s.NoSnapshotOnClose = true
+	var failedIndex uint64
+	var applyErr error
+	var markerPresent bool
+	s.applyFatalFn = func(index uint64, err error) {
+		failedIndex, applyErr = index, err
+		markerPresent = fsutil.FileExists(s.quarantinePath)
+	}
 	if err := s.Open(); err != nil {
 		t.Fatal(err)
 	}
+	defer s.Close(true)
 	if err := s.Bootstrap(NewServer(s.ID(), s.Addr(), true)); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := s.WaitForLeader(10 * time.Second); err != nil {
 		t.Fatal(err)
 	}
+
 	setup, check := corruptIndexStatements()
 	setup = append(setup, "CREATE TABLE data (id INTEGER PRIMARY KEY)", "INSERT INTO data VALUES (1)")
-	results, _, err := s.Execute(context.Background(), executeRequestFromStrings(setup, false, false))
-	if err != nil || len(results) != len(setup) || len(s.cdcOutCh) != 1 {
-		t.Fatalf("setup failed: %v, %v", err, results)
-	}
-	for _, r := range results {
-		if r.GetE().GetError() != "" {
-			t.Fatal(r.GetE().GetError())
-		}
-	}
-	if os.Getenv("RQLITE_TEST_QUARANTINE_CASE") == "write-failure" {
-		if err := os.Mkdir(QuarantinePath(dir), 0700); err != nil {
+	for _, r := range mustExecute(t, s, setup) {
+		if err := r.GetE().GetError(); err != "" {
 			t.Fatal(err)
 		}
 	}
+	lastApplied := s.fsmIdx.Load()
+	// The first statement in the failed batch would normally emit a CDC event.
 	batch := []string{"INSERT INTO data VALUES (2)", check}
-	s.Execute(context.Background(), executeRequestFromStrings(batch, false, false))
+	_, index, err := s.Execute(context.Background(), executeRequestFromStrings(batch, false, false))
+	if !errors.Is(err, sqlite3.ErrCorruptVTab) || applyErr != err || failedIndex != index {
+		t.Fatalf("apply returned (%d, %v), handler got (%d, %v)", index, err, failedIndex, applyErr)
+	}
+	if !markerPresent {
+		t.Fatal("missing quarantine marker when the fatal handler ran")
+	}
+	if len(s.cdcOutCh) != 1 || (<-s.cdcOutCh).Index != lastApplied {
+		t.Fatal("expected CDC events from the setup batch only")
+	}
+
+	var q Quarantine
+	if err := json.Unmarshal(mustReadFile(s.quarantinePath), &q); err != nil {
+		t.Fatal(err)
+	}
+	if q.SQLiteError == nil || q.SQLiteError.Code != int32(sqlite3.ErrCorrupt) ||
+		q.SQLiteError.ExtendedCode != int32(sqlite3.ErrCorruptVTab) {
+		t.Fatalf("unexpected SQLite error: %+v", q.SQLiteError)
+	}
+	var entry raft.Log
+	if err := s.boltStore.GetLog(index, &entry); err != nil {
+		t.Fatal(err)
+	}
+	if q.Raft.FailedIndex != index || q.Raft.FailedTerm != entry.Term || q.Raft.LastSuccessfulApply != lastApplied ||
+		q.Raft.CommitIndex != index || q.Raft.LastLogIndex != index {
+		t.Fatalf("expected failure at index %d term %d, got %+v", index, entry.Term, q.Raft)
+	}
+	if err := s.Close(true); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Open(); !errors.Is(err, ErrQuarantined) {
+		t.Fatalf("expected quarantine on restart, got %v", err)
+	}
 }
 
+// Test_StoreQuarantineWriteFailure verifies that the original apply failure
+// still reaches the fatal handler when the marker cannot be written.
+func Test_StoreQuarantineWriteFailure(t *testing.T) {
+	s := mustNewQuarantineStore(t)
+	// A directory at the marker path prevents file creation even as root.
+	if err := os.Mkdir(s.quarantinePath, 0700); err != nil {
+		t.Fatal(err)
+	}
+	var logs bytes.Buffer
+	s.logger.SetOutput(&logs)
+	s.cmdProc = NewCommandProcessor(s.logger, nil)
+	var applyErr error
+	s.applyFatalFn = func(_ uint64, err error) { applyErr = err }
+	NewFSM(s).Apply(&raft.Log{Index: 1, Type: raft.LogCommand, Data: []byte{0xff}})
+	if applyErr == nil || !strings.Contains(applyErr.Error(), "failed to unmarshal cluster command") {
+		t.Fatalf("expected the command decoding error, got %v", applyErr)
+	}
+	if !strings.Contains(logs.String(), "failed to write quarantine marker") {
+		t.Fatalf("missing marker failure in log: %s", logs.String())
+	}
+}
+
+// mustNewQuarantineStore returns an unopened Store in a temporary data directory
+// without starting Raft, opening SQLite, or creating a network listener.
+// It creates the raft/ recovery directory normally created by Store.Open so
+// tests can write a quarantine marker before startup.
 func mustNewQuarantineStore(t *testing.T) *Store {
 	t.Helper()
 	s := New(&Config{Dir: t.TempDir(), ID: "node1"}, nil)
-	if err := os.MkdirAll(filepath.Dir(s.peersPath), 0755); err != nil {
+	if err := os.MkdirAll(filepath.Dir(s.quarantinePath), 0755); err != nil {
 		t.Fatal(err)
 	}
 	return s
