@@ -2726,9 +2726,13 @@ func Test_MultiNodeStoreLogTruncation(t *testing.T) {
 	}, 100*time.Millisecond, 5*time.Second)
 }
 
+// Test_MultiNodeExecuteQuery_Linearizable_AllUp verifies that only the
+// leader serves linearizable reads and a new leader applies its own no-op.
 func Test_MultiNodeExecuteQuery_Linearizable_AllUp(t *testing.T) {
 	s0, ln0 := mustNewStore(t)
 	defer ln0.Close()
+	// Raft uses the outgoing leader's election timeout as the transfer deadline.
+	s0.ElectionTimeout = 10 * time.Second
 	if err := s0.Open(); err != nil {
 		t.Fatalf("failed to open single-node store: %s", err.Error())
 	}
@@ -2774,41 +2778,22 @@ func Test_MultiNodeExecuteQuery_Linearizable_AllUp(t *testing.T) {
 		t.Fatalf("failed to execute on leader: %s", err.Error())
 	}
 
-	// Perform a query with Linearizable optimization on all nodes
-	var leaderCount int
-	for _, s := range []*Store{s0, s1, s2} {
-		if s.IsLeader() {
-			leaderCount++
-		}
-		qr := queryRequestFromString("SELECT * FROM foo", false, false, false)
-		qr.Level = proto.ConsistencyLevel_LINEARIZABLE
-		r, _, _, err := s.Query(context.Background(), qr)
-		if err != nil {
-			// if this node is not the leader, it will return an error
-			if !s.IsLeader() {
-				// follower nodes should return ErrNotLeader
-				if !strings.Contains(err.Error(), "not leader") {
-					t.Fatalf("unexpected error on follower node %s: %s", s.ID(), err.Error())
-				}
-				continue
-			} else {
-				t.Fatalf("failed to perform query with leader read optimization on a healthy cluster: %s", err.Error())
-			}
-		}
+	assertLinearizableReads(t, s0, s1, s2)
 
-		// Check the results
-		if exp, got := `["id","name"]`, asJSON(r[0].Columns); exp != got {
-			t.Fatalf("unexpected results for query\nexp: %s\ngot: %s", exp, got)
-		}
-		if exp, got := `[[1,"fiona"]]`, asJSON(r[0].Values); exp != got {
-			t.Fatalf("unexpected results for query\nexp: %s\ngot: %s", exp, got)
-		}
+	// The next leader has already applied the previous term's no-op.
+	testPoll(t, func() bool { return s1.numNoops.Load() == 1 }, 10*time.Millisecond, 5*time.Second)
+	if err := s0.Stepdown(true, s1.ID()); err != nil {
+		t.Fatal(err)
 	}
-	if leaderCount != 1 {
-		t.Fatalf("expected 1 leader, got %d", leaderCount)
+	testPoll(t, s1.IsLeader, 10*time.Millisecond, 5*time.Second)
+	assertLinearizableReads(t, s1, s0, s2)
+	if got := s1.numNoops.Load(); got != 2 {
+		t.Fatalf("expected one no-op in each of two terms, got %d", got)
 	}
 }
 
+// Test_MultiNodeExecuteQuery_Linearizable_Quorum verifies that in
+// a cluster with one follower down, only the leader serves linearizable reads.
 func Test_MultiNodeExecuteQuery_Linearizable_Quorum(t *testing.T) {
 	s0, ln0 := mustNewStore(t)
 	defer ln0.Close()
@@ -2862,41 +2847,11 @@ func Test_MultiNodeExecuteQuery_Linearizable_Quorum(t *testing.T) {
 		t.Fatalf("failed to close node: %s", err.Error())
 	}
 
-	// Perform a query with Linearizable consistency on the remaining nodes
-	var leaderCount int
-	for _, s := range []*Store{s0, s1} {
-		if s.IsLeader() {
-			leaderCount++
-		}
-		qr := queryRequestFromString("SELECT * FROM foo", false, false, false)
-		qr.Level = proto.ConsistencyLevel_LINEARIZABLE
-		r, _, _, err := s.Query(context.Background(), qr)
-		if err != nil {
-			// if this node is not the leader, it will return an error
-			if !s.IsLeader() {
-				// follower nodes should return ErrNotLeader
-				if !strings.Contains(err.Error(), "not leader") {
-					t.Fatalf("unexpected error on follower node %s: %s", s.ID(), err.Error())
-				}
-				continue
-			} else {
-				t.Fatalf("failed to perform query with Linearizable consistency on quorum: %s", err.Error())
-			}
-		}
-
-		// Check the results
-		if exp, got := `["id","name"]`, asJSON(r[0].Columns); exp != got {
-			t.Fatalf("unexpected results for query\nexp: %s\ngot: %s", exp, got)
-		}
-		if exp, got := `[[1,"fiona"]]`, asJSON(r[0].Values); exp != got {
-			t.Fatalf("unexpected results for query\nexp: %s\ngot: %s", exp, got)
-		}
-	}
-	if leaderCount != 1 {
-		t.Fatalf("expected 1 leader, got %d", leaderCount)
-	}
+	assertLinearizableReads(t, s0, s1)
 }
 
+// Test_MultiNodeExecuteQuery_Linearizable_NoQuorum verifies that a leader
+// without a quorum returns ErrNotLeader for a linearizable query.
 func Test_MultiNodeExecuteQuery_Linearizable_NoQuorum(t *testing.T) {
 	s0, ln0 := mustNewStore(t)
 	defer ln0.Close()
@@ -2953,20 +2908,18 @@ func Test_MultiNodeExecuteQuery_Linearizable_NoQuorum(t *testing.T) {
 		t.Fatalf("failed to close node: %s", err.Error())
 	}
 
-	// Perform a query with Linearizable consistency on the remaining nodes
-	// which should fail.
 	qr := queryRequestFromString("SELECT * FROM foo", false, false, false)
 	qr.Level = proto.ConsistencyLevel_LINEARIZABLE
-
-	_, _, _, err = s0.Query(context.Background(), qr)
-	if err == nil {
-		t.Fatalf("expected query to fail, but it did not")
+	if _, _, _, err := s0.Query(context.Background(), qr); !errors.Is(err, ErrNotLeader) {
+		t.Fatalf("expected ErrNotLeader without a quorum, got %v", err)
 	}
-	if !errors.Is(err, ErrNotLeader) {
-		t.Fatalf("unexpected error on leader: %s", err.Error())
+	if got := s0.numNoops.Load(); got != 0 {
+		t.Fatalf("expected no applied no-ops without a quorum, got %d", got)
 	}
 }
 
+// Test_MultiNodeExecuteQuery_Linearizable_Concurrent verifies that concurrent
+// linearizable queries share a single no-op and see the committed data.
 func Test_MultiNodeExecuteQuery_Linearizable_Concurrent(t *testing.T) {
 	s0, ln0 := mustNewStore(t)
 	defer ln0.Close()
@@ -3043,8 +2996,8 @@ func Test_MultiNodeExecuteQuery_Linearizable_Concurrent(t *testing.T) {
 		}()
 	}
 	wg.Wait()
-	if s0.numLRUpgraded.Load() <= 0 {
-		t.Fatalf("expected at least one linearizable query to be upgraded")
+	if got := s0.numNoops.Load(); got != 1 {
+		t.Fatalf("expected one applied no-op, got %d", got)
 	}
 }
 
@@ -3114,6 +3067,30 @@ func Test_MultiNodeRequest_AutoLevel(t *testing.T) {
 		false, false, false)
 	if _, _, _, err := s1.Request(context.Background(), eqr); !errors.Is(err, ErrNotLeader) {
 		t.Fatalf("expected ErrNotLeader for AUTO request on follower, got: %v", err)
+	}
+}
+
+func assertLinearizableReads(t *testing.T, leader *Store, followers ...*Store) {
+	t.Helper()
+	qr := queryRequestFromString("SELECT * FROM foo", false, false, false)
+	qr.Level = proto.ConsistencyLevel_LINEARIZABLE
+	rows, _, _, err := leader.Query(t.Context(), qr)
+	if err != nil {
+		t.Fatalf("linearizable query on leader failed: %v", err)
+	}
+	if got, want := asJSON(rows), `[{"columns":["id","name"],"types":["integer","text"],"values":[[1,"fiona"]]}]`; got != want {
+		t.Fatalf("leader returned %s, want %s", got, want)
+	}
+
+	// Both endpoints rely on ErrNotLeader to forward reads to the leader.
+	eqr := executeQueryRequestFromString("SELECT 1", proto.ConsistencyLevel_LINEARIZABLE, false, false, false)
+	for _, f := range followers {
+		if _, _, _, err := f.Query(t.Context(), qr); !errors.Is(err, ErrNotLeader) {
+			t.Fatalf("expected ErrNotLeader for query on follower %s, got %v", f.ID(), err)
+		}
+		if _, _, _, err := f.Request(t.Context(), eqr); !errors.Is(err, ErrNotLeader) {
+			t.Fatalf("expected ErrNotLeader for request on follower %s, got %v", f.ID(), err)
+		}
 	}
 }
 
