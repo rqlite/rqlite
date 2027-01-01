@@ -1573,7 +1573,13 @@ func (s *Service) execute(w http.ResponseWriter, r *http.Request, qp QueryParams
 func (s *Service) handleQuery(w http.ResponseWriter, r *http.Request, qp QueryParams) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 
-	if !s.CheckRequestPerm(r, auth.PermQuery) {
+	level := qp.Level()
+	perms := []string{auth.PermQuery}
+	if level == proto.ConsistencyLevel_STRONG {
+		// Each explicit STRONG read adds an entry to the Raft log.
+		perms = append(perms, auth.PermExecute)
+	}
+	if !s.CheckRequestPermAll(r, perms...) {
 		w.WriteHeader(http.StatusUnauthorized)
 		return
 	}
@@ -1619,7 +1625,7 @@ func (s *Service) handleQuery(w http.ResponseWriter, r *http.Request, qp QueryPa
 			QualifyColumns: qp.QualifyColumns(),
 		},
 		Timings:             qp.Timings(),
-		Level:               qp.Level(),
+		Level:               level,
 		Freshness:           qp.Freshness().Nanoseconds(),
 		FreshnessStrict:     qp.FreshnessStrict(),
 		LinearizableTimeout: qp.LinearizableTimeout(defaultLinearTimeout).Nanoseconds(),

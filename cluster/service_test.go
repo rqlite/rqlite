@@ -408,6 +408,32 @@ func Test_NewServiceNotify(t *testing.T) {
 	}
 }
 
+// Test_ServiceQueryPermissions verifies that forwarded STRONG queries require
+// both permissions while LINEARIZABLE queries need only query permission.
+func Test_ServiceQueryPermissions(t *testing.T) {
+	for _, tc := range []struct {
+		level    command.ConsistencyLevel
+		perms    []string
+		allowExp bool
+	}{
+		{command.ConsistencyLevel_STRONG, []string{auth.PermQuery}, false},
+		{command.ConsistencyLevel_STRONG, []string{auth.PermExecute}, false},
+		{command.ConsistencyLevel_STRONG, []string{auth.PermQuery, auth.PermExecute}, true},
+		{command.ConsistencyLevel_LINEARIZABLE, []string{auth.PermQuery}, true},
+	} {
+		s := &Service{credentialStore: &mockCredentialStore{aaFunc: func(_, _, perm string) bool {
+			return slices.Contains(tc.perms, perm)
+		}}}
+		cmd := &proto.Command{
+			Type:    proto.Command_COMMAND_TYPE_QUERY,
+			Request: &proto.Command_QueryRequest{QueryRequest: &command.QueryRequest{Level: tc.level}},
+		}
+		if got := s.authorized(cmd); got != tc.allowExp {
+			t.Errorf("%s with %v: authorized = %t, want %t", tc.level, tc.perms, got, tc.allowExp)
+		}
+	}
+}
+
 // errResponse is any cluster response message that carries an error string.
 type errResponse interface {
 	pb.Message

@@ -1045,6 +1045,58 @@ func Test_WritesSeedRandom(t *testing.T) {
 	}
 }
 
+// Test_QueryPermissions verifies that only STRONG queries require execute
+// permission in addition to query permission. Rejected queries never reach the Store.
+func Test_QueryPermissions(t *testing.T) {
+	creds := auth.NewCredentialsStore()
+	if err := creds.Load(strings.NewReader(`[
+		{"username":"reader","password":"secret","perms":["query"]},
+		{"username":"writer","password":"secret","perms":["execute"]},
+		{"username":"both","password":"secret","perms":["query","execute"]},
+		{"username":"admin","password":"secret","perms":["all"]}
+	]`)); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, tc := range []struct {
+		user, level string
+		statusExp   int
+	}{
+		{"reader", "none", http.StatusOK},
+		{"reader", "auto", http.StatusOK},
+		{"reader", "weak", http.StatusOK},
+		{"reader", "linearizable", http.StatusOK},
+		{"reader", "strong", http.StatusUnauthorized},
+		{"reader", "STRONG", http.StatusUnauthorized},
+		{"writer", "strong", http.StatusUnauthorized},
+		{"both", "strong", http.StatusOK},
+		{"admin", "strong", http.StatusOK},
+	} {
+		t.Run(tc.user+"/"+tc.level, func(t *testing.T) {
+			var got *command.QueryRequest
+			m := &MockStore{queryFn: func(qr *command.QueryRequest) ([]*command.QueryRows, uint64, error) {
+				got = qr
+				return nil, 0, nil
+			}}
+			s := New("", m, nil, proxy.New(m, nil), creds)
+			r := httptest.NewRequest(http.MethodGet, "/db/query?q=SELECT+1&level="+tc.level, nil)
+			r.SetBasicAuth(tc.user, "secret")
+			w := httptest.NewRecorder()
+			s.ServeHTTP(w, r)
+			if w.Code != tc.statusExp {
+				t.Fatalf("got HTTP %d, want %d", w.Code, tc.statusExp)
+			}
+			if tc.statusExp == http.StatusUnauthorized {
+				if got != nil {
+					t.Fatal("unauthorized query reached the Store")
+				}
+			} else if got == nil || !strings.EqualFold(got.Level.String(), tc.level) {
+				t.Fatalf("expected the Store to receive a %s query, got %v", tc.level, got)
+			}
+		})
+	}
+}
+
 func Test_QueryTimeBehaviorUnchanged(t *testing.T) {
 	const query = "SELECT datetime('now', 'subsec')"
 	for _, level := range []string{"none", "weak", "linearizable", "strong", "auto"} {

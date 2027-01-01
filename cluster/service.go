@@ -389,6 +389,9 @@ func (s *Service) authorized(c *proto.Command) bool {
 	case proto.Command_COMMAND_TYPE_EXECUTE:
 		return s.checkCommandPerm(c, auth.PermExecute)
 	case proto.Command_COMMAND_TYPE_QUERY:
+		if c.GetQueryRequest().GetLevel() == command.ConsistencyLevel_STRONG {
+			return s.checkCommandPermAll(c, auth.PermQuery, auth.PermExecute)
+		}
 		return s.checkCommandPerm(c, auth.PermQuery)
 	case proto.Command_COMMAND_TYPE_REQUEST:
 		return s.checkCommandPermAll(c, auth.PermQuery, auth.PermExecute)
