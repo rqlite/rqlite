@@ -1332,6 +1332,32 @@ func Test_DumpQuotedIdentifiers(t *testing.T) {
 	}
 }
 
+// Test_DumpTextWithNUL verifies that a SQL dump restores TEXT past the
+// first NUL, even when the value also contains literal escape markers.
+func Test_DumpTextWithNUL(t *testing.T) {
+	src, _ := mustCreateOnDiskDatabaseWAL(t)
+	defer src.Close()
+	mustExecute(src, "CREATE TABLE t(v)")
+	mustExecute(src, `INSERT INTO t VALUES
+		('a' || char(0) || 'b''c'),
+		('~0~1~' || char(0,0) || '~0'),
+		(X'610062')`)
+
+	var dump bytes.Buffer
+	if _, err := src.Dump(&dump); err != nil {
+		t.Fatal(err)
+	}
+	dst, _ := mustCreateOnDiskDatabaseWAL(t)
+	defer dst.Close()
+	mustExecute(dst, dump.String())
+
+	const query = `SELECT typeof(v), hex(v) FROM t ORDER BY rowid`
+	want := asJSON(mustQuery(src, query))
+	if got := asJSON(mustQuery(dst, query)); got != want {
+		t.Fatalf("restored rows: %s, want %s\ndump:\n%s", got, want, dump.String())
+	}
+}
+
 // Test_DB_DumpConcurrentWrite verifies that Dump reads schema and data from one
 // database snapshot when a write commits partway through the dump. Both tables
 // initially contain 0. During dumping, one transaction changes both values to 1
