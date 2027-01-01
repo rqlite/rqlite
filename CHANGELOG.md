@@ -1,5 +1,8 @@
 ## v10.11.3 (unreleased)
+When authentication is enabled, clients requesting `level=strong` on `/db/query` now need both `query` and `execute` permissions. Clients with _query_ permissions should switch to `level=linearizable` for the same consistency guarantees.
+
 ### Implementation changes and bug fixes
+- [PR #3253](https://github.com/rqlite/rqlite/pull/3253): Require `execute` permission in addition to `query` for explicit STRONG reads.
 - [PR #3251](https://github.com/rqlite/rqlite/pull/3251): Quarantine a node that fails to apply a committed SQLite statement.
 - [PR #3252](https://github.com/rqlite/rqlite/pull/3252): _Store_ can intercept failure to apply Raft Log Entries.
 - [PR #3249](https://github.com/rqlite/rqlite/pull/3249): Check if local backup file exists before returning CurrentID. Thanks @Pika-Gopher
