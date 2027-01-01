@@ -291,6 +291,7 @@ type Store struct {
 
 	dechunkManager *chunking.DechunkerManager
 	cmdProc        *CommandProcessor
+	applyFatalFn   func(index uint64, err error) // Tests can intercept a fatal apply error instead of exiting.
 
 	// Channels that must be closed for the Store to be considered ready.
 	readyChans *rsync.ReadyChannels
@@ -2547,40 +2548,37 @@ type fsmGenericResponse struct {
 }
 
 // fsmApply applies a Raft log entry to the database.
-func (s *Store) fsmApply(l *raft.Log) (e any) {
+func (s *Store) fsmApply(l *raft.Log) any {
 	startT := time.Now()
-	defer func() {
-		s.fsmIdx.Store(l.Index)
-		s.fsmTarget.Signal(l.Index)
-		s.fsmTerm.Store(l.Term)
-		s.fsmUpdateTime.Store(time.Now())
-		s.appendedAtTime.Store(l.AppendedAt)
-		fsmApplyDuration.Since(startT)
-	}()
 
 	if s.firstLogAppliedT.IsZero() {
 		s.firstLogAppliedT = time.Now()
 		s.logger.Printf("first log applied since node %s started, log at index %d", s.raftID, l.Index)
 	}
 
-	cmd, mutated, r, err := func() (*proto.Command, bool, any, error) {
-		// CDC enabled? Prime collection of events.
-		if s.cdcCollator != nil {
-			s.cdcCollator.Reset()
-			defer func() {
-				if events := s.cdcCollator.Events(); len(events) > 0 {
-					s.cdcOutCh <- &proto.CDCIndexedEventGroup{
-						Index:           l.Index,
-						Events:          events,
-						CommitTimestamp: time.Now().UnixMilli(),
-					}
-				}
-			}()
-		}
-		return s.cmdProc.Process(l.Data, s.db)
-	}()
+	if s.cdcCollator != nil {
+		s.cdcCollator.Reset()
+	}
+	cmd, mutated, r, err := s.cmdProc.Process(l.Data, s.db)
 	if err != nil {
+		if s.applyFatalFn != nil {
+			s.applyFatalFn(l.Index, err)
+			// Execute and Request expect a typed response even on failure.
+			if _, ok := err.(*sql.FatalError); ok {
+				return &fsmExecuteQueryResponse{error: err}
+			}
+			return nil
+		}
 		s.logger.Fatalf("fatal error applying command at index %d - aborting to prevent divergence between nodes: %s", l.Index, err)
+	}
+	if s.cdcCollator != nil {
+		if events := s.cdcCollator.Events(); len(events) > 0 {
+			s.cdcOutCh <- &proto.CDCIndexedEventGroup{
+				Index:           l.Index,
+				Events:          events,
+				CommitTimestamp: time.Now().UnixMilli(),
+			}
+		}
 	}
 
 	if mutated {
@@ -2595,6 +2593,13 @@ func (s *Store) fsmApply(l *raft.Log) (e any) {
 			s.logger.Fatalf("failed to set full snapshot needed: %s", err)
 		}
 	}
+
+	s.fsmIdx.Store(l.Index)
+	s.fsmTarget.Signal(l.Index)
+	s.fsmTerm.Store(l.Term)
+	s.fsmUpdateTime.Store(time.Now())
+	s.appendedAtTime.Store(l.AppendedAt)
+	fsmApplyDuration.Since(startT)
 	return r
 }
 
