@@ -76,10 +76,6 @@ var (
 	// requested freshness.
 	ErrStaleRead = errors.New("stale read")
 
-	// ErrNoopRequired is returned if a Noop log is required to
-	// guarantee linearizability.
-	ErrNoopRequired = errors.New("noop required")
-
 	// ErrOpenTimeout is returned when the Store does not apply its initial
 	// logs within the specified time.
 	ErrOpenTimeout = errors.New("timeout waiting for initial logs application")
@@ -328,7 +324,8 @@ type Store struct {
 	// The Leader that actually appended the log entry is not necessarily the current Leader.
 	appendedAtTime *rsync.AtomicTime
 
-	lastNoopTerm atomic.Uint64
+	linearizableMu sync.Mutex    // Serializes the first no-op of a term.
+	lastNoopTerm   atomic.Uint64 // Term of the last no-op applied by the FSM.
 
 	dbModifiedTime *rsync.AtomicTime // Last time the database file was modified.
 
@@ -389,7 +386,6 @@ type Store struct {
 	numTrailingLogs uint64
 
 	// For whitebox testing
-	numNoopsLinearizability  atomic.Uint64
 	numFullSnapshots         int
 	numIncSnapshotsRetryable atomic.Uint64
 	numIgnoredJoins          int
@@ -487,7 +483,6 @@ func (s *Store) Open() (retErr error) {
 	s.appendedAtTime.Store(time.Time{})
 	s.lastNoopTerm.Store(0)
 	s.dbAppliedIdx.Store(0)
-	s.numNoopsLinearizability.Store(0)
 	s.numNoops.Store(0)
 	s.numSnapshots.Store(0)
 	s.logger.Printf("opening store with node ID %s, listening on %s", s.raftID, s.ly.Addr().String())
@@ -1535,9 +1530,8 @@ func (s *Store) execute(ex *proto.ExecuteRequest) ([]*proto.ExecuteQueryResponse
 }
 
 // Query executes queries that return rows, and do not modify the database.
-// If the request read consistency level is LINEARIZABLE, that level may be
-// upgraded to STRONG if the Store determines that is necessary to guarantee
-// a linearizable read.
+// Linearizable queries run locally on the leader after it confirms that
+// the database reflects all writes committed before the query began.
 func (s *Store) Query(ctx context.Context, qr *proto.QueryRequest) (rows []*proto.QueryRows, level proto.ConsistencyLevel, raftIndex uint64, retErr error) {
 	p := (*PragmaCheckRequest)(qr.Request)
 	if err := p.Check(); err != nil {
@@ -1559,20 +1553,8 @@ func (s *Store) Query(ctx context.Context, qr *proto.QueryRequest) (rows []*prot
 	}
 
 	if level == proto.ConsistencyLevel_LINEARIZABLE {
-		err := s.waitForLinearizableRead(s.raft.CurrentTerm(), qr.LinearizableTimeout)
-		if err != nil {
-			if err == ErrNoopRequired {
-				fut, noopErr := s.Noop("linearizability")
-				if fut.Error() != nil {
-					noopErr = fut.Error()
-				}
-				if noopErr != nil {
-					return nil, 0, 0, noopErr
-				}
-				s.numNoopsLinearizability.Add(1)
-			} else {
-				return nil, 0, 0, err
-			}
+		if err := s.waitForLinearizableRead(qr.LinearizableTimeout); err != nil {
+			return nil, 0, 0, err
 		}
 	}
 
@@ -1670,26 +1652,6 @@ func (s *Store) Request(ctx context.Context, eqr *proto.ExecuteQueryRequest) ([]
 		return nil, 0, 0, err
 	}
 
-	// See the Query() code for a full explanation of this.
-	if level == proto.ConsistencyLevel_LINEARIZABLE {
-		err := s.waitForLinearizableRead(s.raft.CurrentTerm(), eqr.LinearizableTimeout)
-		if err != nil {
-			if err == ErrNoopRequired {
-				fut, noopErr := s.Noop("linearizability")
-				if fut.Error() != nil {
-					noopErr = fut.Error()
-				}
-				if noopErr != nil {
-					return nil, 0, 0, noopErr
-				}
-				s.numNoopsLinearizability.Add(1)
-
-			} else {
-				return nil, 0, 0, err
-			}
-		}
-	}
-
 	if nRW == 0 && level != proto.ConsistencyLevel_STRONG {
 		// It's a little faster just to do a Query of the DB if we know there is no need
 		// for consensus.
@@ -1703,11 +1665,18 @@ func (s *Store) Request(ctx context.Context, eqr *proto.ExecuteQueryRequest) ([]
 			return resp
 		}
 
-		if level == proto.ConsistencyLevel_NONE && s.isStaleRead(eqr.Freshness, eqr.FreshnessStrict) {
-			return nil, 0, 0, ErrStaleRead
-		} else if level == proto.ConsistencyLevel_WEAK {
+		switch level {
+		case proto.ConsistencyLevel_NONE:
+			if s.isStaleRead(eqr.Freshness, eqr.FreshnessStrict) {
+				return nil, 0, 0, ErrStaleRead
+			}
+		case proto.ConsistencyLevel_WEAK:
 			if !isLeader {
 				return nil, 0, 0, ErrNotLeader
+			}
+		case proto.ConsistencyLevel_LINEARIZABLE:
+			if err := s.waitForLinearizableRead(eqr.LinearizableTimeout); err != nil {
+				return nil, 0, 0, err
 			}
 		}
 		qr, err := s.db.QueryWithContext(ctx, eqr.Request, eqr.Timings)
@@ -2389,17 +2358,9 @@ func (s *Store) Promote(ctx context.Context, pn *proto.PromoteNodeRequest) error
 	return nil
 }
 
-// Noop writes a noop command to the Raft log. A noop command simply
-// consumes a slot in the Raft log, but has no other effect on the
-// system.
-func (s *Store) Noop(id string) (retFut raft.ApplyFuture, retErr error) {
-	currTerm := s.raft.CurrentTerm()
-	defer func() {
-		if retFut.Error() == nil {
-			s.lastNoopTerm.Store(currTerm)
-		}
-	}()
-
+// Noop submits a command that occupies a Raft log entry without changing
+// the database. The returned future reports when the command has been applied.
+func (s *Store) Noop(id string) (raft.ApplyFuture, error) {
 	n := &proto.Noop{
 		Id: id,
 	}
@@ -2484,25 +2445,9 @@ func (s *Store) raftConfig() *raft.Config {
 	return config
 }
 
-// waitForLinearizableRead performs the preprocessing needed for a
-// linearizable read, or times out. Once this function returns without
-// error subsequent reads on the Leader will be linearizable.
-func (s *Store) waitForLinearizableRead(currTerm uint64, linearizableTimeoutParam int64) error {
-	// If linearizable consistency is requested, we will need to check the
-	// term when heartbeat processing completes to ensure the Leader didn't
-	// change during the processing of a Linearizable read. We also need to
-	// be sure that this node -- if Leader -- has actually committed a log
-	// in *this* term. Currently the Raft library doesn't help us do this,
-	// so we have to do it ourselves, by checking if at least one Noop
-	// Read has gone through the Raft log in this term. If it hasn't then
-	// we return an error indicating that such a Noop is needed.
-	//
-	// See https://groups.google.com/g/raft-dev/c/4QlyV0aptEQ/m/1JxcmSgRAwAJ
-	// for an extensive discussion of this logic.
-	if currTerm != s.lastNoopTerm.Load() {
-		return ErrNoopRequired
-	}
-
+// waitForLinearizableRead ensures that a local read on the leader will
+// include all writes committed before this call.
+func (s *Store) waitForLinearizableRead(linearizableTimeoutParam int64) error {
 	if s.raft.State() != raft.Leader {
 		return ErrNotLeader
 	}
@@ -2510,8 +2455,20 @@ func (s *Store) waitForLinearizableRead(currTerm uint64, linearizableTimeoutPara
 		return ErrNotReady
 	}
 
-	// Implement the technique from the Raft dissertation, section
-	// 6.4 "Processing read-only queries more efficiently".
+	// A new leader may not know the full commit index until it commits
+	// an entry in its own term. Applying a no-op establishes that index
+	// and confirms leadership for the read that submitted it.
+	// See https://groups.google.com/g/raft-dev/c/4QlyV0aptEQ/m/1JxcmSgRAwAJ
+	currTerm := s.raft.CurrentTerm()
+	if currTerm != s.lastNoopTerm.Load() {
+		applied, err := s.applyLinearizableNoop(currTerm)
+		if err != nil || applied {
+			return err
+		}
+	}
+
+	// Other readers, including those that waited for the no-op, must
+	// confirm leadership after capturing their own commit index (Raft §6.4).
 	readIndex := s.raft.CommitIndex()
 	if err := s.VerifyLeader(); err != nil {
 		return err
@@ -2532,6 +2489,35 @@ func (s *Store) waitForLinearizableRead(currTerm uint64, linearizableTimeoutPara
 	case <-time.After(lt):
 		return fmt.Errorf("index %d: %w", readIndex, ErrWaitForFSMTimeout)
 	}
+}
+
+// applyLinearizableNoop returns true if this caller committed a no-op in
+// the given term. If another caller already did so, the caller still needs
+// to verify leadership for its own read.
+func (s *Store) applyLinearizableNoop(term uint64) (bool, error) {
+	s.linearizableMu.Lock()
+	defer s.linearizableMu.Unlock()
+
+	if term == s.lastNoopTerm.Load() {
+		return false, nil
+	}
+	if s.raft.CurrentTerm() != term {
+		return false, ErrStaleRead
+	}
+	fut, err := s.Noop("linearizability")
+	if err != nil {
+		return false, err
+	}
+	if err := fut.Error(); err != nil {
+		if err == raft.ErrNotLeader || err == raft.ErrLeadershipLost {
+			return false, ErrNotLeader
+		}
+		return false, err
+	}
+	if s.raft.CurrentTerm() != term {
+		return false, ErrStaleRead
+	}
+	return true, nil
 }
 
 func (s *Store) isStaleRead(freshness int64, strict bool) bool {
@@ -2607,6 +2593,7 @@ func (s *Store) fsmApply(l *raft.Log) any {
 	}
 	switch cmd.Type {
 	case proto.Command_COMMAND_TYPE_NOOP:
+		s.lastNoopTerm.Store(l.Term)
 		s.numNoops.Add(1)
 	case proto.Command_COMMAND_TYPE_LOAD:
 		// Swapping in a new database invalidates any existing snapshot.

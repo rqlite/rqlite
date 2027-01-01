@@ -734,6 +734,11 @@ func Test_StoreReady(t *testing.T) {
 	if s.Ready() {
 		t.Fatalf("store marked as ready even though registered channel is open")
 	}
+	qr := queryRequestFromString("SELECT 1", false, false, false)
+	qr.Level = proto.ConsistencyLevel_LINEARIZABLE
+	if _, _, _, err := s.Query(t.Context(), qr); !errors.Is(err, ErrNotReady) {
+		t.Fatalf("expected ErrNotReady for the first linearizable query, got %v", err)
+	}
 	close(ch1)
 	testPoll(t, s.Ready, 100*time.Millisecond, 2*time.Second)
 
@@ -915,8 +920,8 @@ func Test_SingleNodeRequest_WriteIgnoresDBTimeout(t *testing.T) {
 	}
 }
 
-// Test_SingleNodeExecuteQuery_Linearizable tests that a Store correctly responds to a
-// simple Query request with Linearizable consistency level.
+// Test_SingleNodeExecuteQuery_Linearizable verifies that successive
+// linearizable queries in the same term need only one no-op.
 func Test_SingleNodeExecuteQuery_Linearizable(t *testing.T) {
 	s, ln := mustNewStore(t)
 	defer ln.Close()
@@ -941,7 +946,6 @@ func Test_SingleNodeExecuteQuery_Linearizable(t *testing.T) {
 		t.Fatalf("failed to execute on single node: %s", err.Error())
 	}
 
-	// Perform the first linearizable query, which should result in a Noop.
 	qr := queryRequestFromString("SELECT * FROM foo", false, false, false)
 	qr.Level = proto.ConsistencyLevel_LINEARIZABLE
 	r, _, _, err := s.Query(context.Background(), qr)
@@ -954,11 +958,10 @@ func Test_SingleNodeExecuteQuery_Linearizable(t *testing.T) {
 	if exp, got := `[[1,"fiona"]]`, asJSON(r[0].Values); exp != got {
 		t.Fatalf("unexpected results for query\nexp: %s\ngot: %s", exp, got)
 	}
-	if s.numNoopsLinearizability.Load() != 1 {
-		t.Fatalf("expected 1 linearizable Noop, got %d", s.numNoopsLinearizability.Load())
+	if got := s.numNoops.Load(); got != 1 {
+		t.Fatalf("expected one applied no-op, got %d", got)
 	}
 
-	// Perform the second linearizable query, which should not result in a Noop.
 	r, _, _, err = s.Query(context.Background(), qr)
 	if err != nil {
 		t.Fatalf("failed to perform linearizable query on single node: %s", err.Error())
@@ -969,8 +972,8 @@ func Test_SingleNodeExecuteQuery_Linearizable(t *testing.T) {
 	if exp, got := `[[1,"fiona"]]`, asJSON(r[0].Values); exp != got {
 		t.Fatalf("unexpected results for query\nexp: %s\ngot: %s", exp, got)
 	}
-	if s.numNoopsLinearizability.Load() != 1 {
-		t.Fatalf("expected 1 linearizable Noop, got %d", s.numNoopsLinearizability.Load())
+	if got := s.numNoops.Load(); got != 1 {
+		t.Fatalf("expected one applied no-op, got %d", got)
 	}
 }
 
@@ -1255,8 +1258,8 @@ func Test_SingleNodeErrorCodes(t *testing.T) {
 	}
 }
 
-// Test_SingleNodeRequest_Linearizable tests that a Store correctly responds to a
-// simple Request with Linearizable consistency level.
+// Test_SingleNodeRequest_Linearizable verifies that successive
+// linearizable read-only requests in the same term need only one no-op.
 func Test_SingleNodeRequest_Linearizable(t *testing.T) {
 	s, ln := mustNewStore(t)
 	defer ln.Close()
@@ -1273,20 +1276,26 @@ func Test_SingleNodeRequest_Linearizable(t *testing.T) {
 		t.Fatalf("Error waiting for leader: %s", err)
 	}
 
-	er := executeRequestFromStrings([]string{
+	// A request containing writes already goes through Raft.
+	write := executeQueryRequestFromStrings([]string{
 		`CREATE TABLE foo (id INTEGER NOT NULL PRIMARY KEY, name TEXT)`,
 		`INSERT INTO foo(id, name) VALUES(1, "fiona")`,
-	}, false, false)
-	_, _, err = s.Execute(context.Background(), er)
-	if err != nil {
-		t.Fatalf("failed to execute on single node: %s", err.Error())
+		`SELECT * FROM foo`,
+	}, proto.ConsistencyLevel_LINEARIZABLE, false, false, false)
+	if _, _, idx, err := s.Request(t.Context(), write); err != nil || idx == 0 {
+		t.Fatalf("expected a committed mixed request, got index %d, error %v", idx, err)
+	}
+	if got := s.numNoops.Load(); got != 0 {
+		t.Fatalf("mixed request applied %d unnecessary no-ops", got)
 	}
 
-	// Perform the first linearizable request, which should result in a Noop.
 	eqr := executeQueryRequestFromString("SELECT * FROM foo", proto.ConsistencyLevel_LINEARIZABLE, false, false, false)
-	r, _, _, err := s.Request(context.Background(), eqr)
+	r, _, idx, err := s.Request(context.Background(), eqr)
 	if err != nil {
 		t.Fatalf("failed to perform linearizable request on single node: %s", err.Error())
+	}
+	if idx != 0 {
+		t.Fatalf("read-only request went through Raft at index %d", idx)
 	}
 	if r[0].GetQ() == nil {
 		t.Fatalf("expected query result, got %v", r[0])
@@ -1297,11 +1306,10 @@ func Test_SingleNodeRequest_Linearizable(t *testing.T) {
 	if exp, got := `[[1,"fiona"]]`, asJSON(r[0].GetQ().Values); exp != got {
 		t.Fatalf("unexpected results for request\nexp: %s\ngot: %s", exp, got)
 	}
-	if s.numNoopsLinearizability.Load() != 1 {
-		t.Fatalf("expected 1 linearizable upgrade, got %d", s.numNoopsLinearizability.Load())
+	if got := s.numNoops.Load(); got != 1 {
+		t.Fatalf("expected one applied no-op, got %d", got)
 	}
 
-	// Perform the second linearizable request, which should not result in a Noop.
 	r, _, _, err = s.Request(context.Background(), eqr)
 	if err != nil {
 		t.Fatalf("failed to perform linearizable request on single node: %s", err.Error())
@@ -1315,8 +1323,8 @@ func Test_SingleNodeRequest_Linearizable(t *testing.T) {
 	if exp, got := `[[1,"fiona"]]`, asJSON(r[0].GetQ().Values); exp != got {
 		t.Fatalf("unexpected results for request\nexp: %s\ngot: %s", exp, got)
 	}
-	if s.numNoopsLinearizability.Load() != 1 {
-		t.Fatalf("expected 1 linearizable upgrade, got %d", s.numNoopsLinearizability.Load())
+	if got := s.numNoops.Load(); got != 1 {
+		t.Fatalf("expected one applied no-op, got %d", got)
 	}
 }
 
@@ -1415,6 +1423,8 @@ func Test_SingleNodeExecuteQueryQualify(t *testing.T) {
 	}
 }
 
+// Test_SingleNode_TimeReadRouting verifies that only strong requests
+// use the pinned time when reading through the write connection.
 func Test_SingleNode_TimeReadRouting(t *testing.T) {
 	s, ln := mustNewStore(t)
 	defer ln.Close()
@@ -1429,13 +1439,6 @@ func Test_SingleNode_TimeReadRouting(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctx := context.Background()
-	// Establish a strong read in this term so linearizable requests do not
-	// need their initial upgrade to strong consistency.
-	prime := queryRequestFromString("SELECT 1", false, false, false)
-	prime.Level = proto.ConsistencyLevel_STRONG
-	if _, _, _, err := s.Query(ctx, prime); err != nil {
-		t.Fatal(err)
-	}
 
 	for _, level := range []proto.ConsistencyLevel{
 		proto.ConsistencyLevel_NONE, proto.ConsistencyLevel_WEAK,
@@ -3070,6 +3073,8 @@ func Test_SingleNodePromote(t *testing.T) {
 	}
 }
 
+// Test_SingleNodeNoop verifies that an applied no-op satisfies the
+// current term's requirement for subsequent linearizable reads.
 func Test_SingleNodeNoop(t *testing.T) {
 	s, ln := mustNewStore(t)
 	defer ln.Close()
@@ -3084,6 +3089,11 @@ func Test_SingleNodeNoop(t *testing.T) {
 		t.Fatalf("Error waiting for leader: %s", err)
 	}
 
+	// An invalid UTF-8 ID cannot be encoded as a protobuf string.
+	if f, err := s.Noop("\xff"); err == nil || f != nil {
+		t.Fatalf("expected an encoding error and no future, got %v, %v", err, f)
+	}
+
 	af, err := s.Noop("1")
 	if err != nil {
 		t.Fatalf("failed to write noop command: %s", err.Error())
@@ -3091,8 +3101,13 @@ func Test_SingleNodeNoop(t *testing.T) {
 	if af.Error() != nil {
 		t.Fatalf("expected nil apply future error")
 	}
-	if s.numNoops.Load() != 1 {
-		t.Fatalf("noop count is wrong, got: %d", s.numNoops.Load())
+	qr := queryRequestFromString("SELECT 1", false, false, false)
+	qr.Level = proto.ConsistencyLevel_LINEARIZABLE
+	if _, _, _, err := s.Query(t.Context(), qr); err != nil {
+		t.Fatal(err)
+	}
+	if got := s.numNoops.Load(); got != 1 {
+		t.Fatalf("expected the query to reuse the existing no-op, got %d no-ops", got)
 	}
 }
 
@@ -3508,14 +3523,6 @@ func Test_StoreQueryRaftIndex(t *testing.T) {
 		t.Fatalf("expected non-zero Raft index for write request, got %d", writeIndex)
 	}
 
-	// First do a STRONG query to set the strongReadTerm for the current term
-	strongReq := queryRequestFromString("SELECT * FROM foo", false, false, false)
-	strongReq.Level = proto.ConsistencyLevel_STRONG
-	_, _, _, err = s.Query(context.Background(), strongReq)
-	if err != nil {
-		t.Fatalf("failed to execute initial STRONG query: %s", err.Error())
-	}
-
 	// Test that NONE, WEAK, and LINEARIZABLE consistency levels return index 0
 	levels := []struct {
 		level proto.ConsistencyLevel
@@ -3576,14 +3583,6 @@ func Test_StoreQueryReturnedLevel(t *testing.T) {
 		t.Fatalf("failed to create table: %s", err.Error())
 	}
 
-	// Execute initial STRONG query to set strongReadTerm
-	strongReq := queryRequestFromString("SELECT * FROM foo", false, false, false)
-	strongReq.Level = proto.ConsistencyLevel_STRONG
-	_, _, _, err = s.Query(context.Background(), strongReq)
-	if err != nil {
-		t.Fatalf("failed to execute initial STRONG query: %s", err.Error())
-	}
-
 	// Test NONE level
 	req := queryRequestFromString("SELECT * FROM foo", false, false, false)
 	req.Level = proto.ConsistencyLevel_NONE
@@ -3617,7 +3616,7 @@ func Test_StoreQueryReturnedLevel(t *testing.T) {
 		t.Fatalf("expected STRONG consistency level, got %s", level)
 	}
 
-	// Test LINEARIZABLE level (should stay LINEARIZABLE if no strong read needed)
+	// The first linearizable query retains its level even when it needs a no-op.
 	req = queryRequestFromString("SELECT * FROM foo", false, false, false)
 	req.Level = proto.ConsistencyLevel_LINEARIZABLE
 	_, level, _, err = s.Query(context.Background(), req)
