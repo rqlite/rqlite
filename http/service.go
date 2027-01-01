@@ -1576,7 +1576,8 @@ func (s *Service) handleQuery(w http.ResponseWriter, r *http.Request, qp QueryPa
 	level := qp.Level()
 	perms := []string{auth.PermQuery}
 	if level == proto.ConsistencyLevel_STRONG {
-		// Each explicit STRONG read adds an entry to the Raft log.
+		// STRONG reads require Execute permission because it involves writes
+		// to the Raft log.
 		perms = append(perms, auth.PermExecute)
 	}
 	if !s.CheckRequestPermAll(r, perms...) {
