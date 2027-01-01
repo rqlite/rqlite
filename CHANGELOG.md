@@ -1,5 +1,6 @@
 ## v10.11.3 (unreleased)
 ### Implementation changes and bug fixes
+- [PR #3252](https://github.com/rqlite/rqlite/pull/3252): _Store_ can intercept failure to apply Raft Log Entries.
 - [PR #3249](https://github.com/rqlite/rqlite/pull/3249): Check if local backup file exists before returning CurrentID. Thanks @Pika-Gopher
 - [PR #3207](https://github.com/rqlite/rqlite/pull/3207): Preserve integer nanoseconds on 32-bit architectures when working auto/types. Thanks @dhwanit6
 - [PR #3046](https://github.com/rqlite/rqlite/pull/3046): Add `db` unit tests for the multi-statement patterns described in the documentation.
