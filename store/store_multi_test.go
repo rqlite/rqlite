@@ -2787,7 +2787,7 @@ func Test_MultiNodeExecuteQuery_Linearizable_AllUp(t *testing.T) {
 			// if this node is not the leader, it will return an error
 			if !s.IsLeader() {
 				// follower nodes should return ErrNotLeader
-				if !strings.Contains(err.Error(), "not leader") {
+				if !strings.Contains(err.Error(), "not the leader") {
 					t.Fatalf("unexpected error on follower node %s: %s", s.ID(), err.Error())
 				}
 				continue
@@ -2875,7 +2875,7 @@ func Test_MultiNodeExecuteQuery_Linearizable_Quorum(t *testing.T) {
 			// if this node is not the leader, it will return an error
 			if !s.IsLeader() {
 				// follower nodes should return ErrNotLeader
-				if !strings.Contains(err.Error(), "not leader") {
+				if !strings.Contains(err.Error(), "not the leader") {
 					t.Fatalf("unexpected error on follower node %s: %s", s.ID(), err.Error())
 				}
 				continue
@@ -3043,8 +3043,8 @@ func Test_MultiNodeExecuteQuery_Linearizable_Concurrent(t *testing.T) {
 		}()
 	}
 	wg.Wait()
-	if s0.numLRUpgraded.Load() <= 0 {
-		t.Fatalf("expected at least one linearizable query to be upgraded")
+	if s0.numNoopsLinearizability.Load() <= 0 {
+		t.Fatalf("expected at least one linearizable query to result in a Noop")
 	}
 }
 
