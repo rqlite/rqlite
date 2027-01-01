@@ -1,5 +1,5 @@
 ## v10.11.3 (unreleased)
-When authentication is enabled, clients requesting `level=strong` on `/db/query` now need both `query` and `execute` permissions. Each STRONG read adds an entry to the Raft log and runs on every node. Read-only clients should switch to `level=linearizable` for the same consistency guarantee.
+When authentication is enabled, clients requesting `level=strong` on `/db/query` now need both `query` and `execute` permissions. Clients with _query_ permissions should switch to `level=linearizable` for the same consistency guarantees.
 
 ### Implementation changes and bug fixes
 - [PR #3253](https://github.com/rqlite/rqlite/pull/3253): Require `execute` permission in addition to `query` for explicit STRONG reads.
