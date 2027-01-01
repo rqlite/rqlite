@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bufio"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -57,8 +58,8 @@ func Test_Peers(t *testing.T) {
 		name, input string
 		want        []raft.Server
 	}{
-		{"single", "2\n\n", []raft.Server{{ID: "two", Address: "two:4002", Suffrage: raft.Voter}}},
-		{"multiple", "1,2\n[::1]:4002\nnon-voter\n\nvoter\n", []raft.Server{
+		{"single", "1\n2\n\n", []raft.Server{{ID: "two", Address: "two:4002", Suffrage: raft.Voter}}},
+		{"multiple", "3\n1\n[::1]:4002\nn\n\ny\n", []raft.Server{
 			{ID: "one", Address: "[::1]:4002", Suffrage: raft.Nonvoter},
 			{ID: "two", Address: "two:4002", Suffrage: raft.Voter},
 		}},
@@ -75,7 +76,7 @@ func Test_Peers(t *testing.T) {
 				t.Fatalf("got %+v, %v, want %+v", config, err, tc.want)
 			}
 			before := mustRead(t, path)
-			if err := run("peers", dir, strings.NewReader("1\n\nwrite peers.json\n"), io.Discard); err == nil || !bytes.Equal(before, mustRead(t, path)) {
+			if err := run("peers", dir, strings.NewReader("1\n1\n\nwrite peers.json\n"), io.Discard); err == nil || !bytes.Equal(before, mustRead(t, path)) {
 				t.Fatal("existing peers file must be preserved")
 			}
 		})
@@ -87,14 +88,14 @@ func Test_Peers(t *testing.T) {
 func Test_PeersInvalid(t *testing.T) {
 	dir := mustCreateNode(t)
 	for name, input := range map[string]string{
-		"cancel": "1\n\nno\n",
-
-		"unknown member":    "3\n",
-		"no voters":         "1,2\n\nnon-voter\n\n\n",
-		"duplicate address": "1,2\n\n\none:4002\n\n",
-		"duplicate ID":      "1,1\n\n\nother:4002\n\n",
-		"bad port":          "1\nhost:66666\n",
-		"wildcard":          "1\n0.0.0.0:4002\n",
+		"cancel":            "4\n",
+		"unknown member":    "1\n3\n",
+		"no voters":         "3\n1\n\nn\n\nn\n",
+		"duplicate address": "3\n1\n\n\none:4002\n",
+		"duplicate member":  "2\n1\n1,1\n",
+		"missing local":     "2\n1\n2\n",
+		"bad port":          "1\n1\nhost:66666\n",
+		"wildcard":          "1\n1\n0.0.0.0:4002\n",
 	} {
 		t.Run(name, func(t *testing.T) {
 			if err := run("peers", dir, strings.NewReader(input+"write peers.json\n"), io.Discard); err == nil {
@@ -135,10 +136,10 @@ func Test_Remediate(t *testing.T) {
 	before := mustRead(t, filepath.Join(dir, "raft.db"))
 	marker := mustRead(t, filepath.Join(dir, quarantinePath))
 	var out bytes.Buffer
-	if err := run("remediate", dir, strings.NewReader("truncate 3-4\n"), &out); err != nil {
+	if err := run("remediate", dir, strings.NewReader("2\ntruncate 3-4\n"), &out); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"transaction: true", "INSERT INTO foo", "named", "secret", "DELETE FROM foo", "3 through 4", "Backup:"} {
+	for _, want := range []string{"Transaction", "Yes", "INSERT INTO foo", "named", "secret", "DELETE FROM foo", "3 through 4", "Backup complete:"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("missing %q in %s", want, out.String())
 		}
@@ -177,16 +178,16 @@ func Test_RemediateRefusesUnsafeRepair(t *testing.T) {
 	for _, tc := range []struct {
 		name, answer, errExp string
 	}{
-		{"missing", "truncate 3-4\n", "reading quarantine"},
-		{"partial", "truncate 3-4\n", "invalid quarantine"},
-		{"version", "truncate 3-4\n", "unsupported"},
-		{"fingerprint", "truncate 3-4\n", "fingerprint"},
-		{"term", "truncate 3-4\n", "term"},
-		{"peers", "truncate 3-4\n", "peers.json"},
+		{"missing", "2\ntruncate 3-4\n", "reading quarantine"},
+		{"partial", "2\ntruncate 3-4\n", "invalid quarantine"},
+		{"version", "2\ntruncate 3-4\n", "unsupported"},
+		{"fingerprint", "2\ntruncate 3-4\n", "fingerprint"},
+		{"term", "2\ntruncate 3-4\n", "term"},
+		{"peers", "2\ntruncate 3-4\n", "peers.json"},
 		{"cancel", "\n", "cancelled"},
-		{"wrong range", "truncate 3-3\n", "cancelled"},
-		{"EOF", "truncate 3-4", "cancelled"},
-		{"backup", "truncate 3-4\n", "backup failed"},
+		{"wrong range", "2\ntruncate 3-3\n", "cancelled"},
+		{"EOF", "2\ntruncate 3-4", "cancelled"},
+		{"backup", "2\ntruncate 3-4\n", "backup failed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := mustCreateNode(t)
@@ -312,7 +313,7 @@ func Test_RemediateRestart(t *testing.T) {
 	}
 	q.Raft.LastSuccessfulApply = index - 1
 	mustWriteMarker(t, dir, q)
-	if err := run("remediate", dir, strings.NewReader(fmt.Sprintf("truncate %d-%d\n", index, index)), io.Discard); err != nil {
+	if err := run("remediate", dir, strings.NewReader(fmt.Sprintf("2\ntruncate %d-%d\n", index, index)), io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	s = mustOpenStore(t, dir)
@@ -327,6 +328,11 @@ func Test_RemediateRestart(t *testing.T) {
 		t.Fatalf("unexpected data after restart: %v, %v", rows, err)
 	}
 	mustExecute(t, s, "INSERT INTO foo VALUES(2)")
+}
+
+func run(command, dir string, in io.Reader, out io.Writer) error {
+	c := console{in: bufio.NewReader(in), out: out}
+	return c.run(command, dir)
 }
 
 func mustOpenStore(t *testing.T, dir string) *store.Store {

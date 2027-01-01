@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -26,31 +27,44 @@ const (
 var errCancelled = errors.New("cancelled, no changes made")
 
 func main() {
+	var backupDir string
+	flag.StringVar(&backupDir, "backup-dir", "", "Existing directory for remediation backups (default: parent of the data directory)")
 	flag.Usage = func() {
 		fmt.Fprint(flag.CommandLine.Output(), `Usage: rqrecover [flags] <command> <data-directory>
 
 Run only while rqlited is stopped.
 
 Commands:
+  inspect     Show storage, snapshots, Raft membership and quarantine, read-only.
   peers       Create raft/peers.json after permanent loss of quorum.
-  remediate   Inspect quarantined SQL and optionally back up the data directory
-              and truncate the local Raft log from the failed entry onward.
+  remediate   Inspect quarantined SQL, retry on restart or back up and truncate.
+
+Flags:
 `)
+		flag.PrintDefaults()
 	}
 	flag.Parse()
-	if flag.NArg() != 2 || (flag.Arg(0) != "peers" && flag.Arg(0) != "remediate") {
+	if flag.NArg() != 2 || (flag.Arg(0) != "inspect" && flag.Arg(0) != "peers" && flag.Arg(0) != "remediate") {
 		flag.Usage()
 		os.Exit(2)
 	}
-	if err := run(flag.Arg(0), flag.Arg(1), os.Stdin, os.Stdout); err != nil {
+	if backupDir != "" && flag.Arg(0) != "remediate" {
+		fmt.Fprintln(os.Stderr, "-backup-dir applies only to remediate")
+		os.Exit(2)
+	}
+	c := &console{in: bufio.NewReader(os.Stdin), out: os.Stdout, backupDir: backupDir}
+	if err := c.run(flag.Arg(0), flag.Arg(1)); err == errCancelled {
+		fmt.Fprintln(os.Stdout, "Operation cancelled. No changes were made.")
+	} else if err != nil {
 		fmt.Fprintln(os.Stderr, "rqrecover:", err)
 		os.Exit(1)
 	}
 }
 
 type console struct {
-	in  *bufio.Reader
-	out io.Writer
+	in        *bufio.Reader
+	out       io.Writer
+	backupDir string
 }
 
 func (c *console) ask(prompt string, args ...any) (string, error) {
@@ -58,7 +72,7 @@ func (c *console) ask(prompt string, args ...any) (string, error) {
 		return "", err
 	}
 	line, err := c.in.ReadString('\n')
-	if err == io.EOF {
+	if err == io.EOF || strings.EqualFold(strings.TrimSpace(line), "q") {
 		return "", errCancelled
 	}
 	return strings.TrimSpace(line), err
@@ -75,7 +89,24 @@ func (c *console) confirm(action string) error {
 	return nil
 }
 
-func run(command, dir string, in io.Reader, out io.Writer) error {
+func (c *console) choice(prompt string, count int) (int, error) {
+	for {
+		answer, err := c.ask("%s [Enter to cancel]: ", prompt)
+		if err != nil {
+			return 0, err
+		}
+		if answer == "" {
+			return 0, errCancelled
+		}
+		n, err := strconv.Atoi(answer)
+		if err == nil && n >= 1 && n <= count {
+			return n, nil
+		}
+		fmt.Fprintf(c.out, "Enter a number from 1 to %d, or q to quit.\n", count)
+	}
+}
+
+func (c *console) run(command, dir string) error {
 	if dir == "" {
 		return errors.New("missing data directory")
 	}
@@ -87,7 +118,6 @@ func run(command, dir string, in io.Reader, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	c := &console{bufio.NewReader(in), out}
 	logs, err := openLog(dir, true)
 	if err != nil {
 		return err
@@ -95,8 +125,10 @@ func run(command, dir string, in io.Reader, out io.Writer) error {
 	var plan *repair
 	n, err := inspect(dir, logs)
 	if err == nil {
-		fmt.Fprintf(out, "Data directory: %s\nLatest snapshot index: %d\nRaft log indexes: %d to %d\n", dir, n.snapshot, n.first, n.last)
+		c.showNode(n)
 		switch command {
+		case "inspect":
+			err = c.report(n, logs)
 		case "peers":
 			err = c.peers(n, logs)
 		case "remediate":
@@ -111,7 +143,7 @@ func run(command, dir string, in io.Reader, out io.Writer) error {
 	if err != nil || plan == nil {
 		return err
 	}
-	return plan.apply(out)
+	return plan.apply(c.out)
 }
 
 func openLog(dir string, readOnly bool) (*raftboltdb.BoltStore, error) {
@@ -144,6 +176,7 @@ type node struct {
 	dir                   string
 	first, last, snapshot uint64
 	config                raft.Configuration
+	snapshots             snapshot.SnapshotSet
 }
 
 // inspect reads snapshot metadata without opening a snapshot store, which
@@ -176,6 +209,7 @@ func inspect(dir string, logs raft.LogStore) (info *node, err error) {
 		if err := set.ValidateIncrementalChain(); err != nil {
 			return nil, err
 		}
+		n.snapshots = set
 		latest := set.RaftMetas()[set.Len()-1]
 		n.snapshot, n.config = latest.Index, latest.Configuration
 	}

@@ -2,100 +2,125 @@ package main
 
 import (
 	"bytes"
-	"encoding/json"
+	"crypto/rand"
 	"errors"
 	"fmt"
-	"io"
-	"io/fs"
 	"os"
 	"path/filepath"
 
 	"github.com/hashicorp/raft"
-	"github.com/rqlite/rqlite/v10/command"
-	"github.com/rqlite/rqlite/v10/command/proto"
 	"github.com/rqlite/rqlite/v10/internal/fsutil"
 	"github.com/rqlite/rqlite/v10/store"
-	"google.golang.org/protobuf/encoding/protojson"
 )
 
-type repair struct {
-	node    *node
-	marker  []byte
-	failure store.QuarantineRaft
-	backup  string
-}
-
 func (c *console) remediate(n *node, logs raft.LogStore) (*repair, error) {
-	data, err := os.ReadFile(filepath.Join(n.dir, quarantinePath))
-	if err != nil {
-		return nil, fmt.Errorf("reading quarantine marker: %w", err)
-	}
-	var q store.Quarantine
-	if err := json.Unmarshal(data, &q); err != nil {
-		return nil, fmt.Errorf("invalid quarantine marker: %w", err)
-	}
-	r := q.Raft
-	if q.Version != 1 || q.NodeID == "" || r.FailedIndex == 0 || r.FailedTerm == 0 || r.LastSuccessfulApply >= r.FailedIndex || r.EntryFingerprint == "" {
-		return nil, errors.New("unsupported or incomplete quarantine marker")
-	}
-	fmt.Fprintf(c.out, "\nNode %q quarantined at %s (rqlite %s, SQLite %s)\nError: %q\n",
-		q.NodeID, q.Time, q.RqliteVersion, q.SQLiteVersion, q.Error)
-	if se := q.SQLiteError; se != nil {
-		fmt.Fprintf(c.out, "SQLite code %d, extended code %d, system errno %d\n", se.Code, se.ExtendedCode, se.SystemErrno)
-	}
-	fmt.Fprintf(c.out, "Failed index: %d, term: %d\nLast successful apply: %d\n", r.FailedIndex, r.FailedTerm, r.LastSuccessfulApply)
-	if r.CommitIndex != 0 {
-		fmt.Fprintf(c.out, "Observed commit index: %d\n", r.CommitIndex)
-	}
-	if r.LastLogIndex != 0 {
-		fmt.Fprintf(c.out, "Last log index at failure: %d\n", r.LastLogIndex)
-	}
-	plan := &repair{node: n, marker: data, failure: r}
-	entry, err := plan.verify(logs)
+	q, data, err := readIncident(n.dir)
 	if err != nil {
 		return nil, err
 	}
-	if err := showSQL(c.out, entry.Data); err != nil {
-		return nil, fmt.Errorf("cannot remediate entry %d: %w", r.FailedIndex, err)
-	}
-	fmt.Fprintln(c.out, `
-If the cluster still has quorum, consider replacing this node. If the cause
-can be fixed, retrying the original history avoids losing committed writes.
-
-Last resort: stop all members and disable automatic restarts. This will
-back up this data directory beside the original, then truncate the local
-Raft log in place and clear quarantine. Other members can replicate the
-failed command back to this node. No new membership will be configured.`)
-	fmt.Fprintf(c.out, "Discard entries %d through %d inclusive, including the entire failed batch and possibly later committed writes.\n", r.FailedIndex, n.last)
-	if err := c.confirm(fmt.Sprintf("truncate %d-%d", r.FailedIndex, n.last)); err != nil {
-		return nil, err
-	}
-	plan.backup, err = backupDir(n.dir)
-	if err != nil {
-		return nil, fmt.Errorf("backup failed, log unchanged: %w", err)
-	}
-	fmt.Fprintf(c.out, "Backup: %s\n", plan.backup)
-	return plan, nil
-}
-
-// verify checks that the quarantined command is still present and that
-// replay can reach it from the latest snapshot without a gap.
-func (p *repair) verify(logs raft.LogStore) (*raft.Log, error) {
-	n, r := p.node, p.failure
+	c.showQuarantine(q)
 	if err := requireAbsent(filepath.Join(n.dir, peersPath)); err != nil {
 		return nil, err
 	}
-	if r.FailedIndex <= n.snapshot || r.FailedIndex > n.last || n.first > n.snapshot+1 {
-		return nil, errors.New("failed entry is outside the replayable log or already covered by a snapshot")
+	r := q.Raft
+	p := &repair{node: n, marker: data, failure: r}
+	if q.Pending != nil {
+		p.target = *q.Pending
+		p.resume = true
+		if err := p.checkBackup(logs); err != nil {
+			return nil, fmt.Errorf("cannot resume safely: %w. Keep the node stopped. Verify the backup at %s before restoring it into an empty directory", err, p.target.Backup)
+		}
+		c.loss(r, p.target.Last)
+		if n.last < r.FailedIndex {
+			fmt.Fprintln(c.out, "Deletion already completed. The retained log matches the backup.\nFinish by clearing quarantine without deleting any more entries.")
+		} else {
+			fmt.Fprintln(c.out, "Deletion has not occurred. Resume using the existing verified backup.")
+		}
+		if err := c.confirm(fmt.Sprintf("resume %d-%d", r.FailedIndex, p.target.Last)); err != nil {
+			return nil, err
+		}
+		return p, nil
 	}
-	for i := n.snapshot + 1; i < r.FailedIndex; i++ {
-		var l raft.Log
-		if err := logs.GetLog(i, &l); err != nil {
-			return nil, fmt.Errorf("reading log index %d: %w", i, err)
+	// A retry must also have every entry needed to rebuild the prefix.
+	for i := n.snapshot + 1; i != 0 && i < r.FailedIndex && i <= n.last; i++ {
+		var entry raft.Log
+		if err := logs.GetLog(i, &entry); err != nil {
+			return nil, fmt.Errorf("reading retained index %d: %w", i, err)
 		}
-		if l.Index != i {
-			return nil, fmt.Errorf("unexpected index %d at log index %d", l.Index, i)
+		if entry.Index != i {
+			return nil, fmt.Errorf("unexpected index %d at retained index %d", entry.Index, i)
 		}
+	}
+	entry, err := failedEntry(n, logs, r)
+	if err != nil {
+		return nil, err
+	}
+	kind, req, err := decodeEntry(entry)
+	if err != nil {
+		return nil, err
+	}
+	if req == nil || kind == "Query" {
+		return nil, fmt.Errorf("cannot remediate entry %d: expected a SQL write command, got %s", r.FailedIndex, kind)
+	}
+	c.heading("FAILED COMMAND")
+	fmt.Fprintln(c.out, "SQL and parameter values may contain sensitive information. Enter q to quit.")
+	c.showSQL(kind, req, false)
+
+	if servers, err := n.members(logs); err != nil || len(servers) > 1 {
+		c.heading("WARNING: POSSIBLE MULTI-NODE CLUSTER")
+		fmt.Fprintln(c.out, "This tool changes only this node. Other members can replicate the failed\ncommand back to it. If a healthy quorum remains, consider replacing this\nnode. Before truncating, stop all members and disable automatic restarts.")
+	}
+
+	for {
+		c.heading("ACTIONS")
+		fmt.Fprintln(c.out, `  1. Retry unchanged history on the next restart after fixing the cause
+  2. Review a proposed truncation (last resort)
+  3. List affected entries
+  4. Show all affected SQL and parameters
+  5. Cancel`)
+		action, err := c.choice("Action", 5)
+		if err != nil {
+			return nil, err
+		}
+		switch action {
+		case 1:
+			return nil, c.retry(n, data, r.FailedIndex)
+		case 2:
+			if err := c.listEntries(logs, r, n.last, false); err != nil {
+				return nil, err
+			}
+			c.loss(r, n.last)
+			dest, err := c.prepareBackup(n.dir)
+			if err != nil {
+				return nil, fmt.Errorf("backup failed, log unchanged: %w", err)
+			}
+			if err := c.confirm(fmt.Sprintf("truncate %d-%d", r.FailedIndex, n.last)); err != nil {
+				return nil, err
+			}
+			p.target = truncation{Backup: dest, Last: n.last}
+			fmt.Fprintln(c.out, "Copying data directory...")
+			if err := p.copyBackup(); err != nil {
+				return nil, fmt.Errorf("backup failed, log unchanged: %w", err)
+			}
+			fmt.Fprintf(c.out, "Backup complete: %s\n", dest)
+			if err := p.checkBackup(logs); err != nil {
+				return nil, fmt.Errorf("backup verification failed, log unchanged: %w", err)
+			}
+			return p, nil
+		case 3, 4:
+			if err := c.listEntries(logs, r, n.last, action == 4); err != nil {
+				return nil, err
+			}
+		case 5:
+			return nil, errCancelled
+		}
+	}
+}
+
+// failedEntry verifies that the marker identifies a command after the latest snapshot.
+func failedEntry(n *node, logs raft.LogStore, r store.QuarantineRaft) (*raft.Log, error) {
+	if r.FailedIndex <= n.snapshot || r.FailedIndex > n.last || n.first == 0 || n.first > n.snapshot+1 {
+		return nil, errors.New("failed entry is outside the replayable log or already covered by a snapshot")
 	}
 	var entry raft.Log
 	if err := logs.GetLog(r.FailedIndex, &entry); err != nil {
@@ -107,131 +132,55 @@ func (p *repair) verify(logs raft.LogStore) (*raft.Log, error) {
 	return &entry, nil
 }
 
-func showSQL(out io.Writer, data []byte) error {
-	var cmd proto.Command
-	if err := command.Unmarshal(data, &cmd); err != nil {
-		return err
-	}
-	var req *proto.Request
-	switch cmd.Type {
-	case proto.Command_COMMAND_TYPE_EXECUTE:
-		var ex proto.ExecuteRequest
-		if err := command.UnmarshalSubCommand(&cmd, &ex); err != nil {
-			return err
-		}
-		req = ex.Request
-	case proto.Command_COMMAND_TYPE_EXECUTE_QUERY:
-		var eq proto.ExecuteQueryRequest
-		if err := command.UnmarshalSubCommand(&cmd, &eq); err != nil {
-			return err
-		}
-		req = eq.Request
-	default:
-		return fmt.Errorf("expected a SQL write command, got %s", cmd.Type)
-	}
-	if len(req.GetStatements()) == 0 {
-		return errors.New("empty SQL request")
-	}
-	fmt.Fprintf(out, "%s, transaction: %t, statements: %d\n", cmd.Type, req.Transaction, len(req.Statements))
-	for i, stmt := range req.Statements {
-		fmt.Fprintf(out, "  %d) %q\n", i+1, stmt.Sql)
-		for _, param := range stmt.Parameters {
-			b, err := protojson.Marshal(param)
-			if err != nil {
-				return err
-			}
-			fmt.Fprintf(out, "     %s\n", b)
-		}
-	}
-	return nil
+// Applying the failed command proves it committed even when startup could
+// not record a commit index. A later local entry may also have committed.
+func committedThrough(r store.QuarantineRaft, last uint64) uint64 {
+	return min(last, max(r.FailedIndex, r.CommitIndex))
 }
 
-// backupDir returns a durable copy of dir under a private sibling directory.
-func backupDir(dir string) (string, error) {
-	if filepath.Dir(dir) == dir {
-		return "", errors.New("cannot back up a filesystem root beside itself")
+func (c *console) loss(r store.QuarantineRaft, last uint64) {
+	known := committedThrough(r, last)
+	c.heading("PROPOSED DATA LOSS")
+	c.field("Last retained index", r.FailedIndex-1)
+	c.field("Discarded indexes (inclusive)", fmt.Sprintf("%d through %d", r.FailedIndex, last))
+	c.field("Total entries discarded", last-r.FailedIndex+1)
+	c.field("Known committed entries lost", known-r.FailedIndex+1)
+	c.field("Unknown commit status", last-known)
+	if known < last {
+		c.field("Uncertain range", fmt.Sprintf("%d through %d", known+1, last))
 	}
-	// CopyDir skips symlinks. Refuse incomplete backups and special files.
-	if err := filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
-		if err == nil && !d.IsDir() && !d.Type().IsRegular() {
-			return fmt.Errorf("cannot back up non-regular file %s", path)
-		}
-		return err
-	}); err != nil {
-		return "", err
-	}
-	parent, err := os.MkdirTemp(filepath.Dir(dir), filepath.Base(dir)+".backup-")
-	if err != nil {
-		return "", err
-	}
-	dest := filepath.Join(parent, "data")
-	if err := fsutil.CopyDir(dir, dest); err != nil {
-		fsutil.Remove(parent)
-		return "", err
-	}
-	return dest, fsutil.SyncDirParentMaybe(parent)
+	fmt.Fprintln(c.out, "\nWARNING: This removes the entire failed batch and every later entry.\nClients may already have received successful responses for lost writes.")
 }
 
-// apply rechecks the confirmed range under the exclusive Bolt lock.
-// Quarantine remains in force until the truncated log has been verified.
-func (p *repair) apply(out io.Writer) error {
-	dir := p.node.dir
-	logs, err := openLog(dir, false)
+// retry archives the marker on the same filesystem. The Raft database
+// stays open read-only until the archive is durable.
+func (c *console) retry(n *node, marker []byte, index uint64) error {
+	c.heading("RETRY ORIGINAL HISTORY")
+	fmt.Fprintln(c.out, "Preserve a copy of the data directory and fix the cause first. This action\narchives the marker without copying or changing the log. If replay fails\nagain on restart, the node will be quarantined again.")
+	if err := c.confirm(fmt.Sprintf("retry %d", index)); err != nil {
+		return err
+	}
+	if err := requireAbsent(filepath.Join(n.dir, peersPath)); err != nil {
+		return err
+	}
+	path := filepath.Join(n.dir, quarantinePath)
+	current, err := os.ReadFile(path)
 	if err != nil {
 		return err
 	}
-	err = p.truncate(logs)
-	if err := errors.Join(err, logs.Close()); err != nil {
-		return fmt.Errorf("repair failed, keep the node stopped and check backup %s: %w", p.backup, err)
+	if !bytes.Equal(current, marker) {
+		return errors.New("quarantine marker changed since inspection")
 	}
-	// Force a fresh restore on startup even if a clean shutdown marker survived.
-	if err := fsutil.Remove(filepath.Join(dir, "clean_snapshot")); err != nil {
+	if err := discardBaseline(n.dir); err != nil {
 		return err
 	}
-	if err := fsutil.SyncDirMaybe(dir); err != nil {
+	archive := filepath.Join(n.dir, "raft", "quarantine-retry-"+rand.Text()+".json")
+	if err := fsutil.Rename(path, archive); err != nil {
 		return err
-	}
-	path := filepath.Join(dir, quarantinePath)
-	if err := fsutil.Remove(path); err != nil {
-		return fmt.Errorf("log truncated but failed to clear quarantine: %w", err)
 	}
 	if err := fsutil.SyncDirParentMaybe(path); err != nil {
 		return err
 	}
-	fmt.Fprintln(out, "Log truncated and quarantine cleared. Restart rqlited normally and verify the recovered data.")
-	return nil
-}
-
-func (p *repair) truncate(logs raft.LogStore) error {
-	n, err := inspect(p.node.dir, logs)
-	if err != nil {
-		return err
-	}
-	if n.first != p.node.first || n.last != p.node.last || n.snapshot != p.node.snapshot {
-		return errors.New("Raft log or snapshot changed since inspection")
-	}
-	for _, dir := range []string{n.dir, p.backup} {
-		data, err := os.ReadFile(filepath.Join(dir, quarantinePath))
-		if err != nil {
-			return err
-		}
-		if !bytes.Equal(data, p.marker) {
-			return errors.New("quarantine marker changed since inspection")
-		}
-	}
-	if _, err := p.verify(logs); err != nil {
-		return err
-	}
-	index := p.failure.FailedIndex
-	if err := logs.DeleteRange(index, n.last); err != nil {
-		return err
-	}
-	last, err := logs.LastIndex()
-	if err != nil {
-		return err
-	}
-	if last >= index || max(last, n.snapshot) != index-1 {
-		return fmt.Errorf("unexpected last log index %d after truncation at %d", last, index)
-	}
+	fmt.Fprintf(c.out, "Quarantine archived at %s. Raft log unchanged.\nRestart rqlited normally. Check readiness and verify replay passes index %d.\n", archive, index)
 	return nil
 }
