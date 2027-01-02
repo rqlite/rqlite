@@ -29,6 +29,9 @@ func decodeEntry(l *raft.Log) (string, *proto.Request, error) {
 	if err := command.Unmarshal(l.Data, &cmd); err != nil {
 		return "", nil, err
 	}
+	if cmd.SkipApply {
+		return "Already skipped", nil, nil
+	}
 	var kind string
 	var message command.Requester
 	switch cmd.Type {
@@ -60,7 +63,7 @@ func decodeEntry(l *raft.Log) (string, *proto.Request, error) {
 }
 
 func (c *console) listEntries(logs raft.LogStore, r store.QuarantineRaft, last uint64, details bool) error {
-	c.heading("AFFECTED LOG ENTRIES")
+	c.heading("FAILED COMMAND AND LATER LOG ENTRIES")
 	if details {
 		fmt.Fprintln(c.out, "SQL and parameter values may contain sensitive information.")
 	}

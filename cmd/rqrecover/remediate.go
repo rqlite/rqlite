@@ -27,16 +27,17 @@ func (c *console) remediate(n *node, logs raft.LogStore) (*repair, error) {
 	if q.Pending != nil {
 		p.target = *q.Pending
 		p.resume = true
-		if err := p.checkBackup(logs); err != nil {
+		replacement, err := p.checkBackup(logs)
+		if err != nil {
 			return nil, fmt.Errorf("cannot resume safely: %w. Keep the node stopped. Verify the backup at %s before restoring it into an empty directory", err, p.target.Backup)
 		}
-		c.loss(r, p.target.Last)
-		if n.last < r.FailedIndex {
-			fmt.Fprintln(c.out, "Deletion already completed. The retained log matches the backup.\nFinish by clearing quarantine without deleting any more entries.")
+		c.showSkip(r, n.last)
+		if replacement == nil {
+			fmt.Fprintln(c.out, "The command already has skip_apply set. Resume to finish cleanup.")
 		} else {
-			fmt.Fprintln(c.out, "Deletion has not occurred. Resume using the existing verified backup.")
+			fmt.Fprintln(c.out, "The log is unchanged. Resume to set skip_apply using the verified backup.")
 		}
-		if err := c.confirm(fmt.Sprintf("resume %d-%d", r.FailedIndex, p.target.Last)); err != nil {
+		if err := c.confirm(fmt.Sprintf("resume %d", r.FailedIndex)); err != nil {
 			return nil, err
 		}
 		return p, nil
@@ -68,15 +69,18 @@ func (c *console) remediate(n *node, logs raft.LogStore) (*repair, error) {
 
 	if servers, err := n.members(logs); err != nil || len(servers) > 1 {
 		c.heading("WARNING: POSSIBLE MULTI-NODE CLUSTER")
-		fmt.Fprintln(c.out, "This tool changes only this node. Other members can replicate the failed\ncommand back to it. If a healthy quorum remains, consider replacing this\nnode. Before truncating, stop all members and disable automatic restarts.")
+		fmt.Fprintln(c.out, `If a healthy quorum remains, consider replacing this node.
+Before skipping, stop all members and disable automatic restarts.
+This tool changes only this node. Raft can treat commands with the same
+index and term as identical even when their skip_apply flags differ.`)
 	}
 
 	for {
 		c.heading("ACTIONS")
 		fmt.Fprintln(c.out, `  1. Retry unchanged history on the next restart after fixing the cause
-  2. Review a proposed truncation (last resort)
-  3. List affected entries
-  4. Show all affected SQL and parameters
+  2. Review skipping the failed batch on replay (last resort)
+  3. List the failed command and later entries
+  4. Show full SQL and parameters for those entries
   5. Cancel`)
 		action, err := c.choice("Action", 5)
 		if err != nil {
@@ -89,21 +93,21 @@ func (c *console) remediate(n *node, logs raft.LogStore) (*repair, error) {
 			if err := c.listEntries(logs, r, n.last, false); err != nil {
 				return nil, err
 			}
-			c.loss(r, n.last)
+			c.showSkip(r, n.last)
 			dest, err := c.prepareBackup(n.dir)
 			if err != nil {
 				return nil, fmt.Errorf("backup failed, log unchanged: %w", err)
 			}
-			if err := c.confirm(fmt.Sprintf("truncate %d-%d", r.FailedIndex, n.last)); err != nil {
+			if err := c.confirm(fmt.Sprintf("skip %d", r.FailedIndex)); err != nil {
 				return nil, err
 			}
-			p.target = truncation{Backup: dest, Last: n.last}
+			p.target = pendingRepair{Action: skipAction, Backup: dest, Last: n.last}
 			fmt.Fprintln(c.out, "Copying data directory...")
 			if err := p.copyBackup(); err != nil {
 				return nil, fmt.Errorf("backup failed, log unchanged: %w", err)
 			}
 			fmt.Fprintf(c.out, "Backup complete: %s\n", dest)
-			if err := p.checkBackup(logs); err != nil {
+			if _, err := p.checkBackup(logs); err != nil {
 				return nil, fmt.Errorf("backup verification failed, log unchanged: %w", err)
 			}
 			return p, nil
@@ -138,18 +142,19 @@ func committedThrough(r store.QuarantineRaft, last uint64) uint64 {
 	return min(last, max(r.FailedIndex, r.CommitIndex))
 }
 
-func (c *console) loss(r store.QuarantineRaft, last uint64) {
+func (c *console) showSkip(r store.QuarantineRaft, last uint64) {
 	known := committedThrough(r, last)
-	c.heading("PROPOSED DATA LOSS")
-	c.field("Last retained index", r.FailedIndex-1)
-	c.field("Discarded indexes (inclusive)", fmt.Sprintf("%d through %d", r.FailedIndex, last))
-	c.field("Total entries discarded", last-r.FailedIndex+1)
-	c.field("Known committed entries lost", known-r.FailedIndex+1)
-	c.field("Unknown commit status", last-known)
-	if known < last {
-		c.field("Uncertain range", fmt.Sprintf("%d through %d", known+1, last))
+	c.heading("SKIP FAILED BATCH ON REPLAY")
+	c.field("Set skip_apply at index", r.FailedIndex)
+	c.field("Later entries unchanged", last-r.FailedIndex)
+	if last > r.FailedIndex {
+		c.field("  Known committed", known-r.FailedIndex)
+		c.field("  Unknown commit status", last-known)
 	}
-	fmt.Fprintln(c.out, "\nWARNING: This removes the entire failed batch and every later entry.\nClients may already have received successful responses for lost writes.")
+	fmt.Fprintln(c.out, `
+WARNING: Replay will skip every statement in this committed batch.
+All log entries remain. Later commands that depend on this batch may
+fail or produce different results, even for writes clients saw succeed.`)
 }
 
 // retry archives the marker on the same filesystem. The Raft database

@@ -322,8 +322,11 @@ and exits. While that file exists, even if empty, rqlite refuses to start
 or process peers.json. Preserve a copy of the entire data directory and
 investigate the failure before removing the marker. Removing it allows
 rqlite to retry the same command and does not repair the cause.
-Use "rqrecover remediate <data-directory>" to inspect the failed SQL
-and, as a last resort, back up the directory and truncate the Raft log.
+Use "rqrecover remediate <data-directory>" to inspect the failed SQL.
+After fixing the cause, you can retry the command. As a last resort,
+rqrecover can back up the directory and mark the failed batch with
+skip_apply. Replay skips that batch and preserves all later log entries.
+Keep members with different histories isolated.
 
 To recover a cluster that has lost quorum, an operator can supply peers.json
 to force a new cluster configuration at startup. After successful recovery

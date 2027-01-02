@@ -18,9 +18,10 @@ The tool never starts rqlited.
 
 `inspect` reads the Raft log, snapshot catalog, file sizes, available space,
 membership and recovery markers. It makes no changes and omits SQL and
-parameter values. The command count covers entries after the latest snapshot.
-Some may be uncommitted. A longer log alone cannot establish which survivor
-has the most complete committed history.
+parameter values. It counts commands after the latest snapshot and lists
+the indexes of any marked with `skip_apply`. Some commands may be uncommitted.
+A longer log alone cannot establish which survivor has the most complete
+committed history.
 
 ## Recover after permanent loss of quorum
 
@@ -50,9 +51,9 @@ Recovery can lose committed writes and apply previously uncommitted writes.
 Run `rqrecover remediate ~/data.1` from a private terminal. It checks
 `raft/quarantine.json` against the log entry's index, term and fingerprint.
 **SQL and parameters can contain sensitive data.** The preview limits long
-statements and batches. Use the menu to see a summary of affected entries
-or all SQL and text parameters. BLOBs display their sizes. A quarantine
-identifies a whole batch and cannot pinpoint the failing statement within it.
+statements and batches. Use the menu to review the failed command and later
+entries, including full SQL and text parameters. BLOBs display their sizes.
+The marker identifies a whole batch. It cannot pinpoint the failing statement.
 
 If the cluster has a healthy quorum, consider replacing the affected member.
 
@@ -65,17 +66,24 @@ leaves the Raft database unchanged. Restart normally, check readiness and
 verify replay passes the failed index. Another fatal error will quarantine
 the node again.
 
-### Truncate as a last resort
+### Skip the failed batch as a last resort
 
-**Stop all members before truncating.** Other members can replicate the
-failed command back to this node. The tool changes only local history.
-It does not prepare a new membership or coordinate repairs across nodes.
+**Stop all members before skipping.** The tool changes only this node.
+Raft can treat entries with the same index and term as identical even when
+their `skip_apply` flags differ. Keep members with different histories
+isolated. The tool leaves cluster membership unchanged.
 
-Choose the truncation review. If index 103 failed, the observed commit index
-was 106 and the log ends at 108, typing `truncate 103-108` removes six entries.
-Four are known committed. The other two may also have committed. If the
-commit index is unavailable, the failed command itself is still known to
-have committed. Review membership changes and database loads as well as SQL.
+Choose option 2 to review the proposed skip. For example, if index 103
+failed and the log ends at 108, type `skip 103` to set `skip_apply` on
+the command at 103. Its SQL and parameters stay in the log. Replay skips
+**every statement in that batch**, including any that succeeded before
+the failure. Entries 104 through 108 remain unchanged and follow normal
+Raft commit and replay rules.
+
+Review later writes for dependencies on the skipped batch. They may fail
+or have different effects, even if clients already received successful
+responses. The tool shows which later entries were known to be committed
+at failure. Entries with unknown status may also have committed.
 
 The proposed destination, estimated size and available space appear before
 confirmation. By default the tool copies the entire directory to a private
@@ -86,25 +94,27 @@ database files separately. Leave working space on the original volume for
 the quarantine marker and Bolt transaction.
 
 The tool checks the backed-up Raft database checksum, reads its entries,
-and compares them with the local log. It records the verified backup and
-approved range in the quarantine marker before truncating in place.
-After verifying the boundary, it clears the clean snapshot shortcut and
-quarantine. The backup retains the original quarantine marker.
+and compares them with the local log. It records the repair and backup
+location in the quarantine marker before setting `skip_apply` in place.
+After reading back and verifying the marked entry, it clears the clean
+snapshot shortcut and quarantine. The backup retains the original marker.
 
-Keep old members isolated until their histories are reconciled. Restart
-rqlited normally, check leadership and data, and take a fresh backup.
-Reconcile lost writes, client acknowledgments and downstream effects.
+Restart normally with a version of rqlited that supports `skip_apply`.
+Older binaries may execute the failed batch again. Verify leadership and
+data, reconcile client acknowledgments and downstream effects, and take
+a fresh backup.
 
-### Resume an interrupted truncation
+### Resume an interrupted skip
 
 Keep the node stopped. Run `inspect` and then `remediate` on the original
 directory. Leave the backup at its recorded path. If interrupted before
 the intent was saved, the log is unchanged and you can start again.
 
-For a pending truncation, the tool checks the backup and compares the
-remaining entries. Review whether deletion already completed. Confirm
-with the displayed range, for example `resume 103-108`. If the log already
-ends at the approved boundary, the tool completes cleanup without deleting
-any more entries. If verification fails, preserve both directories and
-investigate. To undo a truncation, restore a verified complete backup into
-an empty directory. It will still be quarantined.
+The tool checks every log entry against the backup. The only allowed
+difference is the approved `skip_apply` change. Review whether the command
+is already marked and confirm the failed index, for example `resume 103`.
+If the flag is set, the tool finishes cleanup without rewriting the entry.
+
+If verification fails, preserve both directories and investigate. To undo
+a skip, restore a verified complete backup into an empty directory. It
+will still be quarantined.

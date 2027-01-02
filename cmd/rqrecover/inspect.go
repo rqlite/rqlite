@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/hashicorp/raft"
+	"github.com/rqlite/rqlite/v10/command"
+	"github.com/rqlite/rqlite/v10/command/proto"
 	"github.com/rqlite/rqlite/v10/internal/fsutil"
 )
 
@@ -76,7 +78,7 @@ func (c *console) showQuarantine(q *incident) {
 		c.field("Last log index at failure", q.Raft.LastLogIndex)
 	}
 	if q.Pending != nil {
-		c.field("Interrupted truncation", fmt.Sprintf("%d through %d", q.Raft.FailedIndex, q.Pending.Last))
+		c.field("Interrupted skip at index", q.Raft.FailedIndex)
 		c.field("Backup", q.Pending.Backup)
 		fmt.Fprintln(c.out, "  Keep this node stopped. Run rqrecover remediate to verify and resume.")
 	}
@@ -109,6 +111,12 @@ func (c *console) report(n *node, logs raft.LogStore) error {
 		}
 		if entry.Type == raft.LogCommand {
 			count++
+			var cmd proto.Command
+			if err := command.Unmarshal(entry.Data, &cmd); err != nil {
+				c.field("Undecodable command at index", entry.Index)
+			} else if cmd.SkipApply {
+				c.field("Marked skip_apply at index", entry.Index)
+			}
 		}
 	}
 	c.field("Commands after snapshot", count)

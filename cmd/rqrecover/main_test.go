@@ -127,8 +127,8 @@ func Test_Members(t *testing.T) {
 	}
 }
 
-// Test_Remediate verifies that confirmation saves a complete backup, removes
-// the failed command and all later entries, and clears quarantine.
+// Test_Remediate verifies that confirmation saves a complete backup, marks
+// only the failed batch for skipping, and clears quarantine.
 func Test_Remediate(t *testing.T) {
 	dir := mustCreateNode(t)
 	mustQuarantine(t, dir)
@@ -136,10 +136,10 @@ func Test_Remediate(t *testing.T) {
 	before := mustRead(t, filepath.Join(dir, "raft.db"))
 	marker := mustRead(t, filepath.Join(dir, quarantinePath))
 	var out bytes.Buffer
-	if err := run("remediate", dir, strings.NewReader("2\ntruncate 3-4\n"), &out); err != nil {
+	if err := run("remediate", dir, strings.NewReader("2\nskip 3\n"), &out); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"Transaction", "Yes", "INSERT INTO foo", "named", "secret", "DELETE FROM foo", "3 through 4", "Backup complete:"} {
+	for _, want := range []string{"Transaction", "Yes", "INSERT INTO foo", "named", "secret", "DELETE FROM foo", `Type "skip 3"`, "Backup complete:", "Verified skip_apply at index 3"} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("missing %q in %s", want, out.String())
 		}
@@ -156,19 +156,15 @@ func Test_Remediate(t *testing.T) {
 	for _, name := range []string{quarantinePath, peersPath, "clean_snapshot"} {
 		mustBeAbsent(t, filepath.Join(dir, name))
 	}
-	logs, err := openLog(dir, true)
-	if err != nil {
+	mustMatchBackupLog(t, dir, backup[0], true)
+
+	out.Reset()
+	if err := run("inspect", dir, nil, &out); err != nil {
 		t.Fatal(err)
 	}
-	defer logs.Close()
-	last, err := logs.LastIndex()
-	if err != nil || last != 2 {
-		t.Fatalf("last index %d, %v", last, err)
-	}
-	for i := uint64(1); i <= last; i++ {
-		if err := logs.GetLog(i, &raft.Log{}); err != nil {
-			t.Fatal(err)
-		}
+	report := strings.Join(strings.Fields(out.String()), " ")
+	if !strings.Contains(report, "Marked skip_apply at index 3") || strings.Count(report, "Marked skip_apply") != 1 || strings.Contains(report, "secret") {
+		t.Fatalf("unexpected inspection after repair: %s", report)
 	}
 }
 
@@ -178,16 +174,16 @@ func Test_RemediateRefusesUnsafeRepair(t *testing.T) {
 	for _, tc := range []struct {
 		name, answer, errExp string
 	}{
-		{"missing", "2\ntruncate 3-4\n", "reading quarantine"},
-		{"partial", "2\ntruncate 3-4\n", "invalid quarantine"},
-		{"version", "2\ntruncate 3-4\n", "unsupported"},
-		{"fingerprint", "2\ntruncate 3-4\n", "fingerprint"},
-		{"term", "2\ntruncate 3-4\n", "term"},
-		{"peers", "2\ntruncate 3-4\n", "peers.json"},
+		{"missing", "2\nskip 3\n", "reading quarantine"},
+		{"partial", "2\nskip 3\n", "invalid quarantine"},
+		{"version", "2\nskip 3\n", "unsupported"},
+		{"fingerprint", "2\nskip 3\n", "fingerprint"},
+		{"term", "2\nskip 3\n", "term"},
+		{"peers", "2\nskip 3\n", "peers.json"},
 		{"cancel", "\n", "cancelled"},
-		{"wrong range", "2\ntruncate 3-3\n", "cancelled"},
-		{"EOF", "2\ntruncate 3-4", "cancelled"},
-		{"backup", "2\ntruncate 3-4\n", "backup failed"},
+		{"wrong index", "2\nskip 4\n", "cancelled"},
+		{"EOF", "2\nskip 3", "cancelled"},
+		{"backup", "2\nskip 3\n", "backup failed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := mustCreateNode(t)
@@ -234,7 +230,7 @@ func Test_RemediateRefusesUnsafeRepair(t *testing.T) {
 }
 
 // Test_RemediateChangedLog verifies that a new entry after confirmation
-// invalidates the proposed truncation and leaves quarantine in force.
+// invalidates the proposed skip and leaves quarantine in force.
 func Test_RemediateChangedLog(t *testing.T) {
 	dir := mustCreateNode(t)
 	q := mustQuarantine(t, dir)
@@ -271,7 +267,7 @@ func Test_RemediateChangedLog(t *testing.T) {
 }
 
 // Test_RemediateRestart verifies that normal startup after remediation
-// restores a snapshot and replays only the writes before the failed entry.
+// restores a snapshot and replays writes on both sides of the failed batch.
 func Test_RemediateRestart(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "node")
 	s := mustOpenStore(t, dir)
@@ -287,11 +283,12 @@ func Test_RemediateRestart(t *testing.T) {
 	}
 	mustExecute(t, s, "INSERT INTO foo VALUES(1)")
 	index := mustExecute(t, s, "INSERT INTO foo VALUES(2)")
+	mustExecute(t, s, "INSERT INTO foo VALUES(3)")
 	if err := s.Close(true); err != nil {
 		t.Fatal(err)
 	}
 
-	// Mark the last write as failed to exercise recovery without exiting the test process.
+	// Mark the middle write as failed to exercise recovery without exiting the test process.
 	logs, err := openLog(dir, true)
 	if err != nil {
 		t.Fatal(err)
@@ -313,18 +310,22 @@ func Test_RemediateRestart(t *testing.T) {
 	}
 	q.Raft.LastSuccessfulApply = index - 1
 	mustWriteMarker(t, dir, q)
-	if err := run("remediate", dir, strings.NewReader(fmt.Sprintf("2\ntruncate %d-%d\n", index, index)), io.Discard); err != nil {
+	if err := run("remediate", dir, strings.NewReader(fmt.Sprintf("2\nskip %d\n", index)), io.Discard); err != nil {
 		t.Fatal(err)
 	}
 	s = mustOpenStore(t, dir)
 	if _, err := s.WaitForLeader(5 * time.Second); err != nil {
 		t.Fatal(err)
 	}
+	if err := s.Barrier(); err != nil {
+		t.Fatal(err)
+	}
 	rows, _, _, err := s.Query(context.Background(), &proto.QueryRequest{
-		Request: &proto.Request{Statements: []*proto.Statement{{Sql: "SELECT id FROM foo"}}},
+		Request: &proto.Request{Statements: []*proto.Statement{{Sql: "SELECT id FROM foo ORDER BY id"}}},
 		Level:   proto.ConsistencyLevel_WEAK,
 	})
-	if err != nil || len(rows) != 1 || len(rows[0].Values) != 1 || rows[0].Values[0].Parameters[0].GetI() != 1 {
+	if err != nil || len(rows) != 1 || len(rows[0].Values) != 2 ||
+		rows[0].Values[0].Parameters[0].GetI() != 1 || rows[0].Values[1].Parameters[0].GetI() != 3 {
 		t.Fatalf("unexpected data after restart: %v, %v", rows, err)
 	}
 	mustExecute(t, s, "INSERT INTO foo VALUES(2)")
@@ -394,7 +395,7 @@ func mustCreateNode(t *testing.T) string {
 	if err := logs.StoreLogs([]*raft.Log{
 		{Index: 1, Term: 1, Type: raft.LogConfiguration, Data: raft.EncodeConfiguration(config)},
 		{Index: 2, Term: 2, Type: raft.LogNoop},
-		{Index: 3, Term: 2, Type: raft.LogCommand, Data: data},
+		{Index: 3, Term: 2, Type: raft.LogCommand, Data: data, Extensions: []byte("metadata"), AppendedAt: time.Now().UTC()},
 		{Index: 4, Term: 2, Type: raft.LogCommand, Data: data},
 	}); err != nil {
 		t.Fatal(err)
@@ -450,5 +451,48 @@ func mustBeAbsent(t *testing.T, path string) {
 	t.Helper()
 	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("%s: expected no file, got %v", path, err)
+	}
+}
+
+func mustMatchBackupLog(t *testing.T, dir, backup string, marked bool) {
+	t.Helper()
+	mustHaveLastIndex(t, dir, 4)
+	mustHaveLastIndex(t, backup, 4)
+	live, err := openLog(dir, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer live.Close()
+	original, err := openLog(backup, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer original.Close()
+	for i := uint64(1); i <= 4; i++ {
+		var got, want raft.Log
+		if err := live.GetLog(i, &got); err != nil {
+			t.Fatal(err)
+		}
+		if err := original.GetLog(i, &want); err != nil {
+			t.Fatal(err)
+		}
+		if marked && i == 3 {
+			// Clearing the flag must recover the original compressed command exactly.
+			var cmd proto.Command
+			if err := command.Unmarshal(got.Data, &cmd); err != nil {
+				t.Fatal(err)
+			}
+			if !cmd.SkipApply {
+				t.Fatal("failed batch is missing skip_apply")
+			}
+			cmd.SkipApply = false
+			got.Data, err = command.Marshal(&cmd)
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		if !reflect.DeepEqual(got, want) {
+			t.Fatalf("unexpected change to log entry %d", i)
+		}
 	}
 }

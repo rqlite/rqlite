@@ -119,7 +119,7 @@ func Test_AffectedEntries(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := strings.Join(strings.Fields(out.String()), " ")
-	for _, want := range []string{"Committed (FAILED)", "Membership change", "Database load", "Unknown (REVIEW)", "Known committed entries lost 2", "Unknown commit status 2", "Total entries discarded 4", "Last retained index 2"} {
+	for _, want := range []string{"Committed (FAILED)", "Membership change", "Database load", "Unknown (REVIEW)", "Set skip_apply at index 3", "Later entries unchanged 3", "Known committed 1", "Unknown commit status 2"} {
 		if !strings.Contains(text, want) {
 			t.Errorf("missing %q in %s", want, text)
 		}
@@ -161,7 +161,7 @@ func Test_BackupLocation(t *testing.T) {
 		t.Fatal("accepted nested backup")
 	}
 	c.backupDir = t.TempDir()
-	c.in = bufio.NewReader(strings.NewReader("2\ntruncate 3-4\n"))
+	c.in = bufio.NewReader(strings.NewReader("2\nskip 3\n"))
 	if err := c.run("remediate", dir); err != nil {
 		t.Fatal(err)
 	}
@@ -172,7 +172,7 @@ func Test_BackupLocation(t *testing.T) {
 }
 
 // Test_BackupVerification verifies that a readable backup with different
-// Raft state cannot authorize deleting any local entries.
+// Raft state cannot authorize a change to the failed command.
 func Test_BackupVerification(t *testing.T) {
 	p := mustPrepareRepair(t)
 	dir := p.node.dir
@@ -189,20 +189,20 @@ func Test_BackupVerification(t *testing.T) {
 	if err := p.apply(io.Discard); err == nil || !strings.Contains(err.Error(), "checksum mismatch") {
 		t.Fatalf("expected verification failure, got %v", err)
 	}
-	mustHaveLastIndex(t, dir, 4)
+	mustMatchBackupLog(t, dir, p.target.Backup, false)
 	if !bytes.Equal(p.marker, mustRead(t, filepath.Join(dir, quarantinePath))) {
 		t.Fatal("quarantine changed")
 	}
 }
 
-// Test_Resume verifies that interruption on either side of the Raft deletion
-// requires a new confirmation and never discards an additional log entry.
+// Test_Resume verifies that interruption before or after marking the command
+// requires a new confirmation and yields the same repaired log.
 func Test_Resume(t *testing.T) {
 	for _, stage := range []string{"before", "after"} {
 		t.Run(stage, func(t *testing.T) {
 			dir, backup := mustInterrupt(t, stage == "after")
 			var out bytes.Buffer
-			if err := run("inspect", dir, nil, &out); err != nil || !strings.Contains(out.String(), "Interrupted truncation") {
+			if err := run("inspect", dir, nil, &out); err != nil || !strings.Contains(out.String(), "Interrupted skip at index") {
 				t.Fatalf("inspection: %v, %s", err, out.String())
 			}
 			if err := run("remediate", dir, strings.NewReader("q\n"), io.Discard); !errors.Is(err, errCancelled) {
@@ -212,30 +212,34 @@ func Test_Resume(t *testing.T) {
 			if err != nil || q.Pending == nil || q.Pending.Backup != backup {
 				t.Fatal("pending state missing")
 			}
-			if err := run("remediate", dir, strings.NewReader("resume 3-4\n"), io.Discard); err != nil {
+			if err := run("remediate", dir, strings.NewReader("resume 3\n"), io.Discard); err != nil {
 				t.Fatal(err)
 			}
 			mustBeAbsent(t, filepath.Join(dir, quarantinePath))
-			mustHaveLastIndex(t, dir, 2)
-			mustHaveLastIndex(t, backup, 4)
+			mustMatchBackupLog(t, dir, backup, true)
 		})
 	}
 }
 
 // Test_ResumeRefusesMismatch verifies that an unreadable backup or a
-// different retained prefix leaves the node quarantined.
+// change to any log entry leaves the node quarantined.
 func Test_ResumeRefusesMismatch(t *testing.T) {
-	for _, stage := range []string{"backup", "prefix"} {
-		t.Run(stage, func(t *testing.T) {
-			dir, backup := mustInterrupt(t, stage == "prefix")
-			if stage == "backup" {
+	for name, idx := range map[string]uint64{"backup": 0, "earlier entry": 2, "marked command": 3, "later entry": 4} {
+		t.Run(name, func(t *testing.T) {
+			dir, backup := mustInterrupt(t, true)
+			if idx == 0 {
 				mustWrite(t, filepath.Join(backup, "raft.db"), []byte("invalid"))
 			} else {
 				logs, err := openLog(dir, false)
 				if err != nil {
 					t.Fatal(err)
 				}
-				if err := logs.StoreLog(&raft.Log{Index: 2, Term: 99, Type: raft.LogNoop}); err != nil {
+				var entry raft.Log
+				if err := logs.GetLog(idx, &entry); err != nil {
+					t.Fatal(err)
+				}
+				entry.Term++
+				if err := logs.StoreLog(&entry); err != nil {
 					t.Fatal(err)
 				}
 				if err := logs.Close(); err != nil {
@@ -243,7 +247,7 @@ func Test_ResumeRefusesMismatch(t *testing.T) {
 				}
 			}
 			before := mustRead(t, filepath.Join(dir, "raft.db"))
-			err := run("remediate", dir, strings.NewReader("resume 3-4\n"), io.Discard)
+			err := run("remediate", dir, strings.NewReader("resume 3\n"), io.Discard)
 			if err == nil || !strings.Contains(err.Error(), "cannot resume safely") {
 				t.Fatalf("got %v", err)
 			}
@@ -253,6 +257,27 @@ func Test_ResumeRefusesMismatch(t *testing.T) {
 			mustRead(t, filepath.Join(dir, quarantinePath))
 		})
 	}
+}
+
+// Test_ResumeRequiresSkipIntent verifies that an interrupted repair from
+// an older tool cannot authorize skipping the failed command.
+func Test_ResumeRequiresSkipIntent(t *testing.T) {
+	p := mustPrepareRepair(t)
+	p.target.Action = ""
+	if err := p.recordIntent(); err != nil {
+		t.Fatal(err)
+	}
+	dir := p.node.dir
+	path := filepath.Join(dir, quarantinePath)
+	before := mustRead(t, path)
+	err := run("remediate", dir, strings.NewReader("resume 3\n"), io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "unsupported or incomplete repair record") {
+		t.Fatalf("unexpected result for an unknown repair: %v", err)
+	}
+	if !bytes.Equal(before, mustRead(t, path)) {
+		t.Fatal("quarantine changed")
+	}
+	mustMatchBackupLog(t, dir, p.target.Backup, false)
 }
 
 func mustPrepareRepair(t *testing.T) *repair {
@@ -267,7 +292,7 @@ func mustPrepareRepair(t *testing.T) *repair {
 	if err != nil {
 		t.Fatal(err)
 	}
-	c := console{in: bufio.NewReader(strings.NewReader("2\ntruncate 3-4\n")), out: io.Discard}
+	c := console{in: bufio.NewReader(strings.NewReader("2\nskip 3\n")), out: io.Discard}
 	p, err := c.remediate(n, logs)
 	if err != nil {
 		t.Fatal(err)
@@ -278,7 +303,7 @@ func mustPrepareRepair(t *testing.T) *repair {
 	return p
 }
 
-func mustInterrupt(t *testing.T, deleted bool) (string, string) {
+func mustInterrupt(t *testing.T, marked bool) (string, string) {
 	t.Helper()
 	p := mustPrepareRepair(t)
 	dir := p.node.dir
@@ -287,8 +312,8 @@ func mustInterrupt(t *testing.T, deleted bool) (string, string) {
 		t.Fatal(err)
 	}
 	defer logs.Close()
-	if deleted {
-		if err := p.truncate(logs, io.Discard); err != nil {
+	if marked {
+		if err := p.markSkipped(logs, io.Discard); err != nil {
 			t.Fatal(err)
 		}
 	} else if err := p.recordIntent(); err != nil {

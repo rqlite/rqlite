@@ -37,7 +37,8 @@ Run only while rqlited is stopped.
 Commands:
   inspect     Show storage, snapshots, Raft membership and quarantine, read-only.
   peers       Create raft/peers.json after permanent loss of quorum.
-  remediate   Inspect quarantined SQL, retry on restart or back up and truncate.
+  remediate   Inspect quarantined SQL. Retry on restart or back up the node
+              and set skip_apply on the failed batch. All log entries remain.
 
 Flags:
 `)

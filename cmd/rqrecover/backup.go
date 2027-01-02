@@ -13,19 +13,24 @@ import (
 	"reflect"
 
 	"github.com/hashicorp/raft"
+	"github.com/rqlite/rqlite/v10/command"
+	"github.com/rqlite/rqlite/v10/command/proto"
 	"github.com/rqlite/rqlite/v10/internal/fsutil"
 	"github.com/rqlite/rqlite/v10/internal/rsum"
 	"github.com/rqlite/rqlite/v10/store"
 )
 
-// An interrupted truncation keeps the startup guard in quarantine.json.
+const skipAction = "skip_apply"
+
+// An interrupted repair keeps the startup guard in quarantine.json.
 // The original marker remains in the verified backup.
 type incident struct {
 	store.Quarantine
-	Pending *truncation `json:"rqrecover,omitempty"`
+	Pending *pendingRepair `json:"rqrecover,omitempty"`
 }
 
-type truncation struct {
+type pendingRepair struct {
+	Action string `json:"action"`
 	Backup string `json:"backup"`
 	Last   uint64 `json:"last_index"`
 	CRC32  uint32 `json:"raft_db_crc32"`
@@ -35,7 +40,7 @@ type repair struct {
 	node    *node
 	marker  []byte
 	failure store.QuarantineRaft
-	target  truncation
+	target  pendingRepair
 	resume  bool
 }
 
@@ -53,8 +58,8 @@ func readIncident(dir string) (*incident, []byte, error) {
 	if q.Version != 1 || q.NodeID == "" || r.FailedIndex == 0 || r.FailedTerm == 0 || r.LastSuccessfulApply >= r.FailedIndex || r.EntryFingerprint == "" {
 		return nil, nil, errors.New("unsupported or incomplete quarantine marker")
 	}
-	if q.Pending != nil && (q.Pending.Last < r.FailedIndex || !filepath.IsAbs(q.Pending.Backup)) {
-		return nil, nil, errors.New("invalid interrupted truncation record, keep the node stopped")
+	if q.Pending != nil && (q.Pending.Action != skipAction || q.Pending.Last < r.FailedIndex || !filepath.IsAbs(q.Pending.Backup)) {
+		return nil, nil, errors.New("unsupported or incomplete repair record, keep the node stopped")
 	}
 	return &q, data, nil
 }
@@ -136,92 +141,89 @@ func (p *repair) copyBackup() error {
 	if err := fsutil.SyncDirParentMaybe(parent); err != nil {
 		return err
 	}
-	// Include Bolt's stable state and the discarded suffix in the check,
-	// even when resuming after those entries have been removed locally.
+	// Cover the entire original Raft database, including Bolt's stable state.
 	sum, err := rsum.CRC32(filepath.Join(p.node.dir, "raft.db"))
 	p.target.CRC32 = sum
 	return err
 }
 
-// checkBackup accepts only an unchanged log or the exact retained prefix
-// of the backed-up log after an interrupted deletion.
-func (p *repair) checkBackup(live raft.LogStore) error {
+// checkBackup returns the replacement log entry, or nil if a previous
+// attempt already wrote it. Every other entry must match the backup.
+func (p *repair) checkBackup(live raft.LogStore) (*raft.Log, error) {
 	dir := p.target.Backup
 	q, _, err := readIncident(dir)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	var current incident
 	if err := json.Unmarshal(p.marker, &current); err != nil {
-		return err
+		return nil, err
 	}
 	if q.Pending != nil || !reflect.DeepEqual(q.Quarantine, current.Quarantine) {
-		return errors.New("backup quarantine does not match this incident")
+		return nil, errors.New("backup quarantine does not match this incident")
 	}
 	logs, err := openLog(dir, true)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer logs.Close()
 	sum, err := rsum.CRC32(filepath.Join(dir, "raft.db"))
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if sum != p.target.CRC32 {
-		return errors.New("backup Raft database checksum mismatch")
+		return nil, errors.New("backup Raft database checksum mismatch")
 	}
 	b, err := inspect(dir, logs)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	n := p.node
-	if b.last != p.target.Last || b.snapshot != n.snapshot || !reflect.DeepEqual(b.snapshots.RaftMetas(), n.snapshots.RaftMetas()) {
-		return errors.New("backup log range or snapshots do not match")
+	if b.last != p.target.Last || b.first != n.first || b.last != n.last ||
+		b.snapshot != n.snapshot || !reflect.DeepEqual(b.snapshots.RaftMetas(), n.snapshots.RaftMetas()) {
+		return nil, errors.New("backup log range or snapshots do not match")
 	}
-	if _, err := failedEntry(b, logs, p.failure); err != nil {
-		return err
+	replacement, err := failedEntry(b, logs, p.failure)
+	if err != nil {
+		return nil, err
 	}
-	first := b.first
-	if n.last != b.last {
-		if !p.resume || n.last != retainedLast(b, p.failure.FailedIndex) {
-			return errors.New("unexpected log boundary during repair")
-		}
-		if n.last == 0 {
-			first = 0
-		}
+	var cmd proto.Command
+	if err := command.Unmarshal(replacement.Data, &cmd); err != nil {
+		return nil, err
 	}
-	if n.first != first {
-		return errors.New("unexpected first log index during repair")
+	if cmd.SkipApply || (cmd.Type != proto.Command_COMMAND_TYPE_EXECUTE && cmd.Type != proto.Command_COMMAND_TYPE_EXECUTE_QUERY) {
+		return nil, errors.New("expected an unmarked SQL write command in the backup")
+	}
+	cmd.SkipApply = true
+	replacement.Data, err = command.Marshal(&cmd)
+	if err != nil {
+		return nil, err
 	}
 	for i := b.first; i <= b.last && i != 0; i++ {
 		var original, entry raft.Log
 		if err := logs.GetLog(i, &original); err != nil {
-			return fmt.Errorf("backup index %d: %w", i, err)
+			return nil, fmt.Errorf("backup index %d: %w", i, err)
 		}
 		if original.Index != i {
-			return fmt.Errorf("invalid backup index %d", i)
+			return nil, fmt.Errorf("invalid backup index %d", i)
 		}
-		if i <= n.last {
-			if err := live.GetLog(i, &entry); err != nil {
-				return err
-			}
-			if !reflect.DeepEqual(original, entry) {
-				return fmt.Errorf("log differs from backup at index %d", i)
-			}
+		if err := live.GetLog(i, &entry); err != nil {
+			return nil, err
 		}
+		if reflect.DeepEqual(original, entry) {
+			continue
+		}
+		if p.resume && i == p.failure.FailedIndex && reflect.DeepEqual(replacement, &entry) {
+			replacement = nil
+			continue
+		}
+		return nil, fmt.Errorf("log differs from backup at index %d", i)
 	}
-	return nil
+	return replacement, nil
 }
 
-func retainedLast(n *node, failed uint64) uint64 {
-	if n.first == failed {
-		return 0
-	}
-	return failed - 1
-}
-
-// recordIntent atomically extends the quarantine marker before the first
-// log deletion. A crash leaves either the original or the resumable marker.
+// recordIntent atomically extends the quarantine marker before changing the
+// log. A crash leaves either the original or the resumable marker.
 func (p *repair) recordIntent() error {
 	var q incident
 	if err := json.Unmarshal(p.marker, &q); err != nil {
@@ -251,22 +253,24 @@ func (p *repair) apply(out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	err = p.truncate(logs, out)
+	err = p.markSkipped(logs, out)
 	if err := errors.Join(err, logs.Close()); err != nil {
 		return fmt.Errorf("keep the node stopped, rerun remediate or restore the entire backup %s into an empty data directory: %w", p.target.Backup, err)
 	}
 	if err := discardBaseline(dir); err != nil {
-		return fmt.Errorf("log truncated but quarantine remains, rerun remediate: %w", err)
+		return fmt.Errorf("command marked skip_apply but quarantine remains, rerun remediate: %w", err)
 	}
 	path := filepath.Join(dir, quarantinePath)
 	if err := fsutil.Remove(path); err != nil {
-		return fmt.Errorf("log truncated but quarantine remains, rerun remediate: %w", err)
+		return fmt.Errorf("command marked skip_apply but quarantine remains, rerun remediate: %w", err)
 	}
 	if err := fsutil.SyncDirParentMaybe(path); err != nil {
 		return err
 	}
-	fmt.Fprintln(out, "\nTruncation verified. Quarantine cleared.")
-	fmt.Fprintln(out, "Keep old members isolated until you have reconciled their histories.\nRestart rqlited normally, verify leadership and data, and take a fresh backup.\nReconcile lost writes and any changes already delivered downstream.")
+	fmt.Fprintf(out, "\nVerified skip_apply at index %d. Quarantine cleared.\n", p.failure.FailedIndex)
+	fmt.Fprintln(out, `Keep members with different histories isolated. Restart normally with a
+version of rqlited that supports skip_apply. Verify leadership and data,
+check dependent writes and downstream changes, and take a fresh backup.`)
 	return nil
 }
 
@@ -278,7 +282,7 @@ func discardBaseline(dir string) error {
 	return fsutil.SyncDirMaybe(dir)
 }
 
-func (p *repair) truncate(logs raft.LogStore, out io.Writer) error {
+func (p *repair) markSkipped(logs raft.LogStore, out io.Writer) error {
 	n, err := inspect(p.node.dir, logs)
 	if err != nil {
 		return err
@@ -296,7 +300,8 @@ func (p *repair) truncate(logs raft.LogStore, out io.Writer) error {
 	if !bytes.Equal(p.marker, data) {
 		return errors.New("quarantine marker changed since inspection")
 	}
-	if err := p.checkBackup(logs); err != nil {
+	replacement, err := p.checkBackup(logs)
+	if err != nil {
 		return fmt.Errorf("backup verification failed: %w", err)
 	}
 	fmt.Fprintln(out, "Backup verified against the local log.")
@@ -305,18 +310,18 @@ func (p *repair) truncate(logs raft.LogStore, out io.Writer) error {
 			return err
 		}
 	}
-	index := p.failure.FailedIndex
-	if n.last >= index {
-		if err := logs.DeleteRange(index, n.last); err != nil {
-			return err
-		}
+	if replacement == nil {
+		return nil
 	}
-	last, err := logs.LastIndex()
-	if err != nil {
+	if err := logs.StoreLog(replacement); err != nil {
 		return err
 	}
-	if last >= index || max(last, n.snapshot) != index-1 {
-		return fmt.Errorf("unexpected last log index %d after truncation at %d", last, index)
+	var written raft.Log
+	if err := logs.GetLog(replacement.Index, &written); err != nil {
+		return err
+	}
+	if !reflect.DeepEqual(&written, replacement) {
+		return fmt.Errorf("failed to verify skip_apply at index %d", replacement.Index)
 	}
 	return nil
 }
