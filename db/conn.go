@@ -1044,10 +1044,10 @@ func (c *Conn) analyzeStatements(limit int) ([]string, error) {
 	return stmts, nil
 }
 
-// Checkpoint runs a WAL checkpoint on the main database. The busy timeout of
-// the connection bounds how long the checkpoint waits for readers.
+// Checkpoint runs a WAL checkpoint on the main database. Restart and truncate
+// checkpoints wait for readers up to the connection's busy timeout.
 func (c *Conn) Checkpoint(mode CheckpointMode) (*CheckpointMeta, error) {
-	if mode != CheckpointRestart && mode != CheckpointTruncate {
+	if mode != CheckpointPassive && mode != CheckpointRestart && mode != CheckpointTruncate {
 		return nil, fmt.Errorf("unsupported checkpoint mode %d", mode)
 	}
 	meta := &CheckpointMeta{}

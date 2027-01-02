@@ -2,6 +2,7 @@ package db
 
 import (
 	"bufio"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -39,6 +40,10 @@ func (e *CheckpointInvariantError) Error() string   { return e.msg }
 func (e *CheckpointInvariantError) Retryable() bool { return false }
 
 var (
+	// ErrFullSnapshotRequired means the next write may overwrite WAL frames
+	// that were never captured in a usable incremental snapshot.
+	ErrFullSnapshotRequired = errors.New("full snapshot required")
+
 	// ErrDatabaseCheckpointBusy is returned when a checkpoint moved only some
 	// of the WAL pages because a concurrent read blocked it. It is retryable.
 	ErrDatabaseCheckpointBusy = &CheckpointBusyError{msg: "database checkpoint busy"}
@@ -97,13 +102,12 @@ func (m *CheckpointManagerMeta) String() string {
 	return fmt.Sprintf("%s, WALReset=%t", &m.CheckpointMeta, m.WALReset)
 }
 
-// Checkpoint performs a checkpoint(TRUNCATE) of the database.
+// Checkpoint attempts to truncate the WAL, waiting up to timeout for readers.
 //
-// If w is non-nil Checkpoint writes a compacted copy of the WAL to the given writer
-// before performing the checkpoint, and returns the number of bytes written whenever
-// it returns no error. The checkpoint operation will block for at most the given
-// timeout duration. If the checkpoint operation fails to complete within the
-// timeout, an error is returned.
+// With a non-nil writer, Checkpoint also writes a compacted WAL and returns
+// its size. The copy is usable if all frames were checkpointed, even if a
+// reader prevented truncation. If the error wraps ErrFullSnapshotRequired,
+// the caller must take a full snapshot before resuming incremental snapshots.
 func (cm *CheckpointManager) Checkpoint(w io.Writer, timeout time.Duration) (*CheckpointManagerMeta, int64, error) {
 	numCheckpointTotal.Add(1)
 
@@ -149,41 +153,30 @@ func (cm *CheckpointManager) Checkpoint(w io.Writer, timeout time.Duration) (*Ch
 	}
 	startFrameIdx, walReset := cm.resetWatch.Check(preChkSalt)
 
-	compactStartTime := time.Now()
-	// Keep the scanner's seeks in memory. The section starts at the WAL
-	// header even when compaction resumes partway through the file.
-	walReader := io.NewSectionReader(walFD, 0, walSzPre)
-	scanner, err := wal.NewCompactingFrameScanner(walReader, startFrameIdx, false)
-	if err != nil {
-		return nil, 0, fmt.Errorf("create compacting frame scanner: %w", err)
+	// PASSIVE copies pages into the database without changing the WAL bytes.
+	// With writes suspended, compaction can read those bytes concurrently.
+	passiveDone := make(chan error, 1)
+	go func() {
+		_, err := cm.db.CheckpointWithTimeout(CheckpointPassive, 0)
+		passiveDone <- err
+	}()
+
+	n, compactErr := writeCompactedWAL(w, io.NewSectionReader(walFD, 0, walSzPre), startFrameIdx)
+	// Join even on failure, before writes can resume. If PASSIVE moved every
+	// frame, the next write can reset the WAL even without a TRUNCATE.
+	if err := errors.Join(compactErr, <-passiveDone); err != nil {
+		return nil, 0, fmt.Errorf("%w: %w", ErrFullSnapshotRequired, err)
 	}
-	ww, err := wal.NewWriter(scanner)
-	if err != nil {
-		return nil, 0, fmt.Errorf("create WAL writer: %w", err)
-	}
-	// Batch frame headers and page data, capping the buffer at the
-	// source WAL size for small snapshots.
-	bw := bufio.NewWriterSize(w, int(min(walSzPre, 128*1024)))
-	n, err := ww.WriteTo(bw)
-	if err != nil {
-		return nil, 0, fmt.Errorf("write WAL data: %w", err)
-	}
-	// A failed flush must leave the live WAL intact for the next attempt.
-	if err := bw.Flush(); err != nil {
-		return nil, 0, fmt.Errorf("flush WAL data: %w", err)
-	}
-	createCompactedWALDuration.Since(compactStartTime)
-	compactedWALSize.Set(n)
 
 	/////////////////////////////////////////////////////////////////////////////////
 	// Now, attempt to perform a TRUNCATE checkpoint of the database. Close the WAL
 	// file handle explicitly to avoid any chance of interfering with SQLite.
 	if err := walFD.Close(); err != nil {
-		return nil, 0, fmt.Errorf("close WAL file: %w", err)
+		return nil, 0, fmt.Errorf("%w: close WAL file: %w", ErrFullSnapshotRequired, err)
 	}
 	meta, err := cm.db.CheckpointWithTimeout(CheckpointTruncate, timeout)
 	if err != nil {
-		return nil, 0, fmt.Errorf("checkpoint: %w", err)
+		return nil, 0, fmt.Errorf("%w: truncate checkpoint: %w", ErrFullSnapshotRequired, err)
 	}
 	mmeta := &CheckpointManagerMeta{
 		CheckpointMeta: *meta,
@@ -191,6 +184,11 @@ func (cm *CheckpointManager) Checkpoint(w io.Writer, timeout time.Duration) (*Ch
 	}
 
 	rc, pnLog, pnCkpt := meta.Code, meta.Pages, meta.Moved
+	// SQLite reports negative counts when it could not inspect the WAL.
+	// Equal counts in that case do not establish that all frames were moved.
+	if pnLog < 0 || pnCkpt < 0 {
+		return mmeta, 0, fmt.Errorf("%w: unavailable checkpoint counts: %s", ErrFullSnapshotRequired, meta)
+	}
 	if rc == 0 {
 		// WAL was reset. Next write will start at the beginning of the WAL file.
 		numCheckpointWALTruncated.Add(1)
@@ -220,6 +218,33 @@ func (cm *CheckpointManager) Checkpoint(w io.Writer, timeout time.Duration) (*Ch
 	}
 	numCheckpointInvariantErrors.Add(1)
 	return mmeta, 0, ErrDatabaseCheckpointInvariant
+}
+
+// writeCompactedWAL writes the latest committed version of each page from
+// startFrameIdx onward. The reader must include the original WAL header.
+func writeCompactedWAL(w io.Writer, r *io.SectionReader, startFrameIdx int64) (int64, error) {
+	start := time.Now()
+	scanner, err := wal.NewCompactingFrameScanner(r, startFrameIdx, false)
+	if err != nil {
+		return 0, fmt.Errorf("create compacting frame scanner: %w", err)
+	}
+	ww, err := wal.NewWriter(scanner)
+	if err != nil {
+		return 0, fmt.Errorf("create WAL writer: %w", err)
+	}
+	// Batch frame headers and page data, capping the buffer at the
+	// source WAL size for small snapshots.
+	bw := bufio.NewWriterSize(w, int(min(r.Size(), 128*1024)))
+	n, err := ww.WriteTo(bw)
+	if err != nil {
+		return 0, fmt.Errorf("write WAL data: %w", err)
+	}
+	if err := bw.Flush(); err != nil {
+		return 0, fmt.Errorf("flush WAL data: %w", err)
+	}
+	createCompactedWALDuration.Since(start)
+	compactedWALSize.Set(n)
+	return n, nil
 }
 
 // Close closes the CheckpointManager.

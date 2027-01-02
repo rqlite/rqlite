@@ -2771,8 +2771,16 @@ func (s *Store) fsmSnapshot() (fSnap raft.FSMSnapshot, retErr error) {
 		}
 		defer walWriter.Cancel() // Noop if already closed, but ensures cleanup on error paths.
 
-		// Write a compacted copy of the WAL to walWriter then checkpoint the SQLite file.
+		// Compact the WAL while SQLite checkpoints pages, then attempt truncation.
 		if meta, _, err := s.checkpointer.Checkpoint(walWriter, truncateTimeout); err != nil {
+			if errors.Is(err, sql.ErrFullSnapshotRequired) {
+				// SQLite may reuse the WAL on the next write before we can
+				// capture the frames missing from this failed snapshot.
+				if err := s.snapshotStore.SetDueNext(snapshot.Full); err != nil {
+					s.logger.Fatalf("failed to require a full snapshot after checkpoint failure: %s", err)
+				}
+				return nil, err
+			}
 			var re sql.RetryableError
 			if errors.As(err, &re) && !re.Retryable() {
 				// A non-retryable error at this point means the underlying system is in a state
@@ -2786,14 +2794,9 @@ func (s *Store) fsmSnapshot() (fSnap raft.FSMSnapshot, retErr error) {
 			return nil, err
 		}
 
-		// Now that the database has been truncated successfully, the WAL file in the Staging directory
-		// should be marked valid. If we crash here, on restart we delete the Staging directory, but since
-		// the Snapshot didn't get to complete, the database fingerprint will not be recreated, so on
-		// restart the database will be replaced by that in the Snapshot. But by marking the WAL file
-		// as valid, if the snapshotting process errors later (Persist fails for example), we can
-		// continue to use the compacted WAL file in the Staging directory for the next snapshot attempt,
-		// which will be faster than performing a full snapshot. All this means that we avoid breaking the
-		// series of incremental snapshots. The next Snapshot will comprise two WAL files in that case.
+		// All committed frames reached the database, even if a reader prevented
+		// truncation. Finalize the staged WAL so a later snapshot can include
+		// it if persistence fails before the staging directory is moved.
 		if err := walWriter.Close(); err != nil {
 			// Failing to close the staged WAL would break the chain of incrementals. Fall back to full.
 			if err := s.snapshotStore.SetDueNext(snapshot.Full); err != nil {
