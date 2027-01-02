@@ -118,7 +118,7 @@ The local DB tests reproduced both cases on Execute and Request. All four rank-1
 | Provide a separate diagnostic operation | Run comparisons on an isolated backup or database copy outside the replicated write path. Report the source node and snapshot position. Do not redirect arbitrary INSERTs to a reader. |
 | Retain the current policy | Preserves conservative corruption handling. Document the availability risk and how to check a copy until a mitigation is available. |
 
-**Recommendation.** Keep 267 fatal. Evaluate disabling external-content FTS by default if the priority is to reduce the number of supported operations that can stop a healthy cluster. Restricting only the external comparison is a smaller compatibility change if existing deployments rely on this feature.
+**Recommendation.** Keep 267 fatal. For the reported failure, see the [supplement on blocking FTS5 integrity checks](#supplement-on-blocking-fts5-integrity-checks-on-replicated-writers). The broader option below also restricts which tables applications can create.
 
 ### Option to disable external-content FTS by default
 
@@ -449,3 +449,25 @@ The driver's session support makes this worth considering for restricted workloa
 - **Operator guidance.** Publish a short decision tree beside the existing failure guide. Explain application responsibility for FTS5 maintenance, how to inspect a copy, how to distinguish liveness from readiness, when to replace a node, and when recovery could lose committed writes or expose previously uncommitted changes. Document the risks of granting arbitrary write access. Include worked single-node and three-node examples.
 
 The first question for an operator should be **“Can a healthy quorum still make progress?”** If yes, restore a replica. If no, try to restore the original history. Only when that fails should an operator have to decide which data to sacrifice.
+
+## Supplement on blocking FTS5 integrity checks on replicated writers
+
+**Proposal.** Reject the [FTS5 `integrity-check` command](https://www.sqlite.org/fts5.html#the_integrity_check_command) on replicated write connections. Return an ordinary `SQLITE_ERROR` with the message `FTS5 integrity-check is disabled in rqlite`. Leave external-content tables, normal indexing, search, `rebuild` and `optimize` available. Operators can run the check on a downloaded backup using standard SQLite.
+
+### Why reject the check before it runs?
+
+In the [missing backfill example](#fts5-can-detect-a-mismatch-without-knowing-its-cause), replicas with identical content and index state should all report the same mismatch. But the check can also discover damage confined to one replica. Even though the comparison itself reads data, its result can determine whether other writes commit. If a transaction inserts a row and then runs the check, an ordinary error on just one replica would cause [rqlite to roll back](../db/conn.go) that replica's insert while the others commit it.
+
+Rejecting the command before comparison gives every replica the same statement error regardless of index contents. Keep [fatal error classification](../db/db_errors.go) unchanged for actual corruption, including `SQLITE_CORRUPT_VTAB` (267), and for storage and resource failures.
+
+### Scope and implementation
+
+Blocking only the external-content comparison with rank 1 would cover the example. Blocking every explicit FTS5 integrity check also covers internal checks, at the cost of moving those diagnostics offline.
+
+Add a connection setting to `rqlite/go-sqlite3`, disabled by default. In [`fts5SpecialInsert()`](https://github.com/rqlite/go-sqlite3/blob/v1.67.0/sqlite3-binding.c#L269037), check the setting in the decoded `integrity-check` branch before calling `sqlite3Fts5StorageIntegrity()`. This covers bound parameters and triggers without parsing SQL in Go. Leave SQLite's separate `PRAGMA integrity_check` path unchanged.
+
+### Rollout and verification
+
+Follow the [versioned replay policy](#rollout-and-replay). A historical check that succeeded inside a transaction must still succeed on replay of the same state. Record the policy on new Raft requests only after all replicas support it, and apply it consistently during live operation, restart and recovery.
+
+Test omitted rank, rank 0 and rank 1 on healthy and mismatched indexes. Verify identical transaction rollback across replicas, continued service after rejection, and successful replay of pre-policy transactions. The [existing fatal-apply tests](../store/command_processor_test.go) use an explicit FTS5 check to detect damage. Retain independent coverage of genuine corruption so the guard cannot mask a regression.
