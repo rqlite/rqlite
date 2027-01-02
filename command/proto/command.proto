@@ -191,6 +191,7 @@ message Command {
 	Type type = 1;
 	bytes sub_command = 2;
 	bool compressed = 3;
+	bool skip_apply = 4;
 }
 
 message CDCValue {

@@ -201,6 +201,7 @@ var (
 	numVerifyLeader             = stats.Counter("num_verify_leader", metrics.Count, "Successful Raft leadership verifications.")
 	numVerifyLeaderFailed       = stats.Counter("num_verify_leader_failed", metrics.Count, "Raft leadership verification attempts that failed.")
 	verifyLeaderDuration        = stats.Duration("verify_leader_duration", time.Millisecond, "Duration of the most recent successful Raft leadership verification.")
+	numCommandsSkipped          = stats.Counter("num_commands_skipped", metrics.Count, "Commands that were not actually applied to the local database")
 	fsmApplyDuration            = stats.Duration("fsm_apply_duration_us", time.Microsecond, "Time spent applying the most recent log entry in the rqlite FSM.")
 	snapshotCreateDuration      = stats.Duration("snapshot_create_duration", time.Millisecond, "Duration of the most recent successful FSM snapshot creation.")
 	snapshotSyncDuration        = stats.Duration("snapshot_sync_duration", time.Millisecond, "Time spent synchronizing before the most recently timed FSM snapshot.")
@@ -2608,6 +2609,9 @@ func (s *Store) fsmApply(l *raft.Log) any {
 
 	if mutated {
 		s.dbAppliedIdx.Store(l.Index)
+	}
+	if cmd.SkipApply {
+		numCommandsSkipped.Add(1)
 	}
 	switch cmd.Type {
 	case proto.Command_COMMAND_TYPE_NOOP:

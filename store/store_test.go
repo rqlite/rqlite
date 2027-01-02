@@ -13,6 +13,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/hashicorp/raft"
+	"github.com/rqlite/rqlite/v10/command"
 	"github.com/rqlite/rqlite/v10/command/encoding"
 	"github.com/rqlite/rqlite/v10/command/proto"
 	"github.com/rqlite/rqlite/v10/db"
@@ -20,6 +22,7 @@ import (
 	"github.com/rqlite/rqlite/v10/internal/random"
 	"github.com/rqlite/rqlite/v10/internal/rarchive"
 	"github.com/rqlite/rqlite/v10/snapshot"
+	rlog "github.com/rqlite/rqlite/v10/store/log"
 	"github.com/rqlite/rqlite/v10/testdata/chinook"
 )
 
@@ -165,6 +168,85 @@ func Test_OpenStoreRecoveryREADME(t *testing.T) {
 	if !fsutil.FileExists(readmePath) {
 		t.Fatalf("recovery README does not exist at %s after reopen", readmePath)
 	}
+}
+
+// Test_SingleNodeSkipApply verifies that replay recreates a table after restart
+// unless the CREATE TABLE command is marked SkipApply.
+func Test_SingleNodeSkipApply(t *testing.T) {
+	s, ln := mustNewStore(t)
+	defer ln.Close()
+	defer s.Close(true)
+	s.NoSnapshotOnClose = true
+
+	if err := s.Open(); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Bootstrap(NewServer(s.ID(), s.Addr(), true)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.WaitForLeader(10 * time.Second); err != nil {
+		t.Fatal(err)
+	}
+
+	const tableQuery = "SELECT name FROM sqlite_schema WHERE type = 'table' AND name = 'foo'"
+	er := executeRequestFromString("CREATE TABLE foo (id INTEGER PRIMARY KEY)", false, false)
+	_, idx, err := s.Execute(t.Context(), er)
+	if err != nil {
+		t.Fatal(err)
+	}
+	localRows(t, s, tableQuery, 1)
+
+	reopenAndReplay := func() {
+		t.Helper()
+		// Closing the store also closes its Raft listener.
+		s.ly = mustMockLayer(ln.Addr().String())
+		if err := s.Open(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := s.WaitForLeader(10 * time.Second); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Barrier(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.Close(true); err != nil {
+		t.Fatal(err)
+	}
+	reopenAndReplay()
+	localRows(t, s, tableQuery, 1)
+
+	// Change only SkipApply in the original CREATE TABLE entry.
+	if err := s.Close(true); err != nil {
+		t.Fatal(err)
+	}
+	func() {
+		l, err := rlog.New(s.raftDBPath, s.NoFreeListSync)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer l.Close()
+
+		var entry raft.Log
+		if err := l.GetLog(idx, &entry); err != nil {
+			t.Fatal(err)
+		}
+		var cmd proto.Command
+		if err := command.Unmarshal(entry.Data, &cmd); err != nil {
+			t.Fatal(err)
+		}
+		cmd.SkipApply = true
+		entry.Data, err = command.Marshal(&cmd)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := l.StoreLog(&entry); err != nil {
+			t.Fatal(err)
+		}
+	}()
+
+	reopenAndReplay()
+	localRows(t, s, tableQuery, 0)
 }
 
 func Test_SingleNodeDBAppliedIndex(t *testing.T) {
