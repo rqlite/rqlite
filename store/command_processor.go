@@ -51,6 +51,10 @@ func (c *CommandProcessor) Process(data []byte, db *sql.SwappableDB) (*proto.Com
 		return nil, false, nil, fmt.Errorf("failed to unmarshal cluster command: %w", err)
 	}
 
+	if cmd.SkipApply {
+		return cmd, false, &fsmGenericResponse{}, nil
+	}
+
 	switch cmd.Type {
 	case proto.Command_COMMAND_TYPE_QUERY:
 		var qr proto.QueryRequest

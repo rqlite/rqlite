@@ -1896,6 +1896,7 @@ type Command struct {
 	Type          Command_Type           `protobuf:"varint,1,opt,name=type,proto3,enum=command.Command_Type" json:"type,omitempty"`
 	SubCommand    []byte                 `protobuf:"bytes,2,opt,name=sub_command,json=subCommand,proto3" json:"sub_command,omitempty"`
 	Compressed    bool                   `protobuf:"varint,3,opt,name=compressed,proto3" json:"compressed,omitempty"`
+	SkipApply     bool                   `protobuf:"varint,4,opt,name=skip_apply,json=skipApply,proto3" json:"skip_apply,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -1947,6 +1948,13 @@ func (x *Command) GetSubCommand() []byte {
 func (x *Command) GetCompressed() bool {
 	if x != nil {
 		return x.Compressed
+	}
+	return false
+}
+
+func (x *Command) GetSkipApply() bool {
+	if x != nil {
+		return x.SkipApply
 	}
 	return false
 }
@@ -2573,14 +2581,16 @@ const file_command_proto_rawDesc = "" +
 	"\x02id\x18\x01 \x01(\tR\x02id\x12\x12\n" +
 	"\x04wait\x18\x02 \x01(\bR\x04wait\"\x16\n" +
 	"\x04Noop\x12\x0e\n" +
-	"\x02id\x18\x01 \x01(\tR\x02id\"\xcc\x02\n" +
+	"\x02id\x18\x01 \x01(\tR\x02id\"\xeb\x02\n" +
 	"\aCommand\x12)\n" +
 	"\x04type\x18\x01 \x01(\x0e2\x15.command.Command.TypeR\x04type\x12\x1f\n" +
 	"\vsub_command\x18\x02 \x01(\fR\n" +
 	"subCommand\x12\x1e\n" +
 	"\n" +
 	"compressed\x18\x03 \x01(\bR\n" +
-	"compressed\"\xd4\x01\n" +
+	"compressed\x12\x1d\n" +
+	"\n" +
+	"skip_apply\x18\x04 \x01(\bR\tskipApply\"\xd4\x01\n" +
 	"\x04Type\x12\x18\n" +
 	"\x14COMMAND_TYPE_UNKNOWN\x10\x00\x12\x16\n" +
 	"\x12COMMAND_TYPE_QUERY\x10\x01\x12\x18\n" +
