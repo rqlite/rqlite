@@ -180,7 +180,7 @@ func RecoverNode(dataDir string, dbConf *DBConfig, logger *log.Logger, logs raft
 	defer logger.SetPrefix(logPrefix)
 
 	// Sanity check the Raft peer configuration.
-	if err := checkRaftConfiguration(conf); err != nil {
+	if err := CheckRaftConfiguration(conf); err != nil {
 		return err
 	}
 
@@ -322,10 +322,16 @@ and exits. While that file exists, even if empty, rqlite refuses to start
 or process peers.json. Preserve a copy of the entire data directory and
 investigate the failure before removing the marker. Removing it allows
 rqlite to retry the same command and does not repair the cause.
+Use "rqrecover remediate <data-directory>" to inspect the failed SQL.
+After fixing the cause, you can retry the command. As a last resort,
+rqrecover can back up the directory and mark the failed batch with
+skip_apply. Replay skips that batch and preserves all later log entries.
+Keep members with different histories isolated.
 
 To recover a cluster that has lost quorum, an operator can supply peers.json
 to force a new cluster configuration at startup. After successful recovery
 rqlite renames the file to peers.info.
+Use "rqrecover peers <data-directory>" to prepare this file.
 
 For the full cluster recovery procedure see
 https://rqlite.io/docs/clustering/general-guidelines/#dealing-with-failure
@@ -349,9 +355,9 @@ func writeRecoveryREADME(dir string) error {
 	return f.Close()
 }
 
-// checkRaftConfiguration tests a cluster membership configuration for common
-// errors.
-func checkRaftConfiguration(configuration raft.Configuration) error {
+// CheckRaftConfiguration checks that a recovery configuration has unique
+// IDs and Raft addresses and includes at least one voter.
+func CheckRaftConfiguration(configuration raft.Configuration) error {
 	idSet := make(map[raft.ServerID]bool)
 	addressSet := make(map[raft.ServerAddress]bool)
 	var voters int

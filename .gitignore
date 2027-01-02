@@ -11,6 +11,10 @@ rqbench
 **/rqbench
 !**/rqbench/
 
+rqrecover
+**/rqrecover
+!**/rqrecover/
+
 genflags
 **/genflags
 !**/genflags/

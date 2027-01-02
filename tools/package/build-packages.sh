@@ -26,7 +26,7 @@ PKG_VERSION="${VERSION#v}"
 declare -A DEB_ARCH=( ["amd64"]="amd64"   ["arm64"]="arm64" )
 declare -A RPM_ARCH=( ["amd64"]="x86_64"  ["arm64"]="aarch64" )
 
-BINARIES=(rqlited rqlite rqbench)
+BINARIES=(rqlited rqlite rqbench rqrecover)
 
 # ---------------------------------------------------------------------------
 # Locate binary directory produced by build.sh
@@ -143,12 +143,14 @@ install -d -m 0755 %{buildroot}/var/lib/rqlite
 install -m 0755 "${abs_src_dir}/rqlited" %{buildroot}/usr/bin/rqlited
 install -m 0755 "${abs_src_dir}/rqlite"  %{buildroot}/usr/bin/rqlite
 install -m 0755 "${abs_src_dir}/rqbench" %{buildroot}/usr/bin/rqbench
+install -m 0755 "${abs_src_dir}/rqrecover" %{buildroot}/usr/bin/rqrecover
 install -m 0644 "${abs_script_dir}/rqlited.service" %{buildroot}/lib/systemd/system/rqlited.service
 
 %files
 /usr/bin/rqlited
 /usr/bin/rqlite
 /usr/bin/rqbench
+/usr/bin/rqrecover
 /lib/systemd/system/rqlited.service
 %dir /var/lib/rqlite
 

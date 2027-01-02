@@ -45,6 +45,15 @@ type QuarantineRaft struct {
 	EntryFingerprint    string `json:"entry_fingerprint"`
 }
 
+// EntryFingerprint identifies a Raft log entry by its one-byte type and
+// exact stored data, using the same format as quarantine.json.
+func EntryFingerprint(l *raft.Log) string {
+	h := sha256.New()
+	h.Write([]byte{byte(l.Type)})
+	h.Write(l.Data)
+	return fmt.Sprintf("sha256:%x", h.Sum(nil))
+}
+
 // WriteQuarantine records the failure to apply l without replacing an existing
 // marker. Even a partial file is retained so an interrupted write signals quarantine.
 func WriteQuarantine(s *Store, applyErr error, l *raft.Log) error {
@@ -53,11 +62,6 @@ func WriteQuarantine(s *Store, applyErr error, l *raft.Log) error {
 		return err
 	}
 
-	// Fingerprint the one-byte Raft log type followed by the exact stored bytes.
-	// This lets recovery tools verify the entry without storing SQL in the marker.
-	h := sha256.New()
-	h.Write([]byte{byte(l.Type)})
-	h.Write(l.Data)
 	q := Quarantine{
 		Version:       1,
 		NodeID:        s.raftID,
@@ -68,7 +72,7 @@ func WriteQuarantine(s *Store, applyErr error, l *raft.Log) error {
 			FailedIndex:         l.Index,
 			FailedTerm:          l.Term,
 			LastSuccessfulApply: s.fsmIdx.Load(),
-			EntryFingerprint:    fmt.Sprintf("sha256:%x", h.Sum(nil)),
+			EntryFingerprint:    EntryFingerprint(l),
 		},
 	}
 	if se := db.NewSQLiteErrorFromError(applyErr); se != nil {

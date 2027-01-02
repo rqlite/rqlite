@@ -1,5 +1,8 @@
-## v10.11.3 (unreleased)
+## v10.12.0 (unreleased)
 When authentication is enabled, clients requesting `level=strong` on `/db/query` now need both `query` and `execute` permissions. Clients with _query_ permissions should switch to `level=linearizable` for the same consistency guarantees.
+
+### New features
+- [rqrecover](cmd/rqrecover/README.md) guides operators through lost-quorum recovery and offline repair of quarantined nodes. Operators can skip a failed SQL batch during replay while preserving later log entries.
 
 ### Implementation changes and bug fixes
 - [PR #3253](https://github.com/rqlite/rqlite/pull/3253): Require `execute` permission in addition to `query` for explicit STRONG reads.
